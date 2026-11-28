@@ -71,8 +71,10 @@ rules.
 - Stage 5.4B.4 injects `CancelledOrderMovePersistence` into `MoveManager` and
   `OrderEngine`. The manager contains no database import, the engine has one
   move-manager construction path, and the existing adapter delegates to the
-  retained helpers using its explicit database client. The existing multi-call
-  transaction and failure behavior is deliberately unchanged.
+  retained helpers using its explicit database client. The original boundary
+  stage deliberately retained the existing multi-call transaction behavior;
+  separately approved follow-ups now make both automatic and manual
+  replacement creation atomic without changing that dependency direction.
 
 The exact import-debt inventory remains authoritative in
 `module_boundaries.toml`; this spec does not copy that list.
@@ -353,28 +355,29 @@ this port; manager-owned reveal-event recording remains the active path.
 ##### 5.4B.4 Cancelled-parent move persistence
 
 `CancelledOrderMovePersistence` is a consumer-owned structural protocol for
-the exact parent lookup/create, move audit/history, and pending-move operations
-used by `MoveManager`. The manager requires that capability and contains no
-database import or module-global fallback. `OrderEngine` also requires the
-capability and constructs `MoveManager` through one private factory used by
-both manual and cancel-triggered paths.
+the exact parent lookup, atomic manual creation, move audit/history, and
+pending-move operations used by `MoveManager`. The manager requires that
+capability and contains no database import or module-global fallback.
+`OrderEngine` also requires the capability and constructs `MoveManager` through
+one private factory used by both manual and cancel-triggered paths.
 
-`DatabaseOrderPersistenceAdapter` delegates all nine operations to the retained
-`database.order` helpers with its explicit database client. The eight remaining
-helpers accept a keyword-only explicit client while retaining their module
-client default for compatibility callers. No SQL, lock, transaction boundary,
-return convention, or exception/fail-soft policy moved. `main.py` passes the
-same adapter already used for fill-ledger, event-stream, and span persistence.
+`DatabaseOrderPersistenceAdapter` delegates eight operations to the retained
+`database.order` helpers with its explicit database client. The former separate
+manual parent-create and move-audit capabilities are one
+`create_manual_order_move` capability. `main.py` passes the same adapter already
+used for fill-ledger, event-stream, and span persistence.
 
 The stage originally removed only the unreachable duplicate tail in
 `execute_pending_move_for_order`; at stage completion it did not repair or
 reinterpret active move behavior. A separately approved follow-up now gives
 automatic pending execution one exact-row atomic finalizer and routes the
-engine precheck through the injected capability. It does not change the stage's
-manual-move boundary: manual parent creation and move-audit writes remain
-separate, so their orphan risk remains separately gated. A later focused review
-removed the stale claim that root status proves move eligibility: status belongs
-to the individual execution row, not the aggregate flat strategy chain.
+engine precheck through the injected capability. A later focused review removed
+the stale claim that root status proves move eligibility: status belongs to the
+individual execution row, not the aggregate flat strategy chain. The approved
+manual follow-up then replaces the two independently committed writes with one
+statement that inserts the new root and completed audit together. It publishes
+to memory only after commit, preserves plural completed history, and adds no
+exchange placement, status guard, or concurrent-command deduplication.
 
 #### 5.4C Authoritative-owner persistence ports
 
@@ -649,6 +652,12 @@ Stage 5.4B.4 adds:
   changing the reachable workflow. The frozen totals are 11 reverse imports,
   zero runtime import cycles, 31 broad capabilities, and seven reflection
   signatures. Stage 5.4C remains separately gated.
+
+Subsequent cancelled-parent follow-ups retain this boundary while adding one
+exact-row atomic automatic finalizer and one atomic manual root-plus-audit
+creator. The manual capability replaces the former independent parent and audit
+capabilities; completed history remains plural and eligibility/concurrent
+command semantics remain separately gated.
 
 Stage 5.4B.4 validation: Python syntax parsing, `git diff --check`, and the
 executable boundary contract passed. The complete local non-external gate

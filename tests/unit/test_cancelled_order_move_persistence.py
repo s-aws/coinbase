@@ -13,8 +13,7 @@ def test_database_adapter_delegates_cancelled_move_capability(monkeypatch):
     adapter = execution_persistence.DatabaseOrderPersistenceAdapter(db_client)
     helpers = {
         "get_parent_order": MagicMock(return_value={"id": 1}),
-        "insert_order_parent": MagicMock(return_value=2),
-        "insert_order_move": MagicMock(return_value=3),
+        "create_manual_order_move": MagicMock(return_value=3),
         "get_order_move": MagicMock(return_value={"id": 3}),
         "get_order_moves_by_new_parent": MagicMock(return_value=[{"id": 3}]),
         "get_pending_move": MagicMock(return_value={"id": 4}),
@@ -26,8 +25,9 @@ def test_database_adapter_delegates_cancelled_move_capability(monkeypatch):
         monkeypatch.setattr(execution_persistence.order_db, name, helper)
 
     assert adapter.get_parent_order("original") == {"id": 1}
-    assert adapter.create_parent_order(
-        client_order_id="replacement",
+    assert adapter.create_manual_order_move(
+        original_parent_client_order_id="original",
+        new_parent_client_order_id="replacement",
         product_id="BTC-USD",
         side="BUY",
         size=1.0,
@@ -35,12 +35,7 @@ def test_database_adapter_delegates_cancelled_move_capability(monkeypatch):
         target_movement=0.01,
         target_movement_type="P",
         max_order_replacement=3,
-        current_order_replacement=0,
         status="PENDING",
-    ) == 2
-    assert adapter.record_order_move(
-        original_parent_client_order_id="original",
-        new_parent_client_order_id="replacement",
         reason="cancelled_move",
         notes=None,
     ) == 3
@@ -72,8 +67,9 @@ def test_database_adapter_delegates_cancelled_move_capability(monkeypatch):
         "original",
         db_client=db_client,
     )
-    helpers["insert_order_parent"].assert_called_once_with(
-        client_order_id="replacement",
+    helpers["create_manual_order_move"].assert_called_once_with(
+        original_parent_client_order_id="original",
+        new_parent_client_order_id="replacement",
         product_id="BTC-USD",
         side="BUY",
         size=1.0,
@@ -81,13 +77,7 @@ def test_database_adapter_delegates_cancelled_move_capability(monkeypatch):
         target_movement=0.01,
         target_movement_type="P",
         max_order_replacement=3,
-        current_order_replacement=0,
         status="PENDING",
-        db_client=db_client,
-    )
-    helpers["insert_order_move"].assert_called_once_with(
-        original_parent_client_order_id="original",
-        new_parent_client_order_id="replacement",
         reason="cancelled_move",
         notes=None,
         db_client=db_client,
@@ -156,6 +146,19 @@ def test_cancelled_move_helpers_honor_explicit_database_client(monkeypatch):
         "replacement",
         db_client=explicit_client,
     ) == 2
+
+    explicit_client.reset_mock()
+    explicit_client.execute_query.return_value = [{"id": 3}]
+    assert order_db.create_manual_order_move(
+        original_parent_client_order_id="original",
+        new_parent_client_order_id="replacement",
+        product_id="BTC-USD",
+        side="BUY",
+        size=1.0,
+        price=100.0,
+        target_movement=0.01,
+        db_client=explicit_client,
+    ) == 3
 
     explicit_client.reset_mock()
     explicit_client.execute_query.return_value = [{"id": 3}]

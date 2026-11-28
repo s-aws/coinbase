@@ -19,11 +19,12 @@
 - Completed implementation objective: Execution Core stage 5.4B.4.
   `MoveManager` consumes required `CancelledOrderMovePersistence` and contains
   no database import; `OrderEngine` constructs it through one path; and the
-  existing adapter delegates all nine operations to canonical helpers using
-  its explicit database client. Existing SQL, locks, multi-call transactions,
-  return conventions, and failure behavior are unchanged. Stage 5.4C remains
-  separately gated persistence-port work, and no later implementation objective
-  is active.
+  original adapter delegated nine operations to canonical helpers using its
+  explicit database client. That boundary stage initially preserved existing
+  SQL, locks, multi-call transactions, return conventions, and failure
+  behavior. Separately approved cancelled-parent follow-ups now own transaction
+  corrections within the same port. Stage 5.4C remains separately gated
+  persistence-port work.
 - Completed implementation objective: Operator Console stages 1 and 2A. The
   server, both retained HTML clients, and runtime healthcheck use one strict
   versioned JSON-RPC contract with explicit dispatch, correlation, named
@@ -71,26 +72,31 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed checklist item: cancelled-parent move follow-up item 4, resolved as a
-  documentation-contract correction with no runtime behavior change.
-- Approval activating implementation: the operator's 2026-11-28 `approved`
-  immediately following the explicit documentation-only item-4 plan.
-- Approved correction: `order_parent.status` belongs to one execution unit and
-  is not aggregate flat-chain state. `MoveManager.can_move_order` verifies only
-  persisted target existence and absence of a completed move; the calling
-  workflow owns trigger and lineage eligibility.
-- Preserved behavior: automatic pending moves remain root-cancellation-only,
-  atomically create one persisted/in-memory replacement root, and do not place
-  it on Coinbase.
-- Not approved: move status or lineage guards, child-triggered moves, manual
-  move atomicity, UI/API/CLI changes, deployment behavior, or automatic live
-  placement.
-- Validation: the complete local non-external gate passed 1,920 tests with 17
-  skipped and 11 external tests deselected; Python compilation and
-  `git diff --check` passed. Repository-graph build/check passed with 459 files,
-  8,761 symbols, 1,566 indexed tests, and 190 semantic records.
-- Next recommended review: checklist item 5, the remaining manual orphan-risk
-  transaction fault.
+- Completed checklist item: cancelled-parent move follow-up item 5, the manual
+  replacement-root / completed-audit transaction boundary.
+- Approval activating implementation: the operator's 2026-11-28 statement
+  `All in this list is approved` immediately following the focused item-5 plan
+  and blast-radius review.
+- Approved behavior: replace the manual workflow's separately committed parent
+  and audit writes with one atomic persistence capability. Publish the new root
+  to the in-memory orderbook only after that transaction commits; a failed
+  transaction leaves neither row.
+- Preserved behavior: replacement rows remain new roots, existing children stay
+  directly linked to their original root, completed `order_moves` history
+  remains one-to-many at the schema level, and no Coinbase placement occurs.
+- Explicit non-goals: no move eligibility, status, lineage, multiplicity,
+  concurrency/idempotency, UI/API/CLI, deployment, bootstrap, reset, or live
+  placement changes. Existing rows are not repaired or deleted.
+- Approved follow-up investigations, not bundled behavior changes: explicitly
+  resolve pending-versus-completed `get_order_move` ordering and define manual
+  command concurrency/idempotency without imposing one completed move per root.
+- Validation: the complete local non-external gate passed 1,922 tests with 17
+  skipped and 11 external tests deselected. Focused move coverage passed 39
+  tests. Python compilation and `git diff --check` passed. Repository-graph
+  build/check passed with 459 files, 8,762 symbols, 1,568 indexed tests, and 192
+  semantic records.
+- Next recommended review: checklist item 6, pending rows masking completed move
+  history during structural eligibility preflight.
 
 ## Completed Automation Checklist
 
@@ -212,11 +218,31 @@ approval; completed items record their separately approved repairs:
    state, not aggregate chain state, so it cannot prove move eligibility.
    `can_move_order` is a structural/idempotency preflight; the current automatic
    caller separately enforces root-cancellation-only triggering.
-5. Replacement-parent creation and move-audit insertion remain separate
-   transactions, so audit failure can leave an orphan replacement parent.
+5. Complete: manual replacement-root and completed-audit creation now use
+   one persistence capability and one PostgreSQL statement. The root is
+   published to memory only after commit; an audit failure rolls back both
+   rows. The complete gate passed 1,922 tests with 17 skipped and 11 external
+   tests deselected; repository-graph build/check passed with 192 semantic
+   records.
+6. Pending follow-up investigation: `get_order_move` sorts nullable `moved_at`
+   descending without an explicit NULL policy, so an unfinished row can mask
+   completed history during eligibility preflight.
+7. Pending follow-up investigation: define stable manual command/event identity
+   and concurrent retry semantics without adding a one-completed-move-per-root
+   constraint that would erase the retained one-to-many analytical history.
 
 ## Validation and Maintenance
 
+- Cancelled-parent move follow-up item 5 replaces the manual workflow's two
+  independently committed writes with one atomic root-plus-audit helper. The
+  failure proof confirms a rejected audit foreign key leaves no replacement
+  root, and manager coverage confirms no in-memory publication. The complete
+  local non-external gate passed 1,922 tests with 17 skipped and 11 external
+  tests deselected. Python compilation and `git diff --check` passed.
+  Repository-graph build/check reported 459 files, 8,762 symbols, 1,568 indexed
+  tests, and 192 semantic records with no parse findings, fatal errors, or
+  mismatches. Completed audit multiplicity remains unchanged; nullable history
+  ordering and concurrent command identity remain checklist items 6 and 7.
 - Full local non-external suite after the StateManager/repository removal: 1,927
   passed, 17 skipped, 11 external deselected, exit 0 on Python 3.14. Database
   success/failure cases use isolated per-test schemas and never clear the suite's

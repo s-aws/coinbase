@@ -336,9 +336,9 @@ The heap is disposable derived state, never lifecycle truth.
 - `business/event_processor.py`
 - `business/move_manager.py`: cancelled-parent move lifecycle. It consumes
   required `CancelledOrderMovePersistence`; automatic pending completion uses
-  one exact-row atomic finalizer, while manual moves retain their separate
-  parent/audit writes. Concrete database delegation stays in
-  `database/execution_persistence.py`.
+  one exact-row atomic finalizer, while manual moves atomically insert their new
+  root and completed audit through one persistence operation. Concrete database
+  delegation stays in `database/execution_persistence.py`.
 
 The unused parallel `ConditionalExecutionWrapper` and its
 `OrderInterceptionLayer` were retired in Execution Core stage 5.4A. Active

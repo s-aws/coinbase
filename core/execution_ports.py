@@ -41,10 +41,11 @@ class CancelledOrderMovePersistence(Protocol):
         client_order_id: str,
     ) -> Optional[Mapping[str, Any]]: ...
 
-    def create_parent_order(
+    def create_manual_order_move(
         self,
         *,
-        client_order_id: str,
+        original_parent_client_order_id: str,
+        new_parent_client_order_id: str,
         product_id: str,
         side: str,
         size: float,
@@ -52,15 +53,7 @@ class CancelledOrderMovePersistence(Protocol):
         target_movement: float,
         target_movement_type: str,
         max_order_replacement: int,
-        current_order_replacement: int,
         status: str,
-    ) -> Optional[int]: ...
-
-    def record_order_move(
-        self,
-        *,
-        original_parent_client_order_id: str,
-        new_parent_client_order_id: str,
         reason: str,
         notes: Optional[str],
     ) -> Optional[int]: ...

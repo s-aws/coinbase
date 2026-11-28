@@ -34,10 +34,11 @@ class DatabaseOrderPersistenceAdapter:
             db_client=self._db_client,
         )
 
-    def create_parent_order(
+    def create_manual_order_move(
         self,
         *,
-        client_order_id: str,
+        original_parent_client_order_id: str,
+        new_parent_client_order_id: str,
         product_id: str,
         side: str,
         size: float,
@@ -45,11 +46,13 @@ class DatabaseOrderPersistenceAdapter:
         target_movement: float,
         target_movement_type: str,
         max_order_replacement: int,
-        current_order_replacement: int,
         status: str,
+        reason: str,
+        notes: Optional[str],
     ) -> Optional[int]:
-        return order_db.insert_order_parent(
-            client_order_id=client_order_id,
+        return order_db.create_manual_order_move(
+            original_parent_client_order_id=original_parent_client_order_id,
+            new_parent_client_order_id=new_parent_client_order_id,
             product_id=product_id,
             side=side,
             size=size,
@@ -57,22 +60,7 @@ class DatabaseOrderPersistenceAdapter:
             target_movement=target_movement,
             target_movement_type=target_movement_type,
             max_order_replacement=max_order_replacement,
-            current_order_replacement=current_order_replacement,
             status=status,
-            db_client=self._db_client,
-        )
-
-    def record_order_move(
-        self,
-        *,
-        original_parent_client_order_id: str,
-        new_parent_client_order_id: str,
-        reason: str,
-        notes: Optional[str],
-    ) -> Optional[int]:
-        return order_db.insert_order_move(
-            original_parent_client_order_id=original_parent_client_order_id,
-            new_parent_client_order_id=new_parent_client_order_id,
             reason=reason,
             notes=notes,
             db_client=self._db_client,

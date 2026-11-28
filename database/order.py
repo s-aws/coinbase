@@ -2262,6 +2262,103 @@ def insert_order_move(
         return None
 
 
+def create_manual_order_move(
+    original_parent_client_order_id: str,
+    new_parent_client_order_id: str,
+    product_id: str,
+    side: str,
+    size: float,
+    price: float,
+    target_movement: float,
+    target_movement_type: str = "P",
+    max_order_replacement: int = 0,
+    status: str = "PENDING",
+    reason: str = "cancelled_move",
+    notes: str = None,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> Optional[int]:
+    """Atomically create a manual replacement root and its move audit.
+
+    The replacement remains a new root: no ``parent_order_id`` is assigned and
+    no existing child is reparented. PostgreSQL statement atomicity guarantees
+    that an audit failure also removes the replacement inserted by this call.
+
+    Returns:
+        The completed ``order_moves`` row ID, or ``None`` when neither row was
+        committed.
+    """
+    query = """
+    WITH inserted_parent AS (
+        INSERT INTO order_parent (
+            client_order_id,
+            product_id,
+            side,
+            size,
+            price,
+            status,
+            target_movement,
+            target_movement_type,
+            max_order_replacement,
+            current_order_replacement
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 0)
+        RETURNING client_order_id
+    ),
+    inserted_move AS (
+        INSERT INTO order_moves (
+            original_parent_client_order_id,
+            new_parent_client_order_id,
+            reason,
+            notes,
+            move_on_cancel,
+            moved_at
+        )
+        SELECT %s, client_order_id, %s, %s, FALSE, CURRENT_TIMESTAMP
+          FROM inserted_parent
+        RETURNING id
+    )
+    SELECT id FROM inserted_move
+    """
+    params = (
+        new_parent_client_order_id,
+        product_id,
+        side,
+        float(size),
+        float(price),
+        status,
+        float(target_movement),
+        target_movement_type,
+        int(max_order_replacement),
+        original_parent_client_order_id,
+        reason,
+        notes,
+    )
+
+    try:
+        client = db_client if db_client is not None else DB_CLIENT
+        results = client.execute_query(query, params)
+        if results:
+            move_id = int(results[0]["id"])
+            logger.info(
+                f"Manual order move committed atomically: "
+                f"{original_parent_client_order_id} -> "
+                f"{new_parent_client_order_id} (DB ID: {move_id})"
+            )
+            return move_id
+        logger.warning(
+            "Manual order move returned no committed audit row for "
+            f"{original_parent_client_order_id}"
+        )
+        return None
+    except Exception as exc:
+        logger.error(
+            f"Error creating manual order move for "
+            f"{original_parent_client_order_id}: {type(exc).__name__}: {exc}"
+        )
+        return None
+
+
 # ============================================================================
 # STEALTH ORDER MOVES (move REVEALED stealth order audit)
 # ============================================================================

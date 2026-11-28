@@ -81,7 +81,10 @@ retains its SQL, lock, exception, and transaction behavior. Stage 5.4B.4 adds
 `CancelledOrderMovePersistence`; `MoveManager` requires it and no longer
 imports `database.order`, while `OrderEngine` constructs the workflow through
 one path. The same adapter delegates to canonical helpers with its explicit
-database client without moving SQL, locks, transactions, or failure policy.
+database client. Subsequent focused repairs preserve that boundary while giving
+automatic and manual replacement creation their own atomic database operations;
+the manual capability now combines root and audit creation before in-memory
+publication.
 The frozen totals are 11 reverse imports, zero runtime import cycles, 31 broad
 constructor capabilities, and seven reflection signatures.
 

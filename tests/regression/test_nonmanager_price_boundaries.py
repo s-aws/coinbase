@@ -27,9 +27,8 @@ def test_move_manager_normalizes_pending_parent_price_before_db_write():
         "price_increment": "5"
     }
     manager._persistence = MagicMock()
-    insert_parent = MagicMock(return_value=11)
-    manager._persistence.create_parent_order = insert_parent
-    manager._persistence.record_order_move.return_value = 22
+    create_move = MagicMock(return_value=22)
+    manager._persistence.create_manual_order_move = create_move
 
     with patch.object(
              manager,
@@ -48,7 +47,7 @@ def test_move_manager_normalizes_pending_parent_price_before_db_write():
         )
 
     assert result["success"] is True
-    assert insert_parent.call_args.kwargs["price"] == 100.0
+    assert create_move.call_args.kwargs["price"] == 100.0
 
 
 def test_pending_move_configuration_is_normalized_before_db_write():

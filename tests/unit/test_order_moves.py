@@ -20,6 +20,7 @@ from business.move_manager import MoveManager
 from database import order as order_db
 from database.execution_persistence import DatabaseOrderPersistenceAdapter
 from database.order import (
+    create_manual_order_move,
     insert_order_parent,
     get_parent_order,
     get_order_move,
@@ -172,6 +173,31 @@ class TestMoveManager:
 
         assert result["success"] is True
 
+    def test_atomic_move_failure_does_not_publish_replacement(self):
+        """A failed atomic write must not expose an uncommitted root."""
+        orderbook = _orderbook()
+        persistence = MagicMock()
+        persistence.get_parent_order.return_value = {"id": 1}
+        persistence.get_order_move.return_value = None
+        persistence.create_manual_order_move.return_value = None
+        manager = MoveManager(orderbook=orderbook, persistence=persistence)
+
+        result = manager.move_order(
+            original_parent_client_order_id="original-parent",
+            new_order_details={
+                "product_id": "BTC-USDC",
+                "side": "BUY",
+                "size": 1.0,
+                "price": 42000.0,
+                "target_movement": 0.005,
+            },
+        )
+
+        assert result["success"] is False
+        assert result["new_parent_client_order_id"] is None
+        assert result["error"] == "Atomic move persistence failed"
+        assert orderbook.parent_order_ids == {}
+
     def test_get_move_history_original(self, move_manager, original_parent_order):
         """Test getting move history for original parent."""
         # Perform a move
@@ -286,6 +312,27 @@ class TestMoveDatabase:
 
         assert move_id is not None
         assert isinstance(move_id, int)
+
+    def test_atomic_manual_move_rolls_back_parent_when_audit_fails(self):
+        """A rejected audit FK must roll back its replacement-root insert."""
+        missing_original_id = str(uuid.uuid4())
+        replacement_id = str(uuid.uuid4())
+
+        move_id = create_manual_order_move(
+            original_parent_client_order_id=missing_original_id,
+            new_parent_client_order_id=replacement_id,
+            product_id="BTC-USDC",
+            side="SELL",
+            size=0.5,
+            price=43000.0,
+            target_movement=0.01,
+            status=OrderStatus.PENDING.value,
+            reason="rollback_proof",
+        )
+
+        assert move_id is None
+        assert get_parent_order(replacement_id) is None
+        assert get_order_moves_by_original_parent(missing_original_id) == []
 
     def test_get_order_move(self, parent_orders):
         """Test retrieving a move record."""

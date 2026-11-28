@@ -50,11 +50,22 @@ completed row creates no replacement and is reported as failure. The committed
 replacement is added to the in-memory orderbook but is not placed on Coinbase;
 normal reviewed lifecycle commands would be required for any later placement.
 
-Manual `move_order` still creates the replacement parent and completed audit row
-through separate transactions, so audit failure can leave an orphan replacement
-parent; that atomicity fault remains separate checklist work. A prior focused
-repair corrected pending-create exception logging so database failures retain
-the original fail-soft `None` result.
+Manual `move_order` creates the replacement root and its completed audit row
+through one `create_manual_order_move` persistence operation and one PostgreSQL
+statement. Either both rows commit or neither survives; only then is the root
+published to the in-memory orderbook. Failure returns no replacement client ID
+because no replacement row exists. This operation does not add a completed-move
+uniqueness constraint: the schema retains one-to-many historical audit rows per
+original root. It also does not make the manager's read-before-write eligibility
+preflight concurrent-command safe.
+
+Two separately approved follow-up investigations remain. `get_order_move` must
+distinguish completed history from pending rows explicitly because descending
+PostgreSQL ordering places a NULL `moved_at` first by default. Manual command
+concurrency/idempotency also needs a stable command or event identity before a
+future CLI/API surface is added; it must not be solved by imposing one completed
+move per root. A prior focused repair corrected pending-create exception logging
+so database failures retain the original fail-soft `None` result.
 
 ## Revealed stealth move
 

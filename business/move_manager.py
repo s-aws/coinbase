@@ -267,9 +267,10 @@ class MoveManager:
             target_movement_type = new_order_details.get("target_movement_type", "P")
             max_order_replacement = int(new_order_details.get("max_order_replacement", DEFAULT_MAX_ORDER_REPLACEMENT))
 
-            # Insert new parent order into database
-            parent_id = self._persistence.create_parent_order(
-                client_order_id=new_parent_client_order_id,
+            # Persist the replacement root and its completed audit together.
+            move_id = self._persistence.create_manual_order_move(
+                original_parent_client_order_id=original_parent_client_order_id,
+                new_parent_client_order_id=new_parent_client_order_id,
                 product_id=product_id,
                 side=side,
                 size=size,
@@ -277,38 +278,20 @@ class MoveManager:
                 target_movement=target_movement,
                 target_movement_type=target_movement_type,
                 max_order_replacement=max_order_replacement,
-                current_order_replacement=0,
-                status=OrderStatus.PENDING.value
-            )
-
-            if parent_id is None:
-                return {
-                    "success": False,
-                    "message": "Failed to insert new parent order into database",
-                    "original_parent_client_order_id": original_parent_client_order_id,
-                    "new_parent_client_order_id": new_parent_client_order_id,
-                    "move_id": None,
-                    "reason": reason,
-                    "error": "Database insertion failed"
-                }
-
-            # Record the move relationship
-            move_id = self._persistence.record_order_move(
-                original_parent_client_order_id=original_parent_client_order_id,
-                new_parent_client_order_id=new_parent_client_order_id,
+                status=OrderStatus.PENDING.value,
                 reason=reason,
-                notes=notes
+                notes=notes,
             )
 
             if move_id is None:
                 return {
                     "success": False,
-                    "message": "Failed to record move relationship in database",
+                    "message": "Failed to commit replacement parent and move audit",
                     "original_parent_client_order_id": original_parent_client_order_id,
-                    "new_parent_client_order_id": new_parent_client_order_id,
+                    "new_parent_client_order_id": None,
                     "move_id": None,
                     "reason": reason,
-                    "error": "Failed to insert move record"
+                    "error": "Atomic move persistence failed"
                 }
 
             self._cache_new_parent(

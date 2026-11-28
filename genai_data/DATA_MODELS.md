@@ -270,8 +270,10 @@ Parent-order move/premark audit table. A partial unique index permits one
 unfinished `move_on_cancel` row per original root. Automatic cancellation
 finalization updates that exact row and inserts its replacement `order_parent`
 root in one guarded database statement; it does not create a second completed
-audit row or a live exchange placement. Manual moves retain their separate
-parent-create and audit writes.
+audit row or a live exchange placement. A manual move inserts its replacement
+root and completed audit row in one statement, then publishes the committed root
+to memory. Completed audit rows remain one-to-many per original root; only an
+unfinished automatic row is constrained unique.
 
 ### `stealth_order_moves`
 Move-revealed audit table for stealth orders.
