@@ -30,6 +30,13 @@
   and composition/stress-harness wiring are removed. No persistence behavior or
   frozen debt total changes; the two exact broad-capability records are
   narrower.
+- Completed implementation objective: Execution Core stage 5.4C.2.
+  `StealthOrderManager` now consumes required `StealthOrderPersistence` and
+  `StealthParentPersistence` capabilities and contains no database import, raw
+  SQL, or raw database-client capability. The existing adapter supplies both
+  ports through canonical helpers using one explicit client; bridge active-ID
+  reconciliation is manager-owned, and the duplicate bridge reveal-audit path
+  is removed. Stage 5.4C.3 remains separately gated.
 - Completed implementation objective: Operator Console stages 1 and 2A. The
   server, both retained HTML clients, and runtime healthcheck use one strict
   versioned JSON-RPC contract with explicit dispatch, correlation, named
@@ -77,30 +84,31 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed checklist item: Execution Core stage 5.4C.1, removal of the dead
-  `OrderBook.db_module` capability.
-- Approval activating implementation: the operator's 2026-11-28 `approved`
-  immediately following the focused stage-5.4C review, revised staged plan,
-  behavioral contract, and blast-radius evaluation.
-- Implemented behavior: `OrderBook` no longer accepts, stores, exposes, or
-  mutates a database module; `OrderEngine`, `main.py`, and the cancel-pipeline
-  stress harness no longer write that dead surface.
-- Preserved behavior: every engine database read/write, SQL helper, schema
-  operation, transaction, lock, lifecycle transition, and constructor
-  capability remains unchanged.
-- Explicit non-goals: no manager or engine persistence port, no bridge
-  reconciliation change, no database/schema/deployment change, no resolution
-  of the dormant adoption, duplicate-check, or reveal-history stub paths, and
-  no WebSocket-factory or compatibility-path work.
-- Baseline: branch `prod` matched `origin/prod`, the worktree was clean, and the
-  repository-graph check passed before implementation.
-- Validation: the complete local non-external gate passed 1,931 tests with 17
-  skipped and 11 external tests deselected. Repository-graph build/check passed
-  with 459 files, 8,786 symbols, 1,578 indexed tests, and 192 semantic records.
-- Next recommended review: Execution Core stage 5.4C.2, the manager-owned
-  stealth/parent persistence boundary and bridge raw-client reach-through. The
-  dormant engine adoption and duplicate-check paths remain deferred to the
-  later engine parent/lineage stage.
+- Completed checklist item: Execution Core stage 5.4C.2, the manager-owned
+  stealth/parent persistence boundary and bridge raw-client reach-through.
+- Completed behavior: required `StealthOrderPersistence` and
+  `StealthParentPersistence` replace the manager's database import and raw
+  client; the existing adapter implements both through canonical helpers using
+  its explicit client; reconciliation asks the manager for persisted active
+  IDs; and manager-owned reveal-history UPSERT is the sole active reveal-audit
+  path.
+- Preserved behavior: manager serialization, hydration, price validation,
+  locks, cache publication, fail-closed creation ordering, per-helper database
+  transactions, guarded parent-status pause behavior, accepted-placement
+  truth, and each existing audit failure policy.
+- Deferred boundary: no schema/data migration, combined creation transaction,
+  reveal pre-insert policy repair, removal of component-local schema ensure,
+  engine persistence port, partial-fill/hotpoint port, WebSocket factory,
+  operator protocol/UI/CLI change, deployment/reset change, or durable outbox.
+- Baseline: branch `prod` matched `origin/prod`, HEAD was `40b12815`, the
+  worktree was clean, and the repository-graph check passed with 459 files,
+  8,786 symbols, 1,578 indexed tests, and 192 semantic records.
+- Validation: 1,935 tests passed, 17 skipped, and 11 external tests were
+  deselected. Python compilation, `git diff --check`, the 10/0/30/7 executable
+  boundary contract, and repository-graph build/check passed.
+- Next decision: a focused investigation and blast-radius plan for Execution
+  Core stage 5.4C.3, engine parent/lineage persistence. No implementation is
+  active or authorized.
 
 ## Completed Automation Checklist
 
@@ -128,8 +136,8 @@
 
 ## Modular Monolith Boundary Checklist
 
-Items 1 through 4 are complete. Item 5 stages 5.1-5.4C.1 are implemented and
-validated; stages 5.4C.2 onward still require separate operator approval before
+Items 1 through 4 are complete. Item 5 stages 5.1-5.4C.2 are implemented and
+validated; stages 5.4C.3 onward still require separate operator approval before
 code changes.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
@@ -149,12 +157,14 @@ code changes.
    stage 5.4B.3 reduced them to 12/31/7, and stage 5.4B.4 reduced them to
    11/31/7. Stage 5.4C.1 keeps those totals while narrowing the exact
    `OrderEngine.orderbook` and `OrderEngine.db_module` capability records.
+   Stage 5.4C.2 reduces them to 10/30/7 by removing the manager's reverse
+   database import and raw database-client capability.
    The contract explicitly does not claim to prove arbitrary runtime aliases or
    dynamic dispatch.
 5. Add an Execution Core command/query facade while retaining lifecycle and
    transactional writes under one owner. The reviewed proposal and staged blast
    radius are recorded in `design_specs/EXECUTION_CORE.md`; its status is
-   `IMPLEMENTING`. Stages 5.1-5.3 are complete and validated: the typed facade
+   `ACCEPTED`. Stages 5.1-5.3 are complete and validated: the typed facade
    exposes runtime status/pause/resume, detached active-order queries, and six
    explicit originating commands. `main.py` composes and installs the one
    facade; every originating command uses one atomic
@@ -187,8 +197,12 @@ code changes.
    `OrderEngine`, removes the manager's reverse database import, and reuses the
    same concrete adapter. The manager's reachable multi-write behavior remains
    unchanged. Stage 5.4C.1 removes the dead `OrderBook.db_module` capability
-   without changing persistence behavior. Authoritative manager/engine
-   persistence and the WebSocket factory remain separately gated.
+   without changing persistence behavior. Stage 5.4C.2 injects required stealth
+   and parent persistence ports into `StealthOrderManager`, reuses the existing
+   concrete adapter, routes bridge reconciliation through a manager-owned
+   query, and removes the dead duplicate bridge reveal-audit path. Engine,
+   partial-fill, hotpoint, and WebSocket-factory stages remain separately
+   gated.
 6. Extract public market-data ownership into an in-process component.
 7. Separate operator WebSocket transport from application commands and read
    projections. The approved console Stage 1 framing and Stage 2A complete
@@ -245,6 +259,16 @@ approval; completed items record their separately approved repairs:
 
 ## Validation and Maintenance
 
+- Execution Core stage 5.4C.2 moves manager-owned stealth and parent
+  persistence behind two required consumer-owned ports, retains serialization
+  and failure policy with the manager, routes bridge reconciliation through a
+  manager-owned persisted-ID query, and removes the dead duplicate reveal-audit
+  path. Python compilation, `git diff --check`, and the executable boundary
+  contract passed at 10 reverse imports, zero cycles, 30 broad capabilities,
+  and seven reflection signatures. The complete local non-external gate passed
+  1,935 tests with 17 skipped and 11 external tests deselected. Repository-
+  graph build/check reported 461 files, 8,846 symbols, 1,582 indexed tests, and
+  192 semantic records with no parse findings, fatal errors, or mismatches.
 - Cancelled-parent move follow-up item 7 adds durable exact replay without
   turning the JSON-RPC correlation ID into command identity or constraining
   completed history to one row per root. Coverage proves exact replay,

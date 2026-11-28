@@ -13,6 +13,16 @@ import json
 from datetime import datetime
 from unittest.mock import Mock, MagicMock
 from core.stealth_order_manager import StealthOrderManager
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
+
+
+def _manager(db_client, log_callback):
+    persistence = DatabaseOrderPersistenceAdapter(db_client)
+    return StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        log_callback=log_callback,
+    )
 
 
 class TestLoadAllStealthOrderStatuses:
@@ -150,7 +160,7 @@ class TestLoadAllStealthOrderStatuses:
         def mock_log(level, data):
             pass
         
-        manager = StealthOrderManager(mock_db_with_all_statuses, log_callback=mock_log)
+        manager = _manager(mock_db_with_all_statuses, mock_log)
         
         # Load orders from database
         loaded_count = manager.load_all_active_orders_from_db()
@@ -178,7 +188,7 @@ class TestLoadAllStealthOrderStatuses:
         def mock_log(level, data):
             pass
         
-        manager = StealthOrderManager(mock_db_with_all_statuses, log_callback=mock_log)
+        manager = _manager(mock_db_with_all_statuses, mock_log)
         manager.load_all_active_orders_from_db()
         
         # Get serializable orders (what the UI receives)
@@ -202,7 +212,7 @@ class TestLoadAllStealthOrderStatuses:
         def mock_log(level, data):
             pass
         
-        manager = StealthOrderManager(mock_db_with_all_statuses, log_callback=mock_log)
+        manager = _manager(mock_db_with_all_statuses, mock_log)
         manager.load_all_active_orders_from_db()
         
         # HIDDEN order should remain HIDDEN
@@ -227,7 +237,7 @@ class TestLoadAllStealthOrderStatuses:
         def mock_log(level, data):
             pass
         
-        manager = StealthOrderManager(mock_db_with_all_statuses, log_callback=mock_log)
+        manager = _manager(mock_db_with_all_statuses, mock_log)
         manager.load_all_active_orders_from_db()
         
         # HIDDEN order should have reset timestamps (None)

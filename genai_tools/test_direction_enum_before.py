@@ -15,6 +15,15 @@ sys.path.insert(0, '/'.join(__file__.split('/')[:-2]))
 from core.enums import Direction, RevealConditionType
 from core.stealth_order_manager import StealthOrderManager
 from database.database import PostgresDB
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
+
+
+def _manager(db_client):
+    persistence = DatabaseOrderPersistenceAdapter(db_client)
+    return StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+    )
 
 
 def test_direction_enum_values():
@@ -52,7 +61,7 @@ def test_stealth_order_manager_follow_up_defaults():
     print("\n=== test_stealth_order_manager_follow_up_defaults ===")
 
     db_client = PostgresDB()
-    manager = StealthOrderManager(db_client)
+    manager = _manager(db_client)
 
     # Create order with no follow_up_reveal_direction specified
     order_id = manager.create_stealth_order(
@@ -81,7 +90,7 @@ def test_stealth_order_manager_custom_follow_up():
     print("\n=== test_stealth_order_manager_custom_follow_up ===")
 
     db_client = PostgresDB()
-    manager = StealthOrderManager(db_client)
+    manager = _manager(db_client)
 
     # Test with explicit "same"
     order_id_same = manager.create_stealth_order(
@@ -140,7 +149,7 @@ def test_order_side_string_parameters():
     print("\n=== test_order_side_string_parameters ===")
 
     db_client = PostgresDB()
-    manager = StealthOrderManager(db_client)
+    manager = _manager(db_client)
 
     # Side is currently str type hint, accepts string values
     order_id_buy = manager.create_stealth_order(

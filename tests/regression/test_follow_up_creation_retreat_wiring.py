@@ -27,8 +27,10 @@ from unittest.mock import Mock
 
 import pytest
 
+from core.enums import StealthOrderStatus
 from core.models import RepricingPolicy
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 _PRODUCT_METADATA = {
@@ -41,11 +43,20 @@ _PRODUCT_METADATA = {
 }
 
 
+def _manager(**kwargs) -> StealthOrderManager:
+    persistence = inert_stealth_persistence()
+    kwargs.setdefault("product_metadata_reader", _PRODUCT_METADATA.get)
+    return StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        **kwargs,
+    )
+
+
 def _build_manager_with_filled_child(retreat_distance: float, retreat_jitter: float):
     """Build a StealthOrderManager with one filled child whose policy
     carries the requested retreat configuration."""
-    manager = StealthOrderManager(
-        db_client=None,
+    manager = _manager(
         product_metadata_reader=_PRODUCT_METADATA.get,
     )
 
@@ -135,7 +146,7 @@ def test_follow_up_creation_seeds_jitter_with_pregenerated_coid():
 def test_disabled_policy_skips_retreat_in_follow_up_creation():
     """If anchor-repricing is disabled, no retreat is applied (mirrors
     the helper's short-circuit on ``not self.enabled``)."""
-    manager = StealthOrderManager(db_client=None)
+    manager = _manager()
     # Disabled policy via explicit enabled=False.
     manager.in_memory_orders["filled-child"] = {
         "stealth_order_id": "filled-child",
@@ -218,6 +229,7 @@ def test_follow_up_structured_audit_dict_populated_on_in_memory_order():
             "side": kwargs["side"],
             "total_size": kwargs["total_size"],
             "limit_price": kwargs["limit_price"],
+            "status": StealthOrderStatus.HIDDEN.value,
         }
         return new_id
 
@@ -246,7 +258,7 @@ def test_follow_up_audit_records_no_op_when_retreat_disabled():
     """Audit MUST be populated even when retreat was a no-op so
     consumers don't have to disambiguate 'missing field' vs 'no
     retreat applied'."""
-    manager = StealthOrderManager(db_client=None)
+    manager = _manager()
     manager.in_memory_orders["filled-child"] = {
         "stealth_order_id": "filled-child",
         "product_id": "BTC-USDC",
@@ -266,7 +278,11 @@ def test_follow_up_audit_records_no_op_when_retreat_disabled():
         new_id_holder["id"] = nid
         manager.in_memory_orders[nid] = {
             "stealth_order_id": nid,
+            "product_id": kwargs["product_id"],
+            "side": kwargs["side"],
+            "total_size": kwargs["total_size"],
             "limit_price": kwargs["limit_price"],
+            "status": StealthOrderStatus.HIDDEN.value,
         }
         return nid
     manager.create_stealth_order = fake_create

@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 
 from core.stealth_order_manager import StealthOrderManager
 from core.enums import StealthOrderStatus
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 # ---------------------------------------------------------------------------
@@ -29,8 +30,10 @@ def _product_metadata(product_id):
 
 def _make_manager() -> StealthOrderManager:
     """Create a manager with no DB and noop persistence helpers."""
+    persistence = inert_stealth_persistence()
     mgr = StealthOrderManager(
-        db_client=None,
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
         product_metadata_reader=_product_metadata,
     )
     mgr._save_stealth_order_to_db = MagicMock()

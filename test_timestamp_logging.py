@@ -5,6 +5,7 @@ Simple test showing [LOT-TRACK] logging with proper timestamps.
 import logging
 import sys
 from database.database import PostgresDB
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
 from core.stealth_order_manager import StealthOrderManager
 from logging_service import get_logger
 
@@ -27,7 +28,11 @@ print("="*80 + "\n")
 db = PostgresDB()
 
 try:
-    manager = StealthOrderManager(db_client=db)
+    persistence = DatabaseOrderPersistenceAdapter(db)
+    manager = StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+    )
     
     print("[TEST] Creating stealth order...\n")
     order_id = manager.create_stealth_order(

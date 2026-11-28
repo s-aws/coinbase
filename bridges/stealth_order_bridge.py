@@ -887,11 +887,6 @@ class StealthOrderBridge:
                             logger.debug(
                                 "Revealed slice: %s", client_order_id
                             )
-                            self.record_reveal_event(
-                                stealth_order_id,
-                                client_order_id,
-                                reason or "Reveal condition met",
-                            )
                 except EngineNotAdmittingError:
                     logger.debug(
                         "Reveal deferred after atomic admission closed "
@@ -1427,49 +1422,48 @@ class StealthOrderBridge:
                     self.stealth_manager.in_memory_orders.keys()
                 )
             
-            # Query database for active orders
-            if self.stealth_manager.db_client:
-                try:
-                    db_results = self.stealth_manager.db_client.execute_query(
-                        """SELECT stealth_order_id FROM stealth_orders 
-                           WHERE status IN ('HIDDEN', 'PENDING', 'TRIGGERED', 'REVEALED')"""
+            # Query manager-owned persistence for active orders.
+            try:
+                db_ids = set(
+                    self.stealth_manager.list_persisted_active_order_ids()
+                )
+
+                # Find new orders in database that aren't in memory
+                new_ids = db_ids - current_ids
+
+                if new_ids:
+                    logger.info(
+                        f"Found {len(new_ids)} new stealth orders in database"
                     )
-                    
-                    db_ids = set(str(row['stealth_order_id']) for row in db_results)
-                    
-                    # Find new orders in database that aren't in memory
-                    new_ids = db_ids - current_ids
-                    
-                    if new_ids:
-                        logger.info(f"Found {len(new_ids)} new stealth orders in database")
-                        
-                        # Load each new order from database
-                        for order_id in new_ids:
-                            try:
-                                # Use the manager's canonical lazy-load path;
-                                # it inserts under the creation lock and emits
-                                # the one order-schedule invalidation callback.
-                                order_data = self.stealth_manager._get_stealth_order(order_id)
-                                if order_data:
-                                    loaded_count += 1
-                                    changed = True
-                            except Exception as e:
-                                logger.error(f"Failed to load order {order_id}: {e}")
-                    
-                    if force_log or changed:
-                        logger.info(
-                            f"Stealth order reconciliation complete - "
-                            f"database: {len(db_ids)}, memory: {len(self.stealth_manager.in_memory_orders)}, "
-                            f"loaded: {loaded_count}"
-                        )
-                    
-                    return changed
-                    
-                except Exception as e:
-                    logger.error(f"Database query failed during reconciliation: {e}")
-                    return changed
-            
-            return changed
+
+                    # Load each new order from database
+                    for order_id in new_ids:
+                        try:
+                            # Use the manager's canonical lazy-load path;
+                            # it inserts under the creation lock and emits
+                            # the one order-schedule invalidation callback.
+                            order_data = self.stealth_manager._get_stealth_order(
+                                order_id
+                            )
+                            if order_data:
+                                loaded_count += 1
+                                changed = True
+                        except Exception as e:
+                            logger.error(f"Failed to load order {order_id}: {e}")
+
+                if force_log or changed:
+                    logger.info(
+                        f"Stealth order reconciliation complete - "
+                        f"database: {len(db_ids)}, memory: "
+                        f"{len(self.stealth_manager.in_memory_orders)}, "
+                        f"loaded: {loaded_count}"
+                    )
+
+                return changed
+
+            except Exception as e:
+                logger.error(f"Database query failed during reconciliation: {e}")
+                return changed
             
         except Exception as e:
             logger.error(f"Reconciliation error: {e}")
@@ -2336,24 +2330,6 @@ class StealthOrderBridge:
             )
         return self._trading_product_resolver(product_id)
     
-    def record_reveal_event(self, stealth_order_id: str, client_order_id: str, reason: str):
-        """Record a reveal event to the database."""
-        order = self.stealth_manager._get_stealth_order(stealth_order_id)
-        
-        if not order:
-            return
-        
-        reveal_data = {
-            "stealth_order_id": stealth_order_id,
-            "reveal_number": len(order["revealed_orders"]),
-            "placed_order_id": client_order_id,
-            "reveal_trigger_reason": reason,
-            "timestamp": datetime.utcnow(),
-        }
-        
-        # Persist to database
-        self._save_reveal_event_to_db(reveal_data)
-    
     def get_stealth_orders(
         self,
         status: Optional[StealthOrderStatus] = None,
@@ -2811,8 +2787,3 @@ class StealthOrderBridge:
     def _update_market_cache(self, product_id: str, market_data: MarketData):
         """Update market data cache for evaluators."""
         self.stealth_manager.publish_market_data(product_id, market_data)
-    
-    def _save_reveal_event_to_db(self, reveal_data: Dict[str, Any]):
-        """Save reveal event to stealth_order_reveal_history table."""
-        # SQL INSERT implementation would go here
-        pass

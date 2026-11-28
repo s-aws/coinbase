@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from core.enums import StealthLifecycleEvent, StealthOrderStatus
 from core.models import RevealExecutionPlan
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 _PRODUCT_METADATA = {
@@ -18,9 +19,11 @@ _PRODUCT_METADATA = {
 }
 
 
-def _manager(*, db_client=None, rest_client=None, **kwargs):
+def _manager(*, persistence=None, rest_client=None, **kwargs):
+    persistence = persistence or inert_stealth_persistence()
     return StealthOrderManager(
-        db_client=db_client,
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
         rest_client=rest_client,
         product_metadata_reader=_PRODUCT_METADATA.get,
         **kwargs,
@@ -51,11 +54,7 @@ class TestStealthOrderCreation:
         order = stealth_order_factory(reveal_condition_json=custom_condition)
         assert order["reveal_condition_json"] == custom_condition
 
-    def test_create_stealth_order_normalizes_anchor_repricing_policy(self, monkeypatch):
-        monkeypatch.setattr(
-            "core.stealth_order_manager.insert_order_parent",
-            lambda **kwargs: 1,
-        )
+    def test_create_stealth_order_normalizes_anchor_repricing_policy(self):
         manager = _manager()
 
         stealth_order_id = manager.create_stealth_order(
@@ -77,11 +76,7 @@ class TestStealthOrderCreation:
         assert order["anchor_repricing_policy_json"]["enabled"] is True
         assert order["anchor_repricing_policy_json"]["reference_price_source"] == "midpoint"
 
-    def test_created_lifecycle_precedes_scheduler_publication(self, monkeypatch):
-        monkeypatch.setattr(
-            "core.stealth_order_manager.insert_order_parent",
-            lambda **kwargs: 1,
-        )
+    def test_created_lifecycle_precedes_scheduler_publication(self):
         manager = _manager()
         sequence = []
         manager._dispatch_lifecycle_event = (
@@ -229,13 +224,6 @@ class TestRevealConditions:
 
 
 class TestAnchorRepricing:
-    @pytest.fixture(autouse=True)
-    def _product_price_metadata(self, monkeypatch):
-        monkeypatch.setattr(
-            "core.stealth_order_manager.insert_order_parent",
-            lambda **kwargs: 1,
-        )
-
     def test_hidden_order_reprices_from_midpoint_reference(self):
         manager = _manager()
         stealth_order_id = "a91e8400-e29b-41d4-a716-446655440000"
@@ -661,16 +649,16 @@ class TestRevealAuditExchangeOrderId:
         assert captured["dispatch"][0] == StealthLifecycleEvent.REVEAL_SUCCEEDED
         assert captured["dispatch"][1]["exchange_order_id"] == "exchange-oid-123"
 
-    def test_sync_exchange_order_id_for_placed_order_backfills_reveal_event(self, monkeypatch):
+    def test_sync_exchange_order_id_for_placed_order_backfills_reveal_event(self):
         db_calls = []
-        monkeypatch.setattr(
-            "database.order.update_stealth_audit_exchange_order_id",
+        persistence = inert_stealth_persistence()
+        persistence.update_stealth_audit_exchange_order_id = (
             lambda stealth_order_id, placed_order_id, exchange_order_id: db_calls.append(
                 (stealth_order_id, placed_order_id, exchange_order_id)
-            ) or True,
+            ) or True
         )
 
-        manager = _manager(db_client=object())
+        manager = _manager(persistence=persistence)
         stealth_order_id = "880e8400-e29b-41d4-a716-446655440000"
         placed_order_id = stealth_order_id
         manager.in_memory_orders[stealth_order_id] = {
@@ -762,13 +750,14 @@ class TestRevealHistoryMarketPersistence:
     def test_record_reveal_event_persists_market_fields(self):
         captured = {}
 
-        class FakeDB:
-            def execute_update(self, query, params):
-                captured["query"] = query
-                captured["params"] = params
-                return 1
+        persistence = inert_stealth_persistence()
 
-        manager = _manager(db_client=FakeDB())
+        def upsert(**kwargs):
+            captured.update(kwargs)
+            return True
+
+        persistence.upsert_stealth_reveal_event = upsert
+        manager = _manager(persistence=persistence)
 
         order = {
             "stealth_order_id": "990e8400-e29b-41d4-a716-446655440000",
@@ -790,19 +779,11 @@ class TestRevealHistoryMarketPersistence:
 
         manager._record_reveal_event(order, reveal_event)
 
-        query = captured["query"]
-        assert "market_price" in query
-        assert "market_bid" in query
-        assert "market_ask" in query
-        assert "market_spread" in query
-        assert "market_volume_1m" in query
-
-        params = captured["params"]
-        assert params[6] == 77805.0
-        assert params[7] == 77804.0
-        assert params[8] == 77806.0
-        assert params[9] == 2.0
-        assert params[10] == 321.5
+        assert captured["market_price"] == 77805.0
+        assert captured["market_bid"] == 77804.0
+        assert captured["market_ask"] == 77806.0
+        assert captured["market_spread"] == 2.0
+        assert captured["market_volume_1m"] == 321.5
 
 
 class TestRevealProfitabilityValidation:

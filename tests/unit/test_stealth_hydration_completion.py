@@ -1,6 +1,7 @@
 """Startup must distinguish an empty stealth table from failed hydration."""
 
 from core.stealth_order_manager import StealthOrderManager
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
 
 
 class _HydrationDB:
@@ -15,8 +16,10 @@ class _HydrationDB:
 
 
 def _manager(db):
+    persistence = DatabaseOrderPersistenceAdapter(db)
     return StealthOrderManager(
-        db,
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
         log_callback=lambda _level, _message: None,
     )
 

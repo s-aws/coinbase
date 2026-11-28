@@ -13,6 +13,7 @@ from core.enums import EngineState, OrderStatus, StealthOrderStatus
 from core.order_engine import OrderEngine
 from core.runtime_controller import RuntimeController
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 pytestmark = pytest.mark.regression
@@ -70,8 +71,12 @@ def _revealed_order() -> dict:
 
 
 def _manager_and_bridge(order: dict) -> tuple[StealthOrderManager, StealthOrderBridge]:
-    manager = StealthOrderManager(db_client=None, log_callback=MagicMock())
-    manager.db_client = object()
+    persistence = inert_stealth_persistence()
+    manager = StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        log_callback=MagicMock(),
+    )
     manager.in_memory_orders[order["stealth_order_id"]] = order
     manager._placed_order_index["placement-1"] = order
     manager._update_stealth_order = MagicMock(return_value=True)
@@ -148,7 +153,8 @@ def test_exact_cancel_tombstone_blocks_stale_nonterminal_parent_replay(
         }
 
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_execution_statuses",
+        manager._stealth_parent_persistence,
+        "update_order_parent_execution_statuses",
         update_parent_status,
     )
 

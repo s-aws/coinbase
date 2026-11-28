@@ -12,6 +12,7 @@ import core.stealth_order_manager as manager_module
 from core.enums import RevealConditionType, StealthOrderStatus
 from core.exceptions import StealthOrderPersistenceError
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 STEALTH_ORDER_ID = "condition-persistence-order"
@@ -23,7 +24,12 @@ def _manager_with_condition(
     condition_config: dict,
 ) -> tuple[StealthOrderManager, dict]:
     log_callback = Mock()
-    manager = StealthOrderManager(db_client=None, log_callback=log_callback)
+    persistence = inert_stealth_persistence()
+    manager = StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        log_callback=log_callback,
+    )
     manager._dispatch_lifecycle_event = Mock()
     manager._schedule_invalidation_callback = Mock()
     manager._update_stealth_order = Mock(return_value=True)

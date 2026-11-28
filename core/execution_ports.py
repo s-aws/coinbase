@@ -34,6 +34,177 @@ class SpanParentOrderReader(Protocol):
     ) -> Optional[Mapping[str, Any]]: ...
 
 
+class StealthOrderPersistence(Protocol):
+    """Persistence capability consumed by the stealth lifecycle owner."""
+
+    def ensure_stealth_order_storage(self) -> None: ...
+
+    def insert_stealth_order(
+        self,
+        *,
+        stealth_order_id: str,
+        product_id: str,
+        side: str,
+        total_size: float,
+        remaining_size: float,
+        limit_price: float,
+        status: str,
+        reveal_condition_type: str,
+        reveal_condition_json: str,
+        reveal_pricing_policy: str,
+        follow_up_reveal_direction: str,
+        sizing_strategy_json: str,
+        reason: str,
+        notes: str,
+        parent_order_id: Optional[str],
+        anchor_repricing_policy_json: str,
+        anchor_repricing_state_json: str,
+        failure_reason: Optional[str],
+    ) -> bool: ...
+
+    def update_stealth_order(
+        self,
+        *,
+        stealth_order_id: str,
+        status: str,
+        revealed_size: float,
+        remaining_size: float,
+        executed_size: float,
+        visibility_score: float,
+        revealed_orders_json: str,
+        last_placement_at: Any,
+        write_limit_price: bool,
+        limit_price: Optional[float],
+        reveal_condition_json: str,
+        write_reveal_pricing_policy: bool,
+        reveal_pricing_policy: Optional[str],
+        anchor_repricing_policy_json: str,
+        anchor_repricing_state_json: str,
+        condition_first_met_at: Any,
+        condition_confirmed_at: Any,
+        write_failure_reason: bool,
+        failure_reason: Optional[str],
+    ) -> bool: ...
+
+    def get_stealth_order(
+        self,
+        stealth_order_id: str,
+    ) -> Optional[Mapping[str, Any]]: ...
+
+    def list_stealth_orders(self) -> List[Dict[str, Any]]: ...
+
+    def list_active_stealth_order_ids(self) -> List[str]: ...
+
+    def upsert_stealth_reveal_event(
+        self,
+        *,
+        stealth_order_id: str,
+        reveal_number: int,
+        revealed_size: float,
+        placement_price: Optional[float],
+        placed_order_id: Optional[str],
+        exchange_order_id: Optional[str],
+        market_price: Optional[float],
+        market_bid: Optional[float],
+        market_ask: Optional[float],
+        market_spread: Optional[float],
+        market_volume_1m: Optional[float],
+        reveal_trigger_reason: str,
+        reveal_trigger_data: str,
+        placement_client_order_id: Optional[str],
+        placement_status: Optional[str],
+        placement_success: Optional[bool],
+        cancelled_for_reprice: Optional[bool],
+        reprice_reason: Optional[str],
+        reveal_event_type: str,
+        anchor_target_price: Optional[float],
+        anchor_max_price: Optional[float],
+        reference_price_source: Optional[str],
+        reference_price: Optional[float],
+        reference_bid: Optional[float],
+        reference_ask: Optional[float],
+        market_source: Optional[str],
+    ) -> bool: ...
+
+    def insert_stealth_order_move(
+        self,
+        *,
+        stealth_order_id: str,
+        old_placement_client_order_id: Optional[str] = None,
+        old_exchange_order_id: Optional[str] = None,
+        old_submitted_price: Optional[float] = None,
+        new_placement_client_order_id: Optional[str] = None,
+        new_exchange_order_id: Optional[str] = None,
+        new_submitted_price: Optional[float] = None,
+        reason: Optional[str] = None,
+        notes: Optional[str] = None,
+        status: str,
+        error_message: Optional[str] = None,
+        market_bid: Optional[float] = None,
+        market_ask: Optional[float] = None,
+    ) -> Optional[int]: ...
+
+    def update_stealth_audit_exchange_order_id(
+        self,
+        *,
+        stealth_order_id: str,
+        placed_order_id: str,
+        exchange_order_id: str,
+    ) -> bool: ...
+
+
+class StealthParentPersistence(Protocol):
+    """Parent-row persistence used by the stealth lifecycle owner."""
+
+    def get_parent_order(
+        self,
+        client_order_id: str,
+    ) -> Optional[Mapping[str, Any]]: ...
+
+    def insert_order_parent(
+        self,
+        *,
+        client_order_id: str,
+        product_id: str,
+        side: str,
+        size: float,
+        price: float,
+        target_movement: float,
+        target_movement_type: str = "P",
+        max_order_replacement: int = 0,
+        current_order_replacement: int = 0,
+        status: str,
+        parent_order_id: Optional[str] = None,
+        execution_owner_client_order_id: Optional[str] = None,
+        allow_partial_fills: bool = False,
+        enable_hotpoint_replication: bool = False,
+        auto_placed_by_hotpoint: bool = False,
+        reject_existing: bool = False,
+        externally_created: bool = False,
+    ) -> Optional[int]: ...
+
+    def update_order_parent_price(
+        self,
+        client_order_id: str,
+        price: float,
+    ) -> bool: ...
+
+    def update_order_parent_status(
+        self,
+        client_order_id: str,
+        status: str,
+    ) -> int: ...
+
+    def update_order_parent_execution_statuses(
+        self,
+        placement_client_order_id: str,
+        placement_status: str,
+        *,
+        logical_status: Optional[str] = None,
+        expected_execution_owner_client_order_id: Optional[str] = None,
+    ) -> Mapping[str, Any]: ...
+
+
 class CancelledOrderMovePersistence(Protocol):
     """Persistence capability owned by the cancelled-parent move workflow."""
 

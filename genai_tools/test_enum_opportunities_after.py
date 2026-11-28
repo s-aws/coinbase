@@ -23,6 +23,17 @@ from core.enums import (
     Direction, RevealConditionType, FollowUpRevealDirection, OrderSide,
     OrderStatus, OrderType, TimeInForce, ProductType, TargetMovementType
 )
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
+
+
+def _manager(db_client):
+    from core.stealth_order_manager import StealthOrderManager
+
+    persistence = DatabaseOrderPersistenceAdapter(db_client)
+    return StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+    )
 
 
 class TestStealthOrderStatusEnumExists:
@@ -131,7 +142,7 @@ class TestStealthOrderStatusUsageInCore:
         from database.database import PostgresDB
 
         db_client = PostgresDB()
-        manager = StealthOrderManager(db_client)
+        manager = _manager(db_client)
 
         # After refactoring, create_stealth_order should use enum internally
         order_id = manager.create_stealth_order(

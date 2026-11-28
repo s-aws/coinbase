@@ -11,6 +11,7 @@ This script verifies that:
 import json
 import uuid
 from database.database import PostgresDB
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
 from core.stealth_order_manager import StealthOrderManager
 
 def check_columns_exist():
@@ -48,7 +49,11 @@ def test_stealth_order_manager_init():
 
     try:
         db = PostgresDB()
-        manager = StealthOrderManager(db_client=db)
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        manager = StealthOrderManager(
+            stealth_order_persistence=persistence,
+            stealth_parent_persistence=persistence,
+        )
         print("✓ StealthOrderManager initialized successfully")
 
         # Check columns again after init

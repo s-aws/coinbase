@@ -10,6 +10,7 @@ from core.orderbook import OrderBook
 from core.enums import OrderStatus
 from core.order_engine import OrderEngine
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 def _build_engine():
@@ -93,7 +94,11 @@ def test_filled_order_lookup_uses_client_order_id_not_exchange_order_id():
 @pytest.mark.regression
 def test_follow_up_stealth_order_keeps_flat_parent_hierarchy():
     """Regression: follow-up children remain attached to original root parent."""
-    manager = StealthOrderManager(db_client=None)
+    persistence = inert_stealth_persistence()
+    manager = StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+    )
 
     root_parent_id = "root-parent-aaa"
     filled_child_id = "filled-child-bbb"

@@ -15,6 +15,7 @@ from core.stealth_order_manager import (
     StealthOrderManager,
     _iter_reveal_condition_price_fields,
 )
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 pytestmark = pytest.mark.regression
@@ -58,6 +59,9 @@ def _composite():
 
 def _manager(condition=None, status=StealthOrderStatus.HIDDEN):
     manager = StealthOrderManager.__new__(StealthOrderManager)
+    persistence = inert_stealth_persistence()
+    manager._stealth_order_persistence = persistence
+    manager._stealth_parent_persistence = persistence
     manager.log_callback = Mock()
     manager._update_stealth_order = Mock(return_value=True)
     manager._dispatch_lifecycle_event = Mock()

@@ -28,6 +28,7 @@ import pytest
 from core.enums import StealthOrderStatus
 from core.models import RepricingPolicy
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -103,7 +104,12 @@ def test_anchor_reprice_validator_matches_actual_state_transition(
             or {"is_profitable": True}
         ),
     )
-    manager = StealthOrderManager(db_client=None, profit_validator=validator)
+    persistence = inert_stealth_persistence()
+    manager = StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        profit_validator=validator,
+    )
     order = {
         "stealth_order_id": "anchor-policy-test",
         "product_id": "TEST-PRODUCT",

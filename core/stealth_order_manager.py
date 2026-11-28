@@ -102,18 +102,13 @@ from core.execution_ports import (
     NO_OP_ORDER_PLACEMENT_HOOKS,
     NO_OP_STEALTH_LIFECYCLE_HOOKS,
     OrderPlacementHooks,
+    StealthOrderPersistence,
+    StealthParentPersistence,
     StealthLifecycleHooks,
 )
 from business.stealth_condition_evaluator import get_evaluator
 from core.models import MarketData, PendingRearmState, RepricingPolicy, RepricingState
 from core.runtime_controller import INFLIGHT_REST_PLACE, get_runtime_controller
-from database.order import (
-    get_parent_order,
-    insert_order_parent,
-    update_order_parent_execution_statuses,
-    update_order_parent_price,
-    update_order_parent_status,
-)
 from logging_service import get_logger
 
 
@@ -256,7 +251,9 @@ class StealthOrderManager:
     
     def __init__(
         self,
-        db_client,
+        *,
+        stealth_order_persistence: StealthOrderPersistence,
+        stealth_parent_persistence: StealthParentPersistence,
         log_callback=None,
         order_placement_hooks: Optional[OrderPlacementHooks] = None,
         stealth_lifecycle_hooks: Optional[StealthLifecycleHooks] = None,
@@ -270,13 +267,15 @@ class StealthOrderManager:
         Initialize StealthOrderManager.
         
         Args:
-            db_client: Database client for persistence
+            stealth_order_persistence: Authoritative stealth-state and audit storage.
+            stealth_parent_persistence: Flat parent/placement row storage.
             log_callback: Optional logging callback (log_type, message). Defaults to proper logging_service.
             order_placement_hooks: Ordered pre/post submission hooks.
             stealth_lifecycle_hooks: Best-effort lifecycle audit hooks.
             profit_validator: Optional ProfitValidator for reveal-time profitability revalidation.
         """
-        self.db_client = db_client
+        self._stealth_order_persistence = stealth_order_persistence
+        self._stealth_parent_persistence = stealth_parent_persistence
         self.logger = get_logger("StealthOrderManager")
         self.log_callback = log_callback or self._default_log
         self.in_memory_orders = {}  # For caching/quick access
@@ -363,12 +362,8 @@ class StealthOrderManager:
         This runs the migration that adds anchor_repricing_policy_json and other new columns
         if they don't already exist. Safe to call multiple times (uses IF NOT EXISTS).
         """
-        if not self.db_client:
-            return
-        
         try:
-            from database.order import create_stealth_orders_table
-            create_stealth_orders_table()
+            self._stealth_order_persistence.ensure_stealth_order_storage()
             self.logger.debug("✓ Stealth order schema migration completed")
         except Exception as e:
             self.logger.warning(f"✗ Failed to run schema migration: {type(e).__name__}: {e}")
@@ -1273,7 +1268,7 @@ class StealthOrderManager:
         if not placement_client_order_id:
             return
         try:
-            update_order_parent_status(
+            self._stealth_parent_persistence.update_order_parent_status(
                 placement_client_order_id,
                 OrderStatus.FAILED.value,
             )
@@ -3172,12 +3167,10 @@ class StealthOrderManager:
     ) -> bool:
         """Persist placement and logical execution truth before rearming."""
 
-        if not getattr(self, "db_client", None):
-            return True
         logical_client_order_id = None
         try:
             logical_client_order_id = str(order["stealth_order_id"])
-            update_result = update_order_parent_execution_statuses(
+            update_result = self._stealth_parent_persistence.update_order_parent_execution_statuses(
                 placement_client_order_id,
                 placement_status.value,
                 logical_status=logical_status.value,
@@ -3501,8 +3494,7 @@ class StealthOrderManager:
                     },
                 )
                 try:
-                    from database.order import insert_stealth_order_move
-                    insert_stealth_order_move(
+                    self._stealth_order_persistence.insert_stealth_order_move(
                         stealth_order_id=sid,
                         old_placement_client_order_id=old_placement_client_order_id,
                         old_exchange_order_id=plan.old_exchange_order_id,
@@ -3550,7 +3542,7 @@ class StealthOrderManager:
                     if plan.new_target_movement_type is not None
                     else inherited_tm_type
                 )
-                placement_parent_id = insert_order_parent(
+                placement_parent_id = self._stealth_parent_persistence.insert_order_parent(
                     client_order_id=placement_client_order_id,
                     product_id=order["product_id"],
                     side=order["side"],
@@ -3644,8 +3636,7 @@ class StealthOrderManager:
                     },
                 )
                 try:
-                    from database.order import insert_stealth_order_move
-                    insert_stealth_order_move(
+                    self._stealth_order_persistence.insert_stealth_order_move(
                         stealth_order_id=sid,
                         old_placement_client_order_id=old_placement_client_order_id,
                         old_exchange_order_id=plan.old_exchange_order_id,
@@ -3774,13 +3765,12 @@ class StealthOrderManager:
                 reveal_event=move_reveal_event,
             )
 
-            from database.order import insert_stealth_order_move
             self._run_accepted_local_finalization_step(
                 order,
                 placement_client_order_id=placement_client_order_id,
                 exchange_order_id=new_exchange_order_id,
                 stage="move.persist_move_audit",
-                operation=lambda: insert_stealth_order_move(
+                operation=lambda: self._stealth_order_persistence.insert_stealth_order_move(
                     stealth_order_id=sid,
                     old_placement_client_order_id=old_placement_client_order_id,
                     old_exchange_order_id=plan.old_exchange_order_id,
@@ -4202,7 +4192,9 @@ class StealthOrderManager:
         """
         root_id = resolve_stealth_chain_root(order)
         try:
-            parent_row = get_parent_order(root_id)
+            parent_row = self._stealth_parent_persistence.get_parent_order(
+                root_id
+            )
         except Exception as exc:
             self.logger.warning(
                 f"Failed to fetch order_parent for target_movement lookup "
@@ -4231,7 +4223,9 @@ class StealthOrderManager:
 
         if root_id != stealth_order_id:
             try:
-                legacy_child_row = get_parent_order(stealth_order_id)
+                legacy_child_row = self._stealth_parent_persistence.get_parent_order(
+                    stealth_order_id
+                )
             except Exception:
                 legacy_child_row = None
             if legacy_child_row is not None and not isinstance(
@@ -5120,7 +5114,9 @@ class StealthOrderManager:
                 )
 
             try:
-                parent_db_id = insert_order_parent(**parent_insert_args)
+                parent_db_id = self._stealth_parent_persistence.insert_order_parent(
+                    **parent_insert_args
+                )
             except Exception as parent_error:
                 order_data["failure_reason"] = (
                     f"parent persistence failed: {parent_error}"
@@ -5924,7 +5920,10 @@ class StealthOrderManager:
 
         def _pre_insert_placement_row(coid: str, price: float) -> bool:
             if coid == stealth_order_id or root_parent_for_placement is None:
-                if update_order_parent_price(coid, price):
+                if self._stealth_parent_persistence.update_order_parent_price(
+                    coid,
+                    price,
+                ):
                     return True
                 parent_update_error = RuntimeError(
                     "order_parent price update did not complete"
@@ -5938,7 +5937,7 @@ class StealthOrderManager:
                 })
                 return False
             try:
-                placement_parent_id = insert_order_parent(
+                placement_parent_id = self._stealth_parent_persistence.insert_order_parent(
                     client_order_id=coid,
                     product_id=order["product_id"],
                     side=order["side"],
@@ -6804,6 +6803,11 @@ class StealthOrderManager:
     def _get_active_stealth_orders(self) -> List[str]:
         """Get list of active stealth order IDs."""
         return self.snapshot_active_stealth_orders()
+
+    def list_persisted_active_order_ids(self) -> List[str]:
+        """Return active logical IDs from the injected persistence boundary."""
+
+        return self._stealth_order_persistence.list_active_stealth_order_ids()
     
     def _serialize_order_for_json(self, order: Dict[str, Any]) -> Dict[str, Any]:
         """Convert order dict to JSON-serializable format.
@@ -7078,26 +7082,23 @@ class StealthOrderManager:
             updated = True
             break
 
-        if self.db_client:
-            try:
-                from database.order import update_stealth_audit_exchange_order_id
-
-                update_stealth_audit_exchange_order_id(
-                    stealth_order_id=order["stealth_order_id"],
-                    placed_order_id=placed_order_id,
-                    exchange_order_id=exchange_order_id,
-                )
-            except Exception as exc:
-                self.log_callback(
-                    "warning",
-                    {
-                        "event": "stealth_exchange_order_id_audit_sync_failed",
-                        "stealth_order_id": order.get("stealth_order_id"),
-                        "placed_order_id": placed_order_id,
-                        "exchange_order_id": exchange_order_id,
-                        "error": str(exc),
-                    },
-                )
+        try:
+            self._stealth_order_persistence.update_stealth_audit_exchange_order_id(
+                stealth_order_id=order["stealth_order_id"],
+                placed_order_id=placed_order_id,
+                exchange_order_id=exchange_order_id,
+            )
+        except Exception as exc:
+            self.log_callback(
+                "warning",
+                {
+                    "event": "stealth_exchange_order_id_audit_sync_failed",
+                    "stealth_order_id": order.get("stealth_order_id"),
+                    "placed_order_id": placed_order_id,
+                    "exchange_order_id": exchange_order_id,
+                    "error": str(exc),
+                },
+            )
 
         return updated
     
@@ -7429,47 +7430,47 @@ class StealthOrderManager:
     
     def _save_stealth_order_to_db(self, order: Dict[str, Any]) -> bool:
         """Persist stealth order to database."""
-        if not self.db_client:
-            order["_persisted_limit_price"] = order.get("limit_price")
-            return True
         self._require_canonical_persisted_price(order)
         
         try:
-            rows_affected = self.db_client.execute_update(
-                """INSERT INTO stealth_orders 
-                   (stealth_order_id, product_id, side, total_size, remaining_size, 
-                    limit_price, status, reveal_condition_type, reveal_condition_json,
-                          reveal_pricing_policy, follow_up_reveal_direction,
-                          sizing_strategy_json, reason, notes, parent_order_id,
-                          anchor_repricing_policy_json, anchor_repricing_state_json,
-                          failure_reason)
-                         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                (order['stealth_order_id'],
-                 order['product_id'],
-                 order['side'],
-                 order['total_size'],
-                 order['remaining_size'],
-                 order['limit_price'],
-                 order['status'],
-                 order.get('reveal_condition_type', 'time_delay'),
-                 json.dumps(order.get('reveal_condition_json', {})),
-                 self._normalize_reveal_pricing_policy(
-                     reveal_pricing_policy=order.get('reveal_pricing_policy'),
-                     reveal_condition=order.get('reveal_condition_json'),
-                 ),
-                 order.get(
-                     'follow_up_reveal_direction',
-                     FollowUpRevealDirection.OPPOSITE.value,
-                 ) or FollowUpRevealDirection.OPPOSITE.value,
-                 json.dumps(order.get('sizing_strategy_json', {})),
-                 order.get('reason', ''),
-                 order.get('notes', ''),
-                  order.get('parent_order_id'),
-                  json.dumps(order.get('anchor_repricing_policy_json', {})),
-                  json.dumps(order.get('anchor_repricing_state_json', {})),
-                  order.get('failure_reason'))
+            completed = self._stealth_order_persistence.insert_stealth_order(
+                stealth_order_id=order['stealth_order_id'],
+                product_id=order['product_id'],
+                side=order['side'],
+                total_size=order['total_size'],
+                remaining_size=order['remaining_size'],
+                limit_price=order['limit_price'],
+                status=order['status'],
+                reveal_condition_type=order.get(
+                    'reveal_condition_type',
+                    RevealConditionType.TIME_DELAY.value,
+                ),
+                reveal_condition_json=json.dumps(
+                    order.get('reveal_condition_json', {})
+                ),
+                reveal_pricing_policy=self._normalize_reveal_pricing_policy(
+                    reveal_pricing_policy=order.get('reveal_pricing_policy'),
+                    reveal_condition=order.get('reveal_condition_json'),
+                ),
+                follow_up_reveal_direction=order.get(
+                    'follow_up_reveal_direction',
+                    FollowUpRevealDirection.OPPOSITE.value,
+                ) or FollowUpRevealDirection.OPPOSITE.value,
+                sizing_strategy_json=json.dumps(
+                    order.get('sizing_strategy_json', {})
+                ),
+                reason=order.get('reason', ''),
+                notes=order.get('notes', ''),
+                parent_order_id=order.get('parent_order_id'),
+                anchor_repricing_policy_json=json.dumps(
+                    order.get('anchor_repricing_policy_json', {})
+                ),
+                anchor_repricing_state_json=json.dumps(
+                    order.get('anchor_repricing_state_json', {})
+                ),
+                failure_reason=order.get('failure_reason'),
             )
-            if isinstance(rows_affected, int) and rows_affected <= 0:
+            if completed is False:
                 return False
             order["_persisted_limit_price"] = order.get("limit_price")
             return True
@@ -7479,8 +7480,6 @@ class StealthOrderManager:
     
     def _update_stealth_order(self, order: Dict[str, Any]) -> bool:
         """Update stealth order in database and report whether it completed."""
-        if not self.db_client:
-            return True
         persisted_price_missing = object()
         persisted_price = order.get(
             '_persisted_limit_price',
@@ -7542,40 +7541,32 @@ class StealthOrderManager:
             )
             write_failure_reason = 'failure_reason' in order
             
-            rows_affected = self.db_client.execute_update(
-                """UPDATE stealth_orders 
-                   SET status = %s, revealed_size = %s, remaining_size = %s, 
-                       executed_size = %s, visibility_score = %s,
-                       revealed_orders = %s, last_placement_at = %s,
-                       limit_price = CASE WHEN %s THEN %s ELSE limit_price END,
-                       reveal_condition_json = %s,
-                       reveal_pricing_policy = CASE WHEN %s THEN %s ELSE reveal_pricing_policy END,
-                       anchor_repricing_policy_json = %s, anchor_repricing_state_json = %s,
-                       condition_first_met_at = %s, condition_confirmed_at = %s,
-                       failure_reason = CASE WHEN %s THEN %s ELSE failure_reason END,
-                       updated_at = CURRENT_TIMESTAMP
-                   WHERE stealth_order_id = %s""",
-                (order['status'],
-                 order.get('revealed_size', 0),
-                 order.get('remaining_size', 0),
-                 order.get('executed_size', 0),
-                 order.get('visibility_score', 0),
-                 revealed_orders_json,
-                 last_placement,
-                 write_limit_price,
-                 order.get('limit_price'),
-                 json.dumps(order.get('reveal_condition_json', {})),
-                 write_reveal_pricing_policy,
-                 normalized_reveal_pricing_policy,
-                 json.dumps(order.get('anchor_repricing_policy_json', {})),
-                 anchor_repricing_state_json,
-                 condition_first_met_at,
-                 condition_confirmed_at,
-                 write_failure_reason,
-                 order.get('failure_reason'),
-                 order['stealth_order_id'])
+            completed = self._stealth_order_persistence.update_stealth_order(
+                stealth_order_id=order['stealth_order_id'],
+                status=order['status'],
+                revealed_size=order.get('revealed_size', 0),
+                remaining_size=order.get('remaining_size', 0),
+                executed_size=order.get('executed_size', 0),
+                visibility_score=order.get('visibility_score', 0),
+                revealed_orders_json=revealed_orders_json,
+                last_placement_at=last_placement,
+                write_limit_price=write_limit_price,
+                limit_price=order.get('limit_price'),
+                reveal_condition_json=json.dumps(
+                    order.get('reveal_condition_json', {})
+                ),
+                write_reveal_pricing_policy=write_reveal_pricing_policy,
+                reveal_pricing_policy=normalized_reveal_pricing_policy,
+                anchor_repricing_policy_json=json.dumps(
+                    order.get('anchor_repricing_policy_json', {})
+                ),
+                anchor_repricing_state_json=anchor_repricing_state_json,
+                condition_first_met_at=condition_first_met_at,
+                condition_confirmed_at=condition_confirmed_at,
+                write_failure_reason=write_failure_reason,
+                failure_reason=order.get('failure_reason'),
             )
-            if isinstance(rows_affected, int) and rows_affected <= 0:
+            if completed is False:
                 return False
             if write_limit_price:
                 order['_persisted_limit_price'] = order.get('limit_price')
@@ -7586,16 +7577,11 @@ class StealthOrderManager:
     
     def _load_stealth_order_from_db(self, stealth_order_id: str) -> Optional[Dict[str, Any]]:
         """Load stealth order from database."""
-        if not self.db_client:
-            return None
-        
         try:
-            results = self.db_client.execute_query(
-                """SELECT * FROM stealth_orders WHERE stealth_order_id = %s""",
-                (str(stealth_order_id),)
+            row = self._stealth_order_persistence.get_stealth_order(
+                str(stealth_order_id)
             )
-            if results:
-                row = results[0]
+            if row:
                 reveal_condition_json = _parse_json_container(
                     row.get('reveal_condition_json'),
                     {},
@@ -7665,21 +7651,8 @@ class StealthOrderManager:
             Number of orders loaded
         """
         self._last_hydration_complete = False
-        if not self.db_client:
-            self.log_callback(
-                "error",
-                {
-                    "event": "stealth_orders_batch_load_failed",
-                    "error": "database client is unavailable",
-                },
-            )
-            return 0
-        
         try:
-            results = self.db_client.execute_query(
-                """SELECT * FROM stealth_orders 
-                   ORDER BY created_at ASC"""
-            )
+            results = self._stealth_order_persistence.list_stealth_orders()
             
             loaded_count = 0
             failed_count = 0
@@ -7808,9 +7781,6 @@ class StealthOrderManager:
         If the same (stealth_order_id, reveal_number) is recorded twice, it updates
         with the latest data instead of failing. This handles race conditions or retries.
         """
-        if not getattr(self, "db_client", None):
-            return True
-        
         try:
             # Get stealth_order_id from order dict (not reveal_event)
             stealth_order_id = order.get('stealth_order_id')
@@ -7862,56 +7832,34 @@ class StealthOrderManager:
                 'reveal_time': reveal_event.get('reveal_time').isoformat() if hasattr(reveal_event.get('reveal_time'), 'isoformat') else None
             })
 
-            # Use UPSERT to handle duplicate reveals (idempotent recording)
-            rows_affected = self.db_client.execute_update(
-                """INSERT INTO stealth_order_reveal_history
-                   (stealth_order_id, reveal_number, revealed_size, placement_price, placed_order_id,
-                    exchange_order_id, market_price, market_bid, market_ask, market_spread, market_volume_1m,
-                    reveal_trigger_reason, reveal_trigger_data,
-                    placement_client_order_id, placement_status, placement_success,
-                    cancelled_for_reprice, reprice_reason, reveal_event_type,
-                    anchor_target_price, anchor_max_price,
-                    reference_price_source, reference_price, reference_bid, reference_ask,
-                    market_source)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                           %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                   ON CONFLICT (stealth_order_id, reveal_number) DO UPDATE SET
-                       revealed_size = EXCLUDED.revealed_size,
-                       placement_price = EXCLUDED.placement_price,
-                       placed_order_id = EXCLUDED.placed_order_id,
-                       exchange_order_id = EXCLUDED.exchange_order_id,
-                       market_price = EXCLUDED.market_price,
-                       market_bid = EXCLUDED.market_bid,
-                       market_ask = EXCLUDED.market_ask,
-                       market_spread = EXCLUDED.market_spread,
-                       market_volume_1m = EXCLUDED.market_volume_1m,
-                       reveal_trigger_reason = EXCLUDED.reveal_trigger_reason,
-                       reveal_trigger_data = EXCLUDED.reveal_trigger_data,
-                       placement_client_order_id = EXCLUDED.placement_client_order_id,
-                       placement_status = EXCLUDED.placement_status,
-                       placement_success = EXCLUDED.placement_success,
-                       cancelled_for_reprice = EXCLUDED.cancelled_for_reprice,
-                       reprice_reason = EXCLUDED.reprice_reason,
-                       reveal_event_type = EXCLUDED.reveal_event_type,
-                       anchor_target_price = EXCLUDED.anchor_target_price,
-                       anchor_max_price = EXCLUDED.anchor_max_price,
-                       reference_price_source = EXCLUDED.reference_price_source,
-                       reference_price = EXCLUDED.reference_price,
-                       reference_bid = EXCLUDED.reference_bid,
-                       reference_ask = EXCLUDED.reference_ask,
-                       market_source = EXCLUDED.market_source""",
-                (stealth_order_id, reveal_number, revealed_size, placement_price, placed_order_id,
-                 exchange_order_id, market_price, market_bid, market_ask, market_spread, market_volume_1m,
-                 trigger_reason, trigger_data,
-                 placement_client_order_id, placement_status, placement_success,
-                 cancelled_for_reprice, reprice_reason, reveal_event_type,
-                 anchor_target_price, anchor_max_price,
-                 reference_price_source, reference_price, reference_bid, reference_ask,
-                 market_source)
+            return self._stealth_order_persistence.upsert_stealth_reveal_event(
+                stealth_order_id=stealth_order_id,
+                reveal_number=reveal_number,
+                revealed_size=revealed_size,
+                placement_price=placement_price,
+                placed_order_id=placed_order_id,
+                exchange_order_id=exchange_order_id,
+                market_price=market_price,
+                market_bid=market_bid,
+                market_ask=market_ask,
+                market_spread=market_spread,
+                market_volume_1m=market_volume_1m,
+                reveal_trigger_reason=trigger_reason,
+                reveal_trigger_data=trigger_data,
+                placement_client_order_id=placement_client_order_id,
+                placement_status=placement_status,
+                placement_success=placement_success,
+                cancelled_for_reprice=cancelled_for_reprice,
+                reprice_reason=reprice_reason,
+                reveal_event_type=reveal_event_type,
+                anchor_target_price=anchor_target_price,
+                anchor_max_price=anchor_max_price,
+                reference_price_source=reference_price_source,
+                reference_price=reference_price,
+                reference_bid=reference_bid,
+                reference_ask=reference_ask,
+                market_source=market_source,
             )
-            if isinstance(rows_affected, int):
-                return rows_affected > 0
-            return True
         except Exception as e:
             self.log_callback("error", {"event": "stealth_reveal_event_recording_failed", "error": str(e)})
             return False

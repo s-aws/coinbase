@@ -35,6 +35,304 @@ class DatabaseOrderPersistenceAdapter:
             db_client=self._db_client,
         )
 
+    def insert_order_parent(
+        self,
+        *,
+        client_order_id: str,
+        product_id: str,
+        side: str,
+        size: float,
+        price: float,
+        target_movement: float,
+        target_movement_type: str = "P",
+        max_order_replacement: int = 0,
+        current_order_replacement: int = 0,
+        status: str,
+        parent_order_id: Optional[str] = None,
+        execution_owner_client_order_id: Optional[str] = None,
+        allow_partial_fills: bool = False,
+        enable_hotpoint_replication: bool = False,
+        auto_placed_by_hotpoint: bool = False,
+        reject_existing: bool = False,
+        externally_created: bool = False,
+    ) -> Optional[int]:
+        return order_db.insert_order_parent(
+            client_order_id=client_order_id,
+            product_id=product_id,
+            side=side,
+            size=size,
+            price=price,
+            target_movement=target_movement,
+            target_movement_type=target_movement_type,
+            max_order_replacement=max_order_replacement,
+            current_order_replacement=current_order_replacement,
+            status=status,
+            parent_order_id=parent_order_id,
+            execution_owner_client_order_id=execution_owner_client_order_id,
+            allow_partial_fills=allow_partial_fills,
+            enable_hotpoint_replication=enable_hotpoint_replication,
+            auto_placed_by_hotpoint=auto_placed_by_hotpoint,
+            reject_existing=reject_existing,
+            externally_created=externally_created,
+            db_client=self._db_client,
+        )
+
+    def update_order_parent_price(
+        self,
+        client_order_id: str,
+        price: float,
+    ) -> bool:
+        return order_db.update_order_parent_price(
+            client_order_id,
+            price,
+            db_client=self._db_client,
+        )
+
+    def update_order_parent_status(
+        self,
+        client_order_id: str,
+        status: str,
+    ) -> int:
+        return order_db.update_order_parent_status(
+            client_order_id,
+            status,
+            db_client=self._db_client,
+        )
+
+    def update_order_parent_execution_statuses(
+        self,
+        placement_client_order_id: str,
+        placement_status: str,
+        *,
+        logical_status: Optional[str] = None,
+        expected_execution_owner_client_order_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return order_db.update_order_parent_execution_statuses(
+            placement_client_order_id,
+            placement_status,
+            logical_status=logical_status,
+            expected_execution_owner_client_order_id=(
+                expected_execution_owner_client_order_id
+            ),
+            db_client=self._db_client,
+        )
+
+    def ensure_stealth_order_storage(self) -> None:
+        order_db.create_stealth_orders_table(db_client=self._db_client)
+
+    def insert_stealth_order(
+        self,
+        *,
+        stealth_order_id: str,
+        product_id: str,
+        side: str,
+        total_size: float,
+        remaining_size: float,
+        limit_price: float,
+        status: str,
+        reveal_condition_type: str,
+        reveal_condition_json: str,
+        reveal_pricing_policy: str,
+        follow_up_reveal_direction: str,
+        sizing_strategy_json: str,
+        reason: str,
+        notes: str,
+        parent_order_id: Optional[str],
+        anchor_repricing_policy_json: str,
+        anchor_repricing_state_json: str,
+        failure_reason: Optional[str],
+    ) -> bool:
+        return order_db.insert_stealth_order(
+            stealth_order_id=stealth_order_id,
+            product_id=product_id,
+            side=side,
+            total_size=total_size,
+            remaining_size=remaining_size,
+            limit_price=limit_price,
+            status=status,
+            reveal_condition_type=reveal_condition_type,
+            reveal_condition_json=reveal_condition_json,
+            reveal_pricing_policy=reveal_pricing_policy,
+            follow_up_reveal_direction=follow_up_reveal_direction,
+            sizing_strategy_json=sizing_strategy_json,
+            reason=reason,
+            notes=notes,
+            parent_order_id=parent_order_id,
+            anchor_repricing_policy_json=anchor_repricing_policy_json,
+            anchor_repricing_state_json=anchor_repricing_state_json,
+            failure_reason=failure_reason,
+            db_client=self._db_client,
+        )
+
+    def update_stealth_order(
+        self,
+        *,
+        stealth_order_id: str,
+        status: str,
+        revealed_size: float,
+        remaining_size: float,
+        executed_size: float,
+        visibility_score: float,
+        revealed_orders_json: str,
+        last_placement_at: Any,
+        write_limit_price: bool,
+        limit_price: Optional[float],
+        reveal_condition_json: str,
+        write_reveal_pricing_policy: bool,
+        reveal_pricing_policy: Optional[str],
+        anchor_repricing_policy_json: str,
+        anchor_repricing_state_json: str,
+        condition_first_met_at: Any,
+        condition_confirmed_at: Any,
+        write_failure_reason: bool,
+        failure_reason: Optional[str],
+    ) -> bool:
+        return order_db.update_stealth_order(
+            stealth_order_id=stealth_order_id,
+            status=status,
+            revealed_size=revealed_size,
+            remaining_size=remaining_size,
+            executed_size=executed_size,
+            visibility_score=visibility_score,
+            revealed_orders_json=revealed_orders_json,
+            last_placement_at=last_placement_at,
+            write_limit_price=write_limit_price,
+            limit_price=limit_price,
+            reveal_condition_json=reveal_condition_json,
+            write_reveal_pricing_policy=write_reveal_pricing_policy,
+            reveal_pricing_policy=reveal_pricing_policy,
+            anchor_repricing_policy_json=anchor_repricing_policy_json,
+            anchor_repricing_state_json=anchor_repricing_state_json,
+            condition_first_met_at=condition_first_met_at,
+            condition_confirmed_at=condition_confirmed_at,
+            write_failure_reason=write_failure_reason,
+            failure_reason=failure_reason,
+            db_client=self._db_client,
+        )
+
+    def get_stealth_order(
+        self,
+        stealth_order_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        return order_db.get_stealth_order_by_id(
+            stealth_order_id,
+            db_client=self._db_client,
+        )
+
+    def list_stealth_orders(self) -> List[Dict[str, Any]]:
+        return order_db.get_all_stealth_orders(db_client=self._db_client)
+
+    def list_active_stealth_order_ids(self) -> List[str]:
+        return order_db.get_active_stealth_order_ids(db_client=self._db_client)
+
+    def upsert_stealth_reveal_event(
+        self,
+        *,
+        stealth_order_id: str,
+        reveal_number: int,
+        revealed_size: float,
+        placement_price: Optional[float],
+        placed_order_id: Optional[str],
+        exchange_order_id: Optional[str],
+        market_price: Optional[float],
+        market_bid: Optional[float],
+        market_ask: Optional[float],
+        market_spread: Optional[float],
+        market_volume_1m: Optional[float],
+        reveal_trigger_reason: str,
+        reveal_trigger_data: str,
+        placement_client_order_id: Optional[str],
+        placement_status: Optional[str],
+        placement_success: Optional[bool],
+        cancelled_for_reprice: Optional[bool],
+        reprice_reason: Optional[str],
+        reveal_event_type: str,
+        anchor_target_price: Optional[float],
+        anchor_max_price: Optional[float],
+        reference_price_source: Optional[str],
+        reference_price: Optional[float],
+        reference_bid: Optional[float],
+        reference_ask: Optional[float],
+        market_source: Optional[str],
+    ) -> bool:
+        return order_db.upsert_stealth_order_reveal_event(
+            stealth_order_id=stealth_order_id,
+            reveal_number=reveal_number,
+            revealed_size=revealed_size,
+            placement_price=placement_price,
+            placed_order_id=placed_order_id,
+            exchange_order_id=exchange_order_id,
+            market_price=market_price,
+            market_bid=market_bid,
+            market_ask=market_ask,
+            market_spread=market_spread,
+            market_volume_1m=market_volume_1m,
+            reveal_trigger_reason=reveal_trigger_reason,
+            reveal_trigger_data=reveal_trigger_data,
+            placement_client_order_id=placement_client_order_id,
+            placement_status=placement_status,
+            placement_success=placement_success,
+            cancelled_for_reprice=cancelled_for_reprice,
+            reprice_reason=reprice_reason,
+            reveal_event_type=reveal_event_type,
+            anchor_target_price=anchor_target_price,
+            anchor_max_price=anchor_max_price,
+            reference_price_source=reference_price_source,
+            reference_price=reference_price,
+            reference_bid=reference_bid,
+            reference_ask=reference_ask,
+            market_source=market_source,
+            db_client=self._db_client,
+        )
+
+    def insert_stealth_order_move(
+        self,
+        *,
+        stealth_order_id: str,
+        old_placement_client_order_id: Optional[str] = None,
+        old_exchange_order_id: Optional[str] = None,
+        old_submitted_price: Optional[float] = None,
+        new_placement_client_order_id: Optional[str] = None,
+        new_exchange_order_id: Optional[str] = None,
+        new_submitted_price: Optional[float] = None,
+        reason: Optional[str] = None,
+        notes: Optional[str] = None,
+        status: str,
+        error_message: Optional[str] = None,
+        market_bid: Optional[float] = None,
+        market_ask: Optional[float] = None,
+    ) -> Optional[int]:
+        return order_db.insert_stealth_order_move(
+            stealth_order_id=stealth_order_id,
+            old_placement_client_order_id=old_placement_client_order_id,
+            old_exchange_order_id=old_exchange_order_id,
+            old_submitted_price=old_submitted_price,
+            new_placement_client_order_id=new_placement_client_order_id,
+            new_exchange_order_id=new_exchange_order_id,
+            new_submitted_price=new_submitted_price,
+            reason=reason,
+            notes=notes,
+            status=status,
+            error_message=error_message,
+            market_bid=market_bid,
+            market_ask=market_ask,
+            db_client=self._db_client,
+        )
+
+    def update_stealth_audit_exchange_order_id(
+        self,
+        *,
+        stealth_order_id: str,
+        placed_order_id: str,
+        exchange_order_id: str,
+    ) -> bool:
+        return order_db.update_stealth_audit_exchange_order_id(
+            stealth_order_id=stealth_order_id,
+            placed_order_id=placed_order_id,
+            exchange_order_id=exchange_order_id,
+            db_client=self._db_client,
+        )
+
     def create_manual_order_move(
         self,
         *,

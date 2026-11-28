@@ -114,7 +114,6 @@ def _make_manager_with_triggered_order(condition_now_false: bool):
             "condition_confirmed_at": None,
         }
     }
-    mgr.db_client = None
     mgr.log_callback = MagicMock()
     # Market price contradicts the original trigger so a live
     # re-evaluation would return False.

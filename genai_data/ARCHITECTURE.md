@@ -29,8 +29,8 @@ resolves the four
 existing hook registries once and injects the same placement and lifecycle
 instances wherever they are consumed. It also installs one synchronous
 dashboard projection sink in `OrderEngine`. Consumer modules receive narrow
-REST, metadata, product-resolution, position, hook, projection, fill-ledger, or
-event-audit persistence capabilities
+REST, metadata, product-resolution, position, hook, projection, fill-ledger,
+event-audit, stealth-state, or parent-row persistence capabilities
 instead of importing concrete adapters or live objects from configuration. The
 composition root also installs graceful shutdown hooks. It assumes the database-only
 `scripts/bootstrap_runtime_database.sh` step (normally composed by
@@ -49,14 +49,15 @@ dashboard is an adapter over those methods. Cancellation, queries, and wind-down
 remain available under their existing non-originating contracts. Lifecycle and
 persistence mutations remain owned by the bridge, manager, and engine.
 
-`core/execution_ports.py` owns the structural contracts for fill-ledger and
-event-stream persistence, order/position/status/log/ticker/spread projections,
-and WebSocket, fill, placement, and stealth-lifecycle hooks. `OrderEngine` and
-`StealthOrderManager` default to explicit stateless no-ops for projection and
-hook capabilities only when constructed outside the canonical runtime. The
-fill-ledger and event-stream persistence capabilities are required explicitly.
-`main.py` supplies one production database adapter for both ports plus the
-dashboard and registry adapters. The
+`core/execution_ports.py` owns the structural contracts for fill-ledger,
+event-stream, cancelled-move, span-parent, stealth-state, and stealth-parent
+persistence; order/position/status/log/ticker/spread projections; and
+WebSocket, fill, placement, and stealth-lifecycle hooks. `OrderEngine` and
+`StealthOrderManager` default to explicit stateless no-ops only for projection
+and hook capabilities when constructed outside the canonical runtime.
+Persistence capabilities are required explicitly. `main.py` supplies one
+production database adapter for every implemented execution persistence port
+plus the dashboard and registry adapters. The
 default fill logger is registered before the event-stream subscriber, retaining
 the established callback order. Hook exception semantics remain owned by the
 existing registries, including best-effort stealth lifecycle auditing.
@@ -91,6 +92,9 @@ existing registries, including best-effort stealth lifecycle auditing.
 3. **Persistence Layer**
 - `database/order.py` owns canonical table definitions, forward migrations,
   and the trading write/read API.
+- `database/execution_persistence.py` is the concrete execution adapter. The
+  manager consumes its typed stealth-state and parent-row capabilities and
+  never imports database helpers or stores a raw database client.
 - Database-backed order records are the durable authority. `OrderEngine` and
   `StealthOrderManager` hold working execution state; dashboard payloads,
   event-stream rows, and lifecycle audit markers are projections and must not
@@ -130,8 +134,8 @@ modules, new reverse-zone imports, new import cycles, new broad/untyped
 constructor capability surfaces, and new reflection mechanisms that can hide
 those surfaces.
 
-The contract records 11 reverse-zone import edges, no strongly connected
-runtime import component, 31 broad constructor capability surfaces, and seven
+The contract records 10 reverse-zone import edges, no strongly connected
+runtime import component, 30 broad constructor capability surfaces, and seven
 reflection/namespace escape signatures. Item 4 retired the configuration edges
 and former import cycle; the supported operator-surface cleanup retired six
 more import-debt edges and one reflection signature. Execution Core stage 5.3
@@ -151,6 +155,12 @@ cancelled-parent workflow behind `CancelledOrderMovePersistence`; `MoveManager`
 contains no database import, `OrderEngine` uses one construction path, and the
 same adapter delegates to canonical helpers without combining their existing
 transactions or changing their failure policy.
+Stage 5.4C.2 moves manager-owned stealth-state, reveal/move audit, and parent-row
+operations behind required `StealthOrderPersistence` and
+`StealthParentPersistence` capabilities. The bridge discovers persisted active
+IDs through a manager-owned query rather than raw-client reach-through, and its
+dead duplicate reveal-history path is removed. Canonical helpers retain the
+existing per-call transaction and failure behavior.
 Later approved repairs replace both move-creation transaction gaps. Automatic
 move-on-cancel finalization and manual creation now serialize through a row lock
 on the original parent. Automatic finalization then claims one exact pending
@@ -479,6 +489,9 @@ pause either wins first or the already-admitted action drains as existing work.
    leaves revealed size, remaining size, and active placement pointers
    unchanged.
 9. Reveal events and lifecycle transitions persist to audit/history tables.
+   The manager serializes those records and invokes its required typed
+   persistence capability; the bridge does not duplicate reveal-history
+   recording.
 10. Anchor repricing of a revealed order uses the accepted reveal event as live-placement truth, persists a `pending_rearm` cancel intent, and requests cancellation without placing a replacement. The default `return_to_hidden=true` mode keeps the order `REVEALED` until the matching authenticated `CANCELLED` event returns that placement's size to hidden inventory. The same intent may be superseded with `return_to_hidden=false` when terminal local state must win (for example, an operator cancel during an in-flight rearm); this reuses the acknowledgement path rather than adding another cancel protocol. A fill aborts the rearm, and every non-terminal/ambiguous cancel outcome leaves the intent pending. The existing condition evaluator and reveal path own all later re-entry. Repricing fails closed when one tracked cancellation cannot account for all revealed exposure; multi-live sizing layouts are intentionally unsupported by this minimal path.
 11. The operator Move-revealed flow remains a distinct direct cancel-and-replace action with audit row insertion; it is not the automatic cancel-to-hidden rearm path.
 12. Manual Rehide enters the same persisted rearm/confirmation path without requiring anchor repricing or a price change. It preserves the configured price, condition configuration, sizing, and flat linkage; only one fully accounted zero-fill placement is eligible. The bridge requires startup readiness and atomically admitted runtime work under its existing per-order action lock. A request acknowledgement means pending exchange confirmation, never an optimistic `HIDDEN` status. Confirmation restarts the existing reveal policy; a satisfied condition may reveal again subject to its normal hold/delay and admission rules. Manual rehide does not increment repricing history or reset anchor pacing.

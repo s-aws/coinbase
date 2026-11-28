@@ -23,6 +23,7 @@ from core.enums import (
 )
 from core.exceptions import StealthOrderPersistenceError
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 STEALTH_ORDER_ID = "11111111-2222-4333-8444-555555555555"
@@ -31,7 +32,12 @@ BASE_EVENT_TIME = datetime(2026, 8, 27, 12, 0, 0)
 
 
 def _build_manager(condition_type: str, *, hold_seconds: float) -> StealthOrderManager:
-    manager = StealthOrderManager(db_client=None, log_callback=Mock())
+    persistence = inert_stealth_persistence()
+    manager = StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        log_callback=Mock(),
+    )
     manager._update_stealth_order = Mock(return_value=True)
     manager._dispatch_lifecycle_event = Mock()
 
@@ -645,7 +651,12 @@ def test_triggered_transition_persistence_failure_rolls_back_and_pauses(
 
 
 def test_fixed_time_delay_ignores_future_exchange_event_time() -> None:
-    manager = StealthOrderManager(db_client=None, log_callback=Mock())
+    persistence = inert_stealth_persistence()
+    manager = StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        log_callback=Mock(),
+    )
     manager._update_stealth_order = Mock(return_value=True)
     manager._dispatch_lifecycle_event = Mock()
     created_at = datetime.utcnow() + timedelta(seconds=30)
@@ -695,7 +706,12 @@ def test_fixed_time_delay_ignores_future_exchange_event_time() -> None:
 
 
 def test_fixed_time_confirmation_uses_host_time_not_exchange_time() -> None:
-    manager = StealthOrderManager(db_client=None, log_callback=Mock())
+    persistence = inert_stealth_persistence()
+    manager = StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        log_callback=Mock(),
+    )
     manager._validate_local_price_read_only = Mock(return_value=True)
     manager._update_stealth_order = Mock(return_value=True)
     manager._dispatch_lifecycle_event = Mock()

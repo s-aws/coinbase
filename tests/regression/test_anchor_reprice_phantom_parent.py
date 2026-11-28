@@ -15,6 +15,7 @@ import pytest
 from core.enums import EngineState, StealthOrderStatus
 from core.runtime_controller import RuntimeController
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 def _revealed_order(*, executed_size: float = 0.0) -> dict:
@@ -67,7 +68,12 @@ def _revealed_order(*, executed_size: float = 0.0) -> dict:
 
 
 def _manager_for(order: dict) -> StealthOrderManager:
-    manager = StealthOrderManager(db_client=None, log_callback=MagicMock())
+    persistence = inert_stealth_persistence()
+    manager = StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        log_callback=MagicMock(),
+    )
     manager.in_memory_orders[order["stealth_order_id"]] = order
     manager._placed_order_index["placement-1"] = order
     manager._quantize_reprice_price = lambda _product, _side, price, **_kwargs: price
@@ -258,13 +264,13 @@ def test_cancel_ack_restores_hidden_inventory_and_is_idempotent(monkeypatch):
         "next_reprice_at": "2026-09-13T12:01:00",
     }
     manager = _manager_for(order)
-    manager.db_client = object()
     manager._update_stealth_order = MagicMock(return_value=True)
     update_parent_status = MagicMock(
         return_value=_parent_projection_result()
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_execution_statuses",
+        manager._stealth_parent_persistence,
+        "update_order_parent_execution_statuses",
         update_parent_status,
     )
 
@@ -317,13 +323,13 @@ def test_cancel_ack_retains_rearm_if_parent_projection_is_incomplete(
         "reprice_reason": "reference_price_updated_slide_step",
     }
     manager = _manager_for(order)
-    manager.db_client = object()
     manager._update_stealth_order = MagicMock(return_value=True)
     update_parent_status = MagicMock(
         return_value=_parent_projection_result(owner_updated=False)
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_execution_statuses",
+        manager._stealth_parent_persistence,
+        "update_order_parent_execution_statuses",
         update_parent_status,
     )
     controller = RuntimeController()
@@ -361,13 +367,13 @@ def test_root_backed_placement_can_rearm_into_fresh_child_cycle(monkeypatch):
     }
     manager = _manager_for(order)
     manager._placed_order_index["stealth-1"] = order
-    manager.db_client = object()
     manager._update_stealth_order = MagicMock(return_value=True)
     update_parent_status = MagicMock(
         return_value=_parent_projection_result()
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_execution_statuses",
+        manager._stealth_parent_persistence,
+        "update_order_parent_execution_statuses",
         update_parent_status,
     )
 
@@ -458,13 +464,13 @@ def test_filled_event_retains_pending_when_parent_projection_is_incomplete(
         "desired_limit_price": 77110.0,
     }
     manager = _manager_for(order)
-    manager.db_client = object()
     manager._update_stealth_order = MagicMock(return_value=True)
     update_parent_status = MagicMock(
         return_value=_parent_projection_result(owner_updated=False)
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_execution_statuses",
+        manager._stealth_parent_persistence,
+        "update_order_parent_execution_statuses",
         update_parent_status,
     )
 
@@ -706,7 +712,6 @@ def test_operator_cancel_persists_rearm_supersession_before_rest(monkeypatch):
         "desired_limit_price": 77110.0,
     }
     manager = _manager_for(order)
-    manager.db_client = object()
     operations = []
 
     def persist(current):
@@ -744,7 +749,8 @@ def test_operator_cancel_persists_rearm_supersession_before_rest(monkeypatch):
     manager._update_stealth_order = MagicMock(side_effect=persist)
     manager.rest_client = rest_client
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_execution_statuses",
+        manager._stealth_parent_persistence,
+        "update_order_parent_execution_statuses",
         update_parent_status,
     )
 
@@ -795,13 +801,13 @@ def test_operator_cancel_with_fill_evidence_stops_without_generic_follow_up(
         "return_to_hidden": False,
     }
     manager = _manager_for(order)
-    manager.db_client = object()
     manager._update_stealth_order = MagicMock(return_value=True)
     update_parent_status = MagicMock(
         return_value=_parent_projection_result()
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_execution_statuses",
+        manager._stealth_parent_persistence,
+        "update_order_parent_execution_statuses",
         update_parent_status,
     )
     controller = RuntimeController()

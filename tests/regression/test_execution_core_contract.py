@@ -339,7 +339,8 @@ def test_main_composes_one_execution_core_from_existing_owners(
     projection_sink_factory.assert_called_once_with()
     persistence_factory.assert_called_once_with(db_client)
     manager_factory.assert_called_once_with(
-        db_client,
+        stealth_order_persistence=execution_persistence,
+        stealth_parent_persistence=execution_persistence,
         order_placement_hooks=placement_hooks,
         stealth_lifecycle_hooks=stealth_lifecycle_hooks,
         rest_client=rest_client,

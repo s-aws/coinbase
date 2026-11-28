@@ -21,6 +21,8 @@ from core.enums import (
 )
 from core.exceptions import OrderCreationError, StealthOrderPersistenceError
 from core.stealth_order_manager import StealthOrderManager
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 _FIVE_TICK_PRODUCT = "TEST-5-CDE"
@@ -34,9 +36,11 @@ _PRODUCT_METADATA = {
 }
 
 
-def _manager(*, rest_client=None):
+def _manager(*, rest_client=None, persistence=None):
+    persistence = persistence or inert_stealth_persistence()
     return StealthOrderManager(
-        db_client=None,
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
         rest_client=rest_client,
         product_metadata_reader=_PRODUCT_METADATA.get,
     )
@@ -119,13 +123,15 @@ def _manager_for_reveal(product_id: str, response_or_exception, monkeypatch):
         )
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_status",
+        manager._stealth_parent_persistence,
+        "update_order_parent_status",
         lambda client_order_id, status: parent_statuses.append(
             (client_order_id, status)
         ),
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_price",
+        manager._stealth_parent_persistence,
+        "update_order_parent_price",
         lambda client_order_id, price: True,
     )
 
@@ -145,11 +151,12 @@ def test_create_normalizes_before_every_local_write(
     expected,
 ):
     parent_rows = []
+    manager = _manager()
     monkeypatch.setattr(
-        "core.stealth_order_manager.insert_order_parent",
+        manager._stealth_parent_persistence,
+        "insert_order_parent",
         lambda **kwargs: parent_rows.append(dict(kwargs)) or 1,
     )
-    manager = _manager()
     manager._dispatch_lifecycle_event = lambda *args, **kwargs: None
     condition = {
         "type": "price",
@@ -185,7 +192,8 @@ def test_creation_parent_persistence_failure_never_activates_order(
         lambda order: saved_orders.append(dict(order)) or True
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.insert_order_parent",
+        manager._stealth_parent_persistence,
+        "insert_order_parent",
         lambda **kwargs: None,
     )
 
@@ -213,7 +221,8 @@ def test_creation_stealth_persistence_failure_never_touches_parent(
     manager._save_stealth_order_to_db = lambda order: False
     parent_inserts = []
     monkeypatch.setattr(
-        "core.stealth_order_manager.insert_order_parent",
+        manager._stealth_parent_persistence,
+        "insert_order_parent",
         lambda **kwargs: parent_inserts.append(kwargs) or 1,
     )
 
@@ -242,11 +251,13 @@ def test_creation_activation_failure_marks_new_parent_failed_and_inactive(
     manager._update_stealth_order = lambda order: False
     parent_statuses = []
     monkeypatch.setattr(
-        "core.stealth_order_manager.insert_order_parent",
+        manager._stealth_parent_persistence,
+        "insert_order_parent",
         lambda **kwargs: 1,
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_status",
+        manager._stealth_parent_persistence,
+        "update_order_parent_status",
         lambda client_order_id, status: parent_statuses.append(
             (client_order_id, status)
         ),
@@ -285,11 +296,13 @@ def test_duplicate_creation_does_not_terminalize_existing_parent(
         raise RuntimeError("client_order_id already exists")
 
     monkeypatch.setattr(
-        "core.stealth_order_manager.insert_order_parent",
+        manager._stealth_parent_persistence,
+        "insert_order_parent",
         duplicate_parent,
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_status",
+        manager._stealth_parent_persistence,
+        "update_order_parent_status",
         lambda client_order_id, status: parent_statuses.append(
             (client_order_id, status)
         ),
@@ -427,7 +440,8 @@ def test_post_only_ladder_uses_one_flat_child_row_per_attempt(
         return len(parent_rows)
 
     monkeypatch.setattr(
-        "core.stealth_order_manager.insert_order_parent",
+        manager._stealth_parent_persistence,
+        "insert_order_parent",
         insert_parent,
     )
 
@@ -499,7 +513,8 @@ def test_post_only_retry_price_is_revalidated_before_parent_or_rest_write(
     )
     parent_rows = []
     monkeypatch.setattr(
-        "core.stealth_order_manager.insert_order_parent",
+        manager._stealth_parent_persistence,
+        "insert_order_parent",
         lambda **kwargs: parent_rows.append(dict(kwargs)) or len(parent_rows),
     )
 
@@ -556,7 +571,8 @@ def test_pre_submission_hook_can_enable_post_only_before_rest(
         lambda payload: payload.__setitem__("post_only", True)
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.insert_order_parent",
+        manager._stealth_parent_persistence,
+        "insert_order_parent",
         lambda **kwargs: 1,
     )
 
@@ -645,13 +661,15 @@ def test_hook_post_only_mutation_is_revalidated_before_local_or_rest_write(
         lambda payload: payload.__setitem__("post_only", False)
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_price",
+        manager._stealth_parent_persistence,
+        "update_order_parent_price",
         lambda *_args, **_kwargs: pytest.fail(
             "order_parent must not be written before final profitability passes"
         ),
     )
     monkeypatch.setattr(
-        "core.stealth_order_manager.insert_order_parent",
+        manager._stealth_parent_persistence,
+        "insert_order_parent",
         lambda **_kwargs: pytest.fail(
             "order_parent must not be inserted before final profitability passes"
         ),
@@ -774,7 +792,8 @@ def test_hook_modified_price_uses_one_canonical_value_for_db_rest_and_state(
     )
     parent_price_updates = []
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_price",
+        manager._stealth_parent_persistence,
+        "update_order_parent_price",
         lambda client_order_id, price: parent_price_updates.append(
             (client_order_id, price)
         ) or True,
@@ -998,8 +1017,9 @@ def test_follow_up_reveal_direction_schema_migration_is_additive(monkeypatch):
 @pytest.mark.regression
 def test_follow_up_reveal_direction_is_persisted_on_insert(five_tick_product):
     db = _ReadOnlyDB([])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
     _, order = _triggered_order(five_tick_product)
     order["follow_up_reveal_direction"] = FollowUpRevealDirection.SAME.value
 
@@ -1015,8 +1035,9 @@ def test_reveal_pricing_policy_write_paths_normalize_and_preserve_absence(
     five_tick_product,
 ):
     db = _ReadOnlyDB([])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
     _, order = _triggered_order(five_tick_product)
     order["reveal_pricing_policy"] = " TOP_OF_BOOK "
 
@@ -1052,8 +1073,9 @@ def test_hydration_restores_reveal_pricing_policy_and_post_only(
     row = _stored_row(five_tick_product, price=77115.0)
     row["reveal_pricing_policy"] = RevealPricingPolicy.TOP_OF_BOOK.value
     db = _ReadOnlyDB([row])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
     manager._get_current_market_data = lambda _product_id: {
         "price": 77110.0,
         "bid": 77110.0,
@@ -1085,8 +1107,9 @@ def test_hydration_missing_reveal_pricing_policy_fails_safe(
 ):
     row = _stored_row(five_tick_product, price=77115.0)
     db = _ReadOnlyDB([row])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
 
     assert manager.load_all_active_orders_from_db() == 1
     assert (
@@ -1104,8 +1127,9 @@ def test_hydration_restores_follow_up_reveal_direction(
     row = _stored_row(five_tick_product, price=77115.0)
     row["follow_up_reveal_direction"] = FollowUpRevealDirection.SAME.value
     db = _ReadOnlyDB([row])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
 
     if load_mode == "startup":
         assert manager.load_all_active_orders_from_db() == 1
@@ -1125,8 +1149,9 @@ def test_hydration_missing_follow_up_reveal_direction_fails_safe(
     load_mode,
 ):
     db = _ReadOnlyDB([_stored_row(five_tick_product, price=77115.0)])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
 
     if load_mode == "startup":
         assert manager.load_all_active_orders_from_db() == 1
@@ -1142,8 +1167,9 @@ def test_hydration_missing_follow_up_reveal_direction_fails_safe(
 @pytest.mark.regression
 def test_hydration_flags_off_grid_price_without_database_write(five_tick_product):
     db = _ReadOnlyDB([_stored_row(five_tick_product)])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
 
     assert manager.load_all_active_orders_from_db() == 1
 
@@ -1164,8 +1190,9 @@ def test_hydration_preserves_persisted_error(five_tick_product):
             failure_reason="INVALID_PRICE_INCREMENT",
         )
     ])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
 
     manager.load_all_active_orders_from_db()
 
@@ -1211,8 +1238,9 @@ def test_hydration_restores_only_explicitly_accepted_placement_ownership(
         },
     ]
     db = _ReadOnlyDB([row])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
 
     manager.load_all_active_orders_from_db()
 
@@ -1245,8 +1273,9 @@ def test_hydration_does_not_erase_live_or_terminal_truth_for_off_grid_history(
     db = _ReadOnlyDB([
         _stored_row(five_tick_product, price=77119.0, status=status)
     ])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
 
     manager.load_all_active_orders_from_db()
 
@@ -1260,8 +1289,9 @@ def test_hydration_does_not_erase_live_or_terminal_truth_for_off_grid_history(
 def test_hydration_defers_when_metadata_is_unavailable_without_claiming_invalidity():
     product_id = "METADATA-NOT-LOADED"
     db = _ReadOnlyDB([_stored_row(product_id, price=101.0)])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
 
     manager.load_all_active_orders_from_db()
 
@@ -1279,8 +1309,9 @@ def test_persistence_boundary_rejects_off_grid_without_correction(
     five_tick_product,
 ):
     db = _ReadOnlyDB([])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
     _, order = _triggered_order(five_tick_product)
     order["limit_price"] = 77119.0
 
@@ -1296,8 +1327,9 @@ def test_terminal_failure_reason_uses_primary_stealth_order_persistence(
     five_tick_product,
 ):
     db = _ReadOnlyDB([])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
     _, order = _triggered_order(five_tick_product)
     order["status"] = StealthOrderStatus.ERROR.value
     order["failure_reason"] = "INVALID_PRICE_INCREMENT"
@@ -1343,8 +1375,9 @@ def test_non_price_lifecycle_update_does_not_rewrite_price_when_metadata_drops(
     monkeypatch,
 ):
     db = _ReadOnlyDB([])
-    manager = _manager()
-    manager.db_client = db
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
     _, order = _triggered_order(five_tick_product)
     order["_persisted_limit_price"] = order["limit_price"]
     order["status"] = StealthOrderStatus.EXECUTED.value

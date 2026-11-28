@@ -48,6 +48,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.stealth_persistence_fakes import inert_stealth_persistence
+
+
+def _attach_inert_persistence(manager):
+    persistence = inert_stealth_persistence()
+    manager._stealth_order_persistence = persistence
+    manager._stealth_parent_persistence = persistence
+
 
 # ---------------------------------------------------------------------------
 # 1) ClaimLedger extraction preserves follow-up semantics
@@ -140,6 +148,7 @@ class TestStealthMutationClaims:
         from core.stealth_order_manager import StealthOrderManager
 
         mgr = StealthOrderManager.__new__(StealthOrderManager)
+        _attach_inert_persistence(mgr)
         mgr._product_metadata_reader = lambda _product_id: {"price_increment": "0.01"}
         # Real implementation must initialise the ledger in __init__; for
         # the bare instance we mimic that here so the test isolates the
@@ -235,6 +244,7 @@ class TestRepricingSkipsHeldMoveClaim:
         from core.stealth_order_manager import StealthOrderManager
 
         mgr = StealthOrderManager.__new__(StealthOrderManager)
+        _attach_inert_persistence(mgr)
         mgr._product_metadata_reader = lambda _product_id: {"price_increment": "0.01"}
         mgr._mutation_claims = ClaimLedger(StealthMutationKind)
         mgr.in_memory_orders = {
@@ -353,6 +363,7 @@ class TestBuildStealthMovePlanRejectsPartialFills:
         from core.stealth_order_manager import StealthOrderManager
 
         mgr = StealthOrderManager.__new__(StealthOrderManager)
+        _attach_inert_persistence(mgr)
         mgr._product_metadata_reader = lambda _product_id: {"price_increment": "0.01"}
         mgr.log_callback = lambda *a, **k: None
         with patch.object(
@@ -383,6 +394,7 @@ class TestBuildStealthMovePlanRejectsPartialFills:
         from core.stealth_order_manager import StealthOrderManager
 
         mgr = StealthOrderManager.__new__(StealthOrderManager)
+        _attach_inert_persistence(mgr)
         mgr._product_metadata_reader = lambda _product_id: {"price_increment": "0.01"}
         mgr.log_callback = lambda *a, **k: None
         with patch.object(
@@ -425,6 +437,7 @@ class TestExecuteStealthMoveResetsState:
         from core.stealth_order_manager import StealthOrderManager
 
         mgr = StealthOrderManager.__new__(StealthOrderManager)
+        _attach_inert_persistence(mgr)
         mgr._product_metadata_reader = lambda _product_id: {"price_increment": "0.01"}
         mgr._mutation_claims = ClaimLedger(StealthMutationKind)
         mgr._placed_order_index = {}
@@ -474,7 +487,7 @@ class TestExecuteStealthMoveResetsState:
              patch.object(mgr, "_update_stealth_order") as update_mock, \
              patch.object(mgr, "_record_reveal_event"), \
              patch.object(mgr, "rest_client", create=True) as rest_mock, \
-             patch("core.stealth_order_manager.insert_order_parent"), \
+             patch.object(mgr._stealth_parent_persistence, "insert_order_parent"), \
              patch("core.stealth_order_manager.resolve_stealth_chain_root",
                    return_value="root_parent_coid"):
             rest_mock.cancel_orders.return_value = [{"success": True}]
@@ -509,6 +522,7 @@ class TestExecuteStealthMoveResetsState:
         from core.stealth_order_manager import StealthOrderManager
 
         mgr = StealthOrderManager.__new__(StealthOrderManager)
+        _attach_inert_persistence(mgr)
         mgr._product_metadata_reader = lambda _product_id: {"price_increment": "0.01"}
         mgr._mutation_claims = ClaimLedger(StealthMutationKind)
         mgr._placed_order_index = {}
@@ -546,7 +560,7 @@ class TestExecuteStealthMoveResetsState:
              patch.object(mgr, "_update_stealth_order"), \
              patch.object(mgr, "_record_reveal_event"), \
              patch.object(mgr, "rest_client", create=True) as rest_mock, \
-             patch("core.stealth_order_manager.insert_order_parent"), \
+             patch.object(mgr._stealth_parent_persistence, "insert_order_parent"), \
              patch("core.stealth_order_manager.resolve_stealth_chain_root",
                    return_value="root_parent_coid"):
             rest_mock.cancel_orders.return_value = [{"success": True}]
@@ -734,6 +748,7 @@ class TestStealthOrderMovesAuditTable:
         from core.stealth_order_manager import StealthOrderManager
 
         mgr = StealthOrderManager.__new__(StealthOrderManager)
+        _attach_inert_persistence(mgr)
         mgr._product_metadata_reader = lambda _product_id: {"price_increment": "0.01"}
         mgr._mutation_claims = ClaimLedger(StealthMutationKind)
         mgr._placed_order_index = {}
@@ -780,10 +795,13 @@ class TestStealthOrderMovesAuditTable:
              patch.object(mgr, "_update_stealth_order"), \
              patch.object(mgr, "_record_reveal_event"), \
              patch.object(mgr, "rest_client", create=True) as rest_mock, \
-             patch("core.stealth_order_manager.insert_order_parent"), \
+             patch.object(mgr._stealth_parent_persistence, "insert_order_parent"), \
              patch("core.stealth_order_manager.resolve_stealth_chain_root",
                    return_value="root_parent_coid"), \
-             patch("database.order.insert_stealth_order_move") as audit_mock:
+             patch.object(
+                 mgr._stealth_order_persistence,
+                 "insert_stealth_order_move",
+             ) as audit_mock:
             rest_mock.cancel_orders.return_value = [{"success": True}]
             rest_mock.place_limit_order.return_value = {
                 "success": True,
@@ -808,10 +826,18 @@ class TestStealthOrderMovesAuditTable:
              patch.object(mgr, "_update_stealth_order"), \
              patch.object(mgr, "_record_reveal_event"), \
              patch.object(mgr, "rest_client", create=True) as rest_mock, \
-             patch("core.stealth_order_manager.insert_order_parent", return_value=1), \
+             patch.object(
+                 mgr._stealth_parent_persistence,
+                 "insert_order_parent",
+                 return_value=1,
+             ), \
              patch("core.stealth_order_manager.resolve_stealth_chain_root",
                    return_value="root_parent_coid"), \
-             patch("database.order.insert_stealth_order_move", return_value=None):
+             patch.object(
+                 mgr._stealth_order_persistence,
+                 "insert_stealth_order_move",
+                 return_value=None,
+             ):
             rest_mock.cancel_orders.return_value = [{"success": True}]
             rest_mock.place_limit_order.return_value = {
                 "success": True,
@@ -831,10 +857,13 @@ class TestStealthOrderMovesAuditTable:
         with patch.object(mgr, "_get_stealth_order", return_value=order), \
              patch.object(mgr, "_update_stealth_order"), \
              patch.object(mgr, "rest_client", create=True) as rest_mock, \
-             patch("core.stealth_order_manager.insert_order_parent"), \
+             patch.object(mgr._stealth_parent_persistence, "insert_order_parent"), \
              patch("core.stealth_order_manager.resolve_stealth_chain_root",
                    return_value="root_parent_coid"), \
-             patch("database.order.insert_stealth_order_move") as audit_mock:
+             patch.object(
+                 mgr._stealth_order_persistence,
+                 "insert_stealth_order_move",
+             ) as audit_mock:
             rest_mock.cancel_orders.return_value = [{"success": True}]
             rest_mock.place_limit_order.side_effect = RuntimeError("simulated REST failure")
 
@@ -857,7 +886,10 @@ class TestStealthOrderMovesAuditTable:
         mgr, order, plan = self._build_executor_fixture()
         with patch.object(mgr, "_get_stealth_order", return_value=order), \
              patch.object(mgr, "rest_client", create=True) as rest_mock, \
-             patch("database.order.insert_stealth_order_move") as audit_mock:
+             patch.object(
+                 mgr._stealth_order_persistence,
+                 "insert_stealth_order_move",
+             ) as audit_mock:
             rest_mock.cancel_orders.side_effect = RuntimeError("cancel boom")
             with pytest.raises(StealthMoveError) as exc_info:
                 mgr.execute_stealth_move(plan)

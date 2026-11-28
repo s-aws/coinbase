@@ -24,6 +24,7 @@ from calculation.profit_validator import ProfitValidator
 from core.enums import ProductType
 from core.models import RepricingPolicy
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 # ---------------------------------------------------------------------------
@@ -35,8 +36,10 @@ class TestStealthManagerPassesOnlyProductId:
 
     @pytest.fixture
     def stealth_manager(self):
+        persistence = inert_stealth_persistence()
         manager = StealthOrderManager(
-            db_client=Mock(),
+            stealth_order_persistence=persistence,
+            stealth_parent_persistence=persistence,
             profit_validator=Mock(),
         )
         manager.profit_validator.derive_follow_up_price_from_target = Mock(

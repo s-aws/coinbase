@@ -15,6 +15,7 @@ import json
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from database.database import PostgresDB
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
 from core.stealth_order_manager import StealthOrderManager
 from database.order import (
     get_stealth_order_by_id,
@@ -35,7 +36,11 @@ def test_stealth_child_creation_with_inheritance():
     db.connect()
 
     try:
-        manager = StealthOrderManager(db)
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        manager = StealthOrderManager(
+            stealth_order_persistence=persistence,
+            stealth_parent_persistence=persistence,
+        )
 
         # 1. Create Parent stealth order
         print("\n1. Creating Parent stealth order...")

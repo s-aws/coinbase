@@ -36,6 +36,7 @@ from core.enums import (
 from core.exceptions import StealthOrderPersistenceError
 from core.runtime_controller import EngineNotAdmittingError, RuntimeController
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 class _UnusedSpanParentOrderReader:
@@ -122,7 +123,7 @@ class FakeStealthManager:
         self.in_memory_orders = {
             str(order["stealth_order_id"]): dict(order) for order in orders
         }
-        self.db_client = None
+        self.persisted_active_order_ids = list(self.in_memory_orders)
         self.log_callback = None
         self._market_cache: Dict[str, Dict[str, Any]] = {}
         self.schedule_change_callback = None
@@ -148,6 +149,9 @@ class FakeStealthManager:
     def load_all_active_orders_from_db(self) -> int:
         self.actions.append(("load", None))
         return len(self.in_memory_orders)
+
+    def list_persisted_active_order_ids(self):
+        return list(self.persisted_active_order_ids)
 
     def publish_market_data(
         self,
@@ -1209,13 +1213,7 @@ def test_deadline_rebuild_cannot_overwrite_concurrent_authoritative_schedule(
 def test_reconciliation_publishes_schedule_for_new_database_order() -> None:
     manager = FakeStealthManager()
     bridge, scheduler = _new_bridge(manager)
-
-    class ReconciliationDB:
-        @staticmethod
-        def execute_query(_query):
-            return [{"stealth_order_id": "sid-new"}]
-
-    manager.db_client = ReconciliationDB()
+    manager.persisted_active_order_ids = ["sid-new"]
 
     def load_new_order(stealth_order_id, raise_if_missing=False):
         del raise_if_missing
@@ -3946,7 +3944,12 @@ def test_due_time_persistence_failure_never_reveals_and_rebuilds_wake(
 ) -> None:
     product_id = "PERSISTENCE-FAILURE-PRODUCT"
     stealth_order_id = "persistence-failure-order"
-    manager = StealthOrderManager(db_client=None, log_callback=Mock())
+    persistence = inert_stealth_persistence()
+    manager = StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        log_callback=Mock(),
+    )
     manager._validate_local_price_read_only = Mock(return_value=True)
     manager._update_stealth_order = Mock(return_value=False)
     manager._dispatch_lifecycle_event = Mock()
@@ -4037,7 +4040,12 @@ def test_real_manager_continuous_hold_rebuilds_and_reveals_on_next_tick(
     product_id = "INTEGRATION-PRODUCT"
     stealth_order_id = "real-manager-hold"
     first_event_time = datetime.utcnow()
-    manager = StealthOrderManager(db_client=None, log_callback=Mock())
+    persistence = inert_stealth_persistence()
+    manager = StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        log_callback=Mock(),
+    )
     manager._validate_local_price_read_only = Mock(return_value=True)
     manager._update_stealth_order = Mock(return_value=True)
     manager._dispatch_lifecycle_event = Mock()
@@ -4082,7 +4090,6 @@ def test_real_manager_continuous_hold_rebuilds_and_reveals_on_next_tick(
         span_parent_order_reader=_UNUSED_SPAN_PARENT_ORDER_READER,
         scheduler=scheduler,
     )
-    bridge.record_reveal_event = Mock()
     bridge._decisions_ready.set()
 
     try:
@@ -4113,11 +4120,6 @@ def test_real_manager_continuous_hold_rebuilds_and_reveals_on_next_tick(
             first_event_time + timedelta(seconds=2)
         )
         manager.reveal_order_slice.assert_called_once_with(stealth_order_id)
-        bridge.record_reveal_event.assert_called_once_with(
-            stealth_order_id,
-            "revealed-client-order",
-            "Price threshold currently met; continuous hold deadline reached",
-        )
         assert scheduler.current_generation(
             stealth_order_id,
             StealthWakePurpose.CONDITION_HOLD,

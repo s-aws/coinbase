@@ -2,15 +2,15 @@
 
 | Field | Value |
 |---|---|
-| Status | `IMPLEMENTING` |
-| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1 approved 2026-11-28; stages 5.4C.2-5.6 require separate approval |
+| Status | `ACCEPTED` |
+| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.2 approved 2026-11-28; stages 5.4C.3-5.6 require separate approval |
 | Checklist or objective | Modular-monolith boundary checklist item 5 |
-| Last evidence review | 2026-11-28, Stage 5.4C.1 worktree based on `569ae7cd` |
-| Implementation | Stages 5.1-5.4C.1 implemented and validated; stages 5.4C.2-5.6 not started |
+| Last evidence review | 2026-11-28, Stage 5.4C.2 implemented and validated from base `40b12815` |
+| Implementation | Stages 5.1-5.4C.2 implemented and validated; stages 5.4C.3-5.6 not started |
 
 > This spec records the accepted item-5 design. Current behavior is established
-> only by the implementation mapping and tests below. Approval through 5.4C.1
-> does not authorize stages 5.4C.2-5.6.
+> only by the implementation mapping and tests below. Approval through 5.4C.2
+> does not authorize stages 5.4C.3-5.6.
 
 ## Problem
 
@@ -46,9 +46,9 @@ rules.
   command category; the unsupported raw-placement path remains removed.
 - `dashboard_server.py` currently handles 17 supported request types; six are
   classified locally as originating work.
-- `module_boundaries.toml` now assigns three exact reverse imports to checklist
-  item 5. The repository-wide frozen totals are 11 reverse imports, zero
-  cycles, 31 broad capabilities, and seven reflection signatures.
+- `module_boundaries.toml` now assigns two exact reverse imports to checklist
+  item 5. The repository-wide frozen totals are 10 reverse imports, zero
+  cycles, 30 broad capabilities, and seven reflection signatures.
 - Constructor changes are broad even when production wiring is small:
   `OrderEngine` construction appears in 22 Python files and
   `StealthOrderManager` construction appears in 31.
@@ -390,8 +390,8 @@ structural guard; plural audit history still contains both row types.
 
 #### 5.4C Authoritative-owner persistence ports
 
-Status: stage 5.4C.1 implemented and validated; stages 5.4C.2-5.4C.5
-require separate operator approval.
+Status: stages 5.4C.1-5.4C.2 implemented; stages 5.4C.3-5.4C.5 require
+separate operator approval.
 
 Define narrow manager and engine persistence protocols, move their raw SQL and
 module-shaped database access behind the retained database implementation.
@@ -424,6 +424,33 @@ Stage 5.4C.1 validation: the complete local non-external gate passed 1,931
 tests with 17 skipped and 11 external tests deselected. Repository-graph
 build/check passed with 459 files, 8,786 symbols, 1,578 indexed tests, and 192
 semantic records.
+
+Stage 5.4C.2 introduces required consumer-owned `StealthOrderPersistence` and
+`StealthParentPersistence` protocols. `StealthOrderManager` retains lifecycle
+ordering, normalization, serialization, hydration, price validation, locks,
+cache publication, and failure policy, but contains no database import, raw
+SQL, or raw database-client capability. The existing
+`DatabaseOrderPersistenceAdapter` implements both protocols by delegating to
+canonical `database.order` helpers with its one explicit client; it adds no
+transaction boundary. `main.py` supplies the same adapter instance for both
+capabilities.
+
+Bridge active-ID reconciliation now calls the manager-owned persisted-active-ID
+query instead of reaching through the manager to a raw client. The bridge's
+redundant post-reveal call, dead reveal-recording method, and no-op persistence
+stub are removed; manager-owned reveal-history UPSERT remains the sole active
+path. Component-local stealth schema ensure remains but is routed through the
+injected capability. This stage deliberately does not combine creation writes,
+repair reveal/move pre-insert policy, change schema/data, or move engine,
+partial-fill, or hotpoint persistence. The frozen totals are 10 reverse
+imports, zero runtime import cycles, 30 broad capabilities, and seven
+reflection signatures.
+
+Stage 5.4C.2 validation: the complete local non-external gate passed 1,935
+tests with 17 skipped and 11 external tests deselected. Python compilation and
+`git diff --check` passed. Repository-graph build/check reported 461 files,
+8,846 symbols, 1,582 indexed tests, and 192 semantic records with no parse
+findings, fatal errors, or mismatches.
 
 ### 5.5 WebSocket factory
 

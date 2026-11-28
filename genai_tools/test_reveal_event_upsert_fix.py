@@ -12,6 +12,7 @@ import json
 import uuid
 from datetime import datetime
 from database.database import PostgresDB
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
 from core.stealth_order_manager import StealthOrderManager
 
 def test_duplicate_reveal_event_recording():
@@ -21,7 +22,11 @@ def test_duplicate_reveal_event_recording():
     db = PostgresDB()
     try:
         db.connect()
-        manager = StealthOrderManager(db_client=db)
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        manager = StealthOrderManager(
+            stealth_order_persistence=persistence,
+            stealth_parent_persistence=persistence,
+        )
 
         # Create a test stealth order
         stealth_order_id = str(uuid.uuid4())

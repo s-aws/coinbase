@@ -15,6 +15,15 @@ sys.path.insert(0, '/'.join(__file__.split('/')[:-2]))
 from core.enums import Direction, RevealConditionType, FollowUpRevealDirection
 from core.stealth_order_manager import StealthOrderManager
 from database.database import PostgresDB
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
+
+
+def _manager(db_client):
+    persistence = DatabaseOrderPersistenceAdapter(db_client)
+    return StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+    )
 
 
 def test_new_followup_enum_exists():
@@ -37,7 +46,7 @@ def test_stealth_order_manager_uses_enum_default():
     print("\n=== test_stealth_order_manager_uses_enum_default ===")
 
     db_client = PostgresDB()
-    manager = StealthOrderManager(db_client)
+    manager = _manager(db_client)
 
     # Create order with no follow_up_reveal_direction specified
     order_id = manager.create_stealth_order(
@@ -67,7 +76,7 @@ def test_stealth_order_manager_accepts_enum_values():
     print("\n=== test_stealth_order_manager_accepts_enum_values ===")
 
     db_client = PostgresDB()
-    manager = StealthOrderManager(db_client)
+    manager = _manager(db_client)
 
     # Test with string values (backward compatibility)
     order_id_same = manager.create_stealth_order(

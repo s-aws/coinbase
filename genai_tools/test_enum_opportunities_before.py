@@ -24,6 +24,15 @@ from core.enums import (
 )
 from core.stealth_order_manager import StealthOrderManager
 from database.database import PostgresDB
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
+
+
+def _manager(db_client):
+    persistence = DatabaseOrderPersistenceAdapter(db_client)
+    return StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+    )
 
 
 class TestStealthOrderStatusStrings:
@@ -32,7 +41,7 @@ class TestStealthOrderStatusStrings:
     def setup_method(self):
         """Setup for each test."""
         self.db_client = PostgresDB()
-        self.manager = StealthOrderManager(self.db_client)
+        self.manager = _manager(self.db_client)
 
     def test_stealth_order_hidden_status_string(self):
         """Test stealth orders use 'HIDDEN' string status."""
@@ -204,7 +213,7 @@ class TestRevealConditionTypeStrings:
         print("\n=== test_reveal_condition_in_order ===")
 
         db_client = PostgresDB()
-        manager = StealthOrderManager(db_client)
+        manager = _manager(db_client)
 
         # Currently: order has "reveal_condition_type": "time_delay" as string
         order_id = manager.create_stealth_order(
@@ -244,7 +253,7 @@ class TestFollowUpRevealDirectionUsage:
         print("\n=== test_followup_direction_in_stealth_order ===")
 
         db_client = PostgresDB()
-        manager = StealthOrderManager(db_client)
+        manager = _manager(db_client)
 
         # StealthOrderManager should use enum for default
         order_id = manager.create_stealth_order(
@@ -287,7 +296,7 @@ class TestOrderSideStrings:
         print("\n=== test_order_side_in_stealth_order ===")
 
         db_client = PostgresDB()
-        manager = StealthOrderManager(db_client)
+        manager = _manager(db_client)
 
         order_id = manager.create_stealth_order(
             product_id="BTC-USDC",
@@ -405,7 +414,7 @@ class TestTargetMovementTypeStrings:
         print("\n=== test_target_movement_in_stealth_order ===")
 
         db_client = PostgresDB()
-        manager = StealthOrderManager(db_client)
+        manager = _manager(db_client)
 
         order_id = manager.create_stealth_order(
             product_id="BTC-USDC",

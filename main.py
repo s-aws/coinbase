@@ -226,7 +226,8 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     )
     projection_sink = DashboardExecutionProjectionSink()
     stealth_manager = StealthOrderManager(
-        db_module.DB_CLIENT,
+        stealth_order_persistence=execution_persistence,
+        stealth_parent_persistence=execution_persistence,
         order_placement_hooks=placement_hooks,
         stealth_lifecycle_hooks=stealth_lifecycle_hooks,
         rest_client=rest_client,

@@ -125,7 +125,10 @@ def create_order_parent_table() -> None:
         print("order_parent table done.")
 
 
-def create_stealth_orders_table() -> None:
+def create_stealth_orders_table(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> None:
     """Create the stealth_orders table if it doesn't exist.
     
     Main table for hidden order tracking with reveal conditions and execution state.
@@ -215,7 +218,8 @@ def create_stealth_orders_table() -> None:
     CREATE INDEX IF NOT EXISTS idx_stealth_orders_last_lifecycle_event
         ON stealth_orders (last_lifecycle_event);
     """
-    with DB_CLIENT.get_cursor() as cursor:
+    client = db_client if db_client is not None else DB_CLIENT
+    with client.get_cursor() as cursor:
         cursor.execute(create_table_query)
         cursor.execute(
             "ALTER TABLE stealth_orders ADD COLUMN IF NOT EXISTS anchor_repricing_policy_json JSONB DEFAULT '{}'::jsonb"
@@ -233,6 +237,133 @@ def create_stealth_orders_table() -> None:
             f"'{FollowUpRevealDirection.OPPOSITE.value}'"
         )
         print("stealth_orders table done.")
+
+
+def insert_stealth_order(
+    *,
+    stealth_order_id: str,
+    product_id: str,
+    side: str,
+    total_size: float,
+    remaining_size: float,
+    limit_price: float,
+    status: str,
+    reveal_condition_type: str,
+    reveal_condition_json: str,
+    reveal_pricing_policy: str,
+    follow_up_reveal_direction: str,
+    sizing_strategy_json: str,
+    reason: str,
+    notes: str,
+    parent_order_id: Optional[str],
+    anchor_repricing_policy_json: str,
+    anchor_repricing_state_json: str,
+    failure_reason: Optional[str],
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    """Insert one already-normalized authoritative stealth-order row."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    rows_affected = client.execute_update(
+        """INSERT INTO stealth_orders
+           (stealth_order_id, product_id, side, total_size, remaining_size,
+            limit_price, status, reveal_condition_type, reveal_condition_json,
+            reveal_pricing_policy, follow_up_reveal_direction,
+            sizing_strategy_json, reason, notes, parent_order_id,
+            anchor_repricing_policy_json, anchor_repricing_state_json,
+            failure_reason)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                   %s, %s, %s, %s, %s)""",
+        (
+            stealth_order_id,
+            product_id,
+            side,
+            total_size,
+            remaining_size,
+            limit_price,
+            status,
+            reveal_condition_type,
+            reveal_condition_json,
+            reveal_pricing_policy,
+            follow_up_reveal_direction,
+            sizing_strategy_json,
+            reason,
+            notes,
+            parent_order_id,
+            anchor_repricing_policy_json,
+            anchor_repricing_state_json,
+            failure_reason,
+        ),
+    )
+    if isinstance(rows_affected, int):
+        return rows_affected > 0
+    return True
+
+
+def update_stealth_order(
+    *,
+    stealth_order_id: str,
+    status: str,
+    revealed_size: float,
+    remaining_size: float,
+    executed_size: float,
+    visibility_score: float,
+    revealed_orders_json: str,
+    last_placement_at: Any,
+    write_limit_price: bool,
+    limit_price: Optional[float],
+    reveal_condition_json: str,
+    write_reveal_pricing_policy: bool,
+    reveal_pricing_policy: Optional[str],
+    anchor_repricing_policy_json: str,
+    anchor_repricing_state_json: str,
+    condition_first_met_at: Any,
+    condition_confirmed_at: Any,
+    write_failure_reason: bool,
+    failure_reason: Optional[str],
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    """Update one already-normalized authoritative stealth-order row."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    rows_affected = client.execute_update(
+        """UPDATE stealth_orders
+           SET status = %s, revealed_size = %s, remaining_size = %s,
+               executed_size = %s, visibility_score = %s,
+               revealed_orders = %s, last_placement_at = %s,
+               limit_price = CASE WHEN %s THEN %s ELSE limit_price END,
+               reveal_condition_json = %s,
+               reveal_pricing_policy = CASE WHEN %s THEN %s ELSE reveal_pricing_policy END,
+               anchor_repricing_policy_json = %s, anchor_repricing_state_json = %s,
+               condition_first_met_at = %s, condition_confirmed_at = %s,
+               failure_reason = CASE WHEN %s THEN %s ELSE failure_reason END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE stealth_order_id = %s""",
+        (
+            status,
+            revealed_size,
+            remaining_size,
+            executed_size,
+            visibility_score,
+            revealed_orders_json,
+            last_placement_at,
+            write_limit_price,
+            limit_price,
+            reveal_condition_json,
+            write_reveal_pricing_policy,
+            reveal_pricing_policy,
+            anchor_repricing_policy_json,
+            anchor_repricing_state_json,
+            condition_first_met_at,
+            condition_confirmed_at,
+            write_failure_reason,
+            failure_reason,
+            stealth_order_id,
+        ),
+    )
+    if isinstance(rows_affected, int):
+        return rows_affected > 0
+    return True
 
 
 def update_stealth_order_target_movement(stealth_order_id: str, target_movement: Optional[float], target_movement_type: str = "P") -> bool:
@@ -317,7 +448,11 @@ def update_stealth_order_price_threshold(stealth_order_id: str, price_threshold:
         return False
 
 
-def get_stealth_order_by_id(stealth_order_id: str) -> Optional[Dict[str, Any]]:
+def get_stealth_order_by_id(
+    stealth_order_id: str,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> Optional[Dict[str, Any]]:
     """
     Get a stealth order by its ID.
     
@@ -337,7 +472,8 @@ def get_stealth_order_by_id(stealth_order_id: str) -> Optional[Dict[str, Any]]:
         WHERE stealth_order_id = %s
         """
         
-        results = DB_CLIENT.execute_query(query, (stealth_order_id,))
+        client = db_client if db_client is not None else DB_CLIENT
+        results = client.execute_query(query, (stealth_order_id,))
         return results[0] if results else None
     except Exception as e:
         error_msg = str(e).lower()
@@ -353,6 +489,40 @@ def get_stealth_order_by_id(stealth_order_id: str) -> Optional[Dict[str, Any]]:
                 message=f"Failed to fetch stealth order {stealth_order_id}: {str(e)}",
                 stealth_order_id=stealth_order_id,
             )
+
+
+def get_all_stealth_orders(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> List[Dict[str, Any]]:
+    """Return every stealth row in deterministic creation order."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    return client.execute_query(
+        """SELECT * FROM stealth_orders
+           ORDER BY created_at ASC"""
+    )
+
+
+def get_active_stealth_order_ids(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> List[str]:
+    """Return logical IDs for all currently active stealth rows."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    active_statuses = (
+        StealthOrderStatus.HIDDEN.value,
+        StealthOrderStatus.PENDING.value,
+        StealthOrderStatus.TRIGGERED.value,
+        StealthOrderStatus.REVEALED.value,
+    )
+    rows = client.execute_query(
+        """SELECT stealth_order_id FROM stealth_orders
+           WHERE status IN (%s, %s, %s, %s)""",
+        active_statuses,
+    )
+    return [str(row["stealth_order_id"]) for row in rows]
 
 
 def create_stealth_order_snapshots_table(
@@ -616,6 +786,110 @@ def create_stealth_order_reveal_history_table(
                 f"ADD COLUMN IF NOT EXISTS {col_def}"
             )
         print("stealth_order_reveal_history table done.")
+
+
+def upsert_stealth_order_reveal_event(
+    *,
+    stealth_order_id: str,
+    reveal_number: int,
+    revealed_size: float,
+    placement_price: Optional[float],
+    placed_order_id: Optional[str],
+    exchange_order_id: Optional[str],
+    market_price: Optional[float],
+    market_bid: Optional[float],
+    market_ask: Optional[float],
+    market_spread: Optional[float],
+    market_volume_1m: Optional[float],
+    reveal_trigger_reason: str,
+    reveal_trigger_data: str,
+    placement_client_order_id: Optional[str],
+    placement_status: Optional[str],
+    placement_success: Optional[bool],
+    cancelled_for_reprice: Optional[bool],
+    reprice_reason: Optional[str],
+    reveal_event_type: str,
+    anchor_target_price: Optional[float],
+    anchor_max_price: Optional[float],
+    reference_price_source: Optional[str],
+    reference_price: Optional[float],
+    reference_bid: Optional[float],
+    reference_ask: Optional[float],
+    market_source: Optional[str],
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    """Idempotently persist one already-normalized reveal audit event."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    rows_affected = client.execute_update(
+        """INSERT INTO stealth_order_reveal_history
+           (stealth_order_id, reveal_number, revealed_size, placement_price, placed_order_id,
+            exchange_order_id, market_price, market_bid, market_ask, market_spread, market_volume_1m,
+            reveal_trigger_reason, reveal_trigger_data,
+            placement_client_order_id, placement_status, placement_success,
+            cancelled_for_reprice, reprice_reason, reveal_event_type,
+            anchor_target_price, anchor_max_price,
+            reference_price_source, reference_price, reference_bid, reference_ask,
+            market_source)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                   %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+           ON CONFLICT (stealth_order_id, reveal_number) DO UPDATE SET
+               revealed_size = EXCLUDED.revealed_size,
+               placement_price = EXCLUDED.placement_price,
+               placed_order_id = EXCLUDED.placed_order_id,
+               exchange_order_id = EXCLUDED.exchange_order_id,
+               market_price = EXCLUDED.market_price,
+               market_bid = EXCLUDED.market_bid,
+               market_ask = EXCLUDED.market_ask,
+               market_spread = EXCLUDED.market_spread,
+               market_volume_1m = EXCLUDED.market_volume_1m,
+               reveal_trigger_reason = EXCLUDED.reveal_trigger_reason,
+               reveal_trigger_data = EXCLUDED.reveal_trigger_data,
+               placement_client_order_id = EXCLUDED.placement_client_order_id,
+               placement_status = EXCLUDED.placement_status,
+               placement_success = EXCLUDED.placement_success,
+               cancelled_for_reprice = EXCLUDED.cancelled_for_reprice,
+               reprice_reason = EXCLUDED.reprice_reason,
+               reveal_event_type = EXCLUDED.reveal_event_type,
+               anchor_target_price = EXCLUDED.anchor_target_price,
+               anchor_max_price = EXCLUDED.anchor_max_price,
+               reference_price_source = EXCLUDED.reference_price_source,
+               reference_price = EXCLUDED.reference_price,
+               reference_bid = EXCLUDED.reference_bid,
+               reference_ask = EXCLUDED.reference_ask,
+               market_source = EXCLUDED.market_source""",
+        (
+            stealth_order_id,
+            reveal_number,
+            revealed_size,
+            placement_price,
+            placed_order_id,
+            exchange_order_id,
+            market_price,
+            market_bid,
+            market_ask,
+            market_spread,
+            market_volume_1m,
+            reveal_trigger_reason,
+            reveal_trigger_data,
+            placement_client_order_id,
+            placement_status,
+            placement_success,
+            cancelled_for_reprice,
+            reprice_reason,
+            reveal_event_type,
+            anchor_target_price,
+            anchor_max_price,
+            reference_price_source,
+            reference_price,
+            reference_bid,
+            reference_ask,
+            market_source,
+        ),
+    )
+    if isinstance(rows_affected, int):
+        return rows_affected > 0
+    return True
 
 
 def create_stealth_order_lifecycle_history_table(
@@ -883,10 +1157,16 @@ def insert_order_parent_batch(
     return inserted_ids
 
 
-def update_order_parent_price(client_order_id: str, price: float) -> bool:
+def update_order_parent_price(
+    client_order_id: str,
+    price: float,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
     """Persist the exact canonical limit price about to be submitted."""
     try:
-        rows_affected = DB_CLIENT.execute_update(
+        client = db_client if db_client is not None else DB_CLIENT
+        rows_affected = client.execute_update(
             """
             UPDATE order_parent
                SET price = %s
@@ -1073,7 +1353,9 @@ def get_order_parent_replacement_count(client_order_id: str) -> Optional[int]:
 
 def update_order_parent_status(
     client_order_id: str,
-    status: str
+    status: str,
+    *,
+    db_client: Optional[PostgresDB] = None,
 ) -> int:
     """Update the status of a parent order.
     
@@ -1087,7 +1369,8 @@ def update_order_parent_status(
     query = "UPDATE order_parent SET status = %s WHERE client_order_id = %s"
     params = (status, client_order_id)
 
-    result = DB_CLIENT.execute_update(query, params)
+    client = db_client if db_client is not None else DB_CLIENT
+    result = client.execute_update(query, params)
     if result > 0:
         logger.info(f"Parent order status updated: {client_order_id} -> {status}")
     else:
@@ -1101,6 +1384,7 @@ def update_order_parent_execution_statuses(
     *,
     logical_status: Optional[str] = None,
     expected_execution_owner_client_order_id: Optional[str] = None,
+    db_client: Optional[PostgresDB] = None,
 ) -> Dict[str, Any]:
     """Atomically persist placement truth and guarded execution ownership.
 
@@ -1247,7 +1531,8 @@ def update_order_parent_execution_statuses(
         ) AS execution_owner_updated
     FROM decision
     """
-    rows = DB_CLIENT.execute_query(
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_query(
         query,
         (
             placement_client_order_id,
@@ -2629,6 +2914,7 @@ def insert_stealth_order_move(
     error_message: Optional[str] = None,
     market_bid: Optional[float] = None,
     market_ask: Optional[float] = None,
+    db_client: Optional[PostgresDB] = None,
 ) -> Optional[int]:
     """Insert one stealth-move audit row. Returns the new row id, or None on failure.
 
@@ -2672,7 +2958,8 @@ def insert_stealth_order_move(
         market_ask,
     )
     try:
-        results = DB_CLIENT.execute_query(query, params)
+        client = db_client if db_client is not None else DB_CLIENT
+        results = client.execute_query(query, params)
         if results:
             return results[0]["id"]
         return None
@@ -3876,6 +4163,8 @@ def update_stealth_audit_exchange_order_id(
     stealth_order_id: str,
     placed_order_id: str,
     exchange_order_id: str,
+    *,
+    db_client: Optional[PostgresDB] = None,
 ) -> bool:
     """Backfill audit-only exchange_order_id onto stealth history rows.
 
@@ -3887,7 +4176,8 @@ def update_stealth_audit_exchange_order_id(
         return False
 
     try:
-        column_rows = DB_CLIENT.execute_query(
+        client = db_client if db_client is not None else DB_CLIENT
+        column_rows = client.execute_query(
             """
             SELECT table_name
             FROM information_schema.columns
@@ -3900,7 +4190,7 @@ def update_stealth_audit_exchange_order_id(
 
         updated = False
         if "stealth_order_lifecycle_history" in tables_with_column:
-            lifecycle_rows = DB_CLIENT.execute_update(
+            lifecycle_rows = client.execute_update(
                 """
                 UPDATE stealth_order_lifecycle_history
                 SET exchange_order_id = %s
@@ -3913,7 +4203,7 @@ def update_stealth_audit_exchange_order_id(
             updated = updated or lifecycle_rows > 0
 
         if "stealth_order_reveal_history" in tables_with_column:
-            reveal_rows = DB_CLIENT.execute_update(
+            reveal_rows = client.execute_update(
                 """
                 UPDATE stealth_order_reveal_history
                 SET exchange_order_id = %s

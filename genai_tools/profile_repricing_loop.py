@@ -22,12 +22,22 @@ import cProfile
 import pstats
 from io import StringIO
 from pathlib import Path
+from unittest.mock import MagicMock
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.stealth_order_manager import StealthOrderManager
 from core.enums import StealthOrderStatus
+
+
+def _profile_manager() -> StealthOrderManager:
+    persistence = MagicMock(name="profile_persistence")
+    return StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        log_callback=lambda *args, **kw: None,
+    )
 
 
 def create_test_orders(count: int = 1000) -> Dict[str, Any]:
@@ -85,7 +95,7 @@ def benchmark_repricing_loop(order_count: int = 1000, iterations: int = 5):
     print()
 
     # Create manager with test orders
-    manager = StealthOrderManager(db_client=None, log_callback=lambda *args, **kw: None)
+    manager = _profile_manager()
     manager._save_stealth_order_to_db = lambda *args, **kw: None
     manager._update_stealth_order = lambda *args, **kw: None
 
@@ -151,7 +161,7 @@ def profile_repricing_loop(order_count: int = 1000):
     print()
 
     # Create manager with test orders
-    manager = StealthOrderManager(db_client=None, log_callback=lambda *args, **kw: None)
+    manager = _profile_manager()
     manager._save_stealth_order_to_db = lambda *args, **kw: None
     manager._update_stealth_order = lambda *args, **kw: None
 

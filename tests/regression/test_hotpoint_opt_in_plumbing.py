@@ -22,6 +22,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 _PRODUCT_METADATA = {
@@ -35,8 +36,10 @@ _PRODUCT_METADATA = {
 
 
 def _make_manager():
+    persistence = inert_stealth_persistence()
     mgr = StealthOrderManager(
-        db_client=None,
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
         log_callback=MagicMock(),
         product_metadata_reader=_PRODUCT_METADATA.get,
     )
@@ -45,19 +48,17 @@ def _make_manager():
     return mgr
 
 
-def _capture_insert(monkeypatch):
+def _capture_insert(manager):
     calls = []
-    monkeypatch.setattr(
-        "core.stealth_order_manager.insert_order_parent",
-        lambda **kwargs: calls.append(kwargs) or 1,
-        raising=True,
+    manager._stealth_parent_persistence.insert_order_parent = (
+        lambda **kwargs: calls.append(kwargs) or 1
     )
     return calls
 
 
 def test_root_stealth_order_propagates_hotpoint_flag_true(monkeypatch):
     mgr = _make_manager()
-    calls = _capture_insert(monkeypatch)
+    calls = _capture_insert(mgr)
 
     mgr.create_stealth_order(
         product_id="BTC-USDC",
@@ -75,7 +76,7 @@ def test_root_stealth_order_propagates_hotpoint_flag_true(monkeypatch):
 
 def test_root_stealth_order_default_is_opt_out(monkeypatch):
     mgr = _make_manager()
-    calls = _capture_insert(monkeypatch)
+    calls = _capture_insert(mgr)
 
     mgr.create_stealth_order(
         product_id="BTC-USDC",
@@ -95,7 +96,7 @@ def test_stealth_child_branch_does_not_set_hotpoint_flag(monkeypatch):
     independent of the root's choice.
     """
     mgr = _make_manager()
-    calls = _capture_insert(monkeypatch)
+    calls = _capture_insert(mgr)
 
     # Even if the caller (somehow) tries to opt a CHILD in, the child branch
     # ignores the flag — only the root branch propagates it. This guards

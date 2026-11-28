@@ -119,7 +119,6 @@ def test_no_slice_log_helper_present():
 def _bare_manager():
     """A StealthOrderManager built without DB or hooks for size-calc tests."""
     mgr = StealthOrderManager.__new__(StealthOrderManager)
-    mgr.db_client = None
     mgr.log_callback = MagicMock()
     mgr._no_slice_log_emitted_at = {}
     mgr.in_memory_orders = {}

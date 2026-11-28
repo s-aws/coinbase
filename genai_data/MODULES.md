@@ -158,11 +158,13 @@ no-ops; the supported `main.py` runtime injects the existing shared registries.
 The engine no longer imports the dashboard or integration registry modules.
 
 ### `core/execution_ports.py`
-Consumer-owned structural protocols for the projection sink and four hook
-capabilities used by execution owners. It also provides stateless no-op
-implementations for headless tests or deliberately isolated embedding. These
-ports define only the member surface and do not change callback ordering,
-locking, persistence, or exception policy.
+Consumer-owned structural protocols for execution persistence, the projection
+sink, and four hook capabilities. `StealthOrderPersistence` and
+`StealthParentPersistence` are required manager dependencies; the retained
+stateless no-op implementations apply only to hooks/projections for headless
+tests or deliberately isolated embedding. These ports define only the member
+surface and do not change callback ordering, locking, transactions, or
+exception policy.
 
 ### `core/user_feed_processor.py`
 Instance-owned authenticated WebSocket pipeline.
@@ -194,6 +196,9 @@ Responsibilities:
   persisted
 - thread-safe defensive market snapshots and post-persistence schedule
   invalidation notifications
+- serialization and hydration across required typed stealth-state and
+  parent-row persistence capabilities; this module contains no SQL, database
+  import, or raw database-client capability
 
 Boundary rule: this module owns stealth lifecycle truth. Any change that makes a revealed stealth order no longer revealed must account for the live exchange placement through the existing cancel/move/reprice/reconcile paths before changing local state.
 
@@ -270,7 +275,8 @@ Responsibilities:
   reset-on-evaluation-error and terminal latching if reset persistence fails
 - committed reveal admission retries and compatibility-only condition rechecks
   at 100ms where required
-- stealth DB reconciliation loop (~30s)
+- stealth persistence reconciliation loop (~30s), discovering durable active
+  IDs through the manager-owned query rather than a raw-client reach-through
 - market data forwarding at the front of ticker handling
 - UTC-normalized Coinbase ticker event-time preservation with host-time fallback
 - ingress-monotonic anchor eligibility retained through ticker queue recovery
@@ -293,7 +299,8 @@ Responsibilities:
   required `SpanParentOrderReader` capability
 - terminal fail-closed scheduler stop/readiness clear on worker or schedule
   failure; one diagnostic is logged and an unsafe later resume is paused again
-- reveal event recording
+- reveal orchestration; accepted reveal-history persistence remains owned by
+  `StealthOrderManager`
 
 Dashboard handlers that route through the bridge must have an explicit bridge method. Do not call manager methods from `dashboard_server.py` through a bridge method that does not exist.
 Manual move now follows that rule through
@@ -392,11 +399,12 @@ functions for core trading tables.
 
 ### `database/execution_persistence.py`
 Concrete structural adapter composed by `main.py`. Its span parent-row,
-fill-ledger, and event-audit methods delegate to canonical `database.order`
-functions and add no SQL, lock, or transaction scope. Event-stream storage
+fill-ledger, event-audit, cancelled-move, stealth-state, and stealth-parent
+methods delegate to canonical `database.order` functions with one explicit
+client and add no SQL, lock, or transaction scope. Event-stream storage
 initialization retains its five existing helper calls and partial-failure
-behavior. Later approved peripheral persistence ports extend this one adapter
-rather than introduce parallel implementations.
+behavior. Approved persistence ports extend this one adapter rather than
+introduce parallel implementations.
 
 ### `database/schema.py`
 Single ordered additive bootstrap for all required runtime trading tables.

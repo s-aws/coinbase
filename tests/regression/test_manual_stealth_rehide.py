@@ -204,13 +204,13 @@ def test_manual_cancel_ack_preserves_price_policies_and_reprice_budget(rehide_ca
     # A stale offset would alter this threshold if Rehide reused price tracking.
     order["anchor_repricing_state_json"]["reveal_condition_price_offsets"] = {"price_threshold": 1000.0}
     original = deepcopy(order)
-    manager.db_client = object()
     parent_status = MagicMock(return_value={
         "placement_updated": True,
         "execution_owner_updated": True,
     })
     monkeypatch.setattr(
-        "core.stealth_order_manager.update_order_parent_execution_statuses",
+        manager._stealth_parent_persistence,
+        "update_order_parent_execution_statuses",
         parent_status,
     )
     assert manager.rehide_revealed_order(SID) is True
@@ -263,14 +263,17 @@ def test_manual_rehide_audit_is_not_classified_as_a_reprice(rehide_case):
     event = order["revealed_orders"][0]
     assert event["cancelled_for_reprice"] is False
     assert event["reprice_reason"] == StealthMutationKind.REHIDE.value
-    manager.db_client = MagicMock()
-    manager.db_client.execute_update.return_value = 1
+    reveal_persistence = MagicMock(return_value=True)
+    manager._stealth_order_persistence.upsert_stealth_reveal_event = (
+        reveal_persistence
+    )
 
     assert type(manager)._record_reveal_event(manager, order, event) is True
 
-    _, parameters = manager.db_client.execute_update.call_args.args
-    # Existing audit columns: cancelled_for_reprice, reprice_reason, event type.
-    assert parameters[16:19] == (False, "rehide", "rehide")
+    persisted = reveal_persistence.call_args.kwargs
+    assert persisted["cancelled_for_reprice"] is False
+    assert persisted["reprice_reason"] == "rehide"
+    assert persisted["reveal_event_type"] == "rehide"
 
 
 def test_manual_rehide_time_policy_restarts_at_confirmed_hidden_transition(rehide_case):

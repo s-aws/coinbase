@@ -38,8 +38,12 @@ def demo_stealth_order_lifecycle():
         # Initialize components
         print("[SETUP] Initializing components...")
         print("-" * 60)
-        stealth_manager = StealthOrderManager(db_client=db)
-        fill_repo = initialize_fill_ledger(DatabaseOrderPersistenceAdapter(db))
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        stealth_manager = StealthOrderManager(
+            stealth_order_persistence=persistence,
+            stealth_parent_persistence=persistence,
+        )
+        fill_repo = initialize_fill_ledger(persistence)
         print()
         
         # Step 1: Create stealth order

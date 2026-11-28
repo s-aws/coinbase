@@ -10,6 +10,7 @@ import pytest
 from core.enums import StealthOrderStatus
 from core.order_engine import OrderEngine
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 ROOT = "root-strategy"
@@ -26,6 +27,15 @@ def _product_metadata(product_id):
         }
         if product_id == "BTC-USDC"
         else {}
+    )
+
+
+def _manager() -> StealthOrderManager:
+    persistence = inert_stealth_persistence()
+    return StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        product_metadata_reader=_product_metadata,
     )
 
 
@@ -67,10 +77,7 @@ def _price_order(
 
 @pytest.mark.regression
 def test_child_target_movement_resolves_current_root_definition(monkeypatch):
-    manager = StealthOrderManager(
-        db_client=None,
-        product_metadata_reader=_product_metadata,
-    )
+    manager = _manager()
     root = _price_order(
         ROOT, limit_price=100, threshold=80, direction="below"
     )
@@ -88,7 +95,8 @@ def test_child_target_movement_resolves_current_root_definition(monkeypatch):
         CHILD: {"target_movement": 0.01, "target_movement_type": "P"},
     }
     monkeypatch.setattr(
-        "core.stealth_order_manager.get_parent_order",
+        manager._stealth_parent_persistence,
+        "get_parent_order",
         lambda client_order_id: rows.get(client_order_id),
     )
 
@@ -140,10 +148,7 @@ def test_order_template_target_resolution_reads_current_root_row():
 
 @pytest.mark.regression
 def test_follow_up_threshold_mirrors_child_relative_percentage():
-    manager = StealthOrderManager(
-        db_client=None,
-        product_metadata_reader=_product_metadata,
-    )
+    manager = _manager()
     root = _price_order(
         ROOT, limit_price=100, threshold=80, direction="below"
     )
@@ -183,10 +188,7 @@ def test_follow_up_threshold_mirrors_child_relative_percentage():
 
 @pytest.mark.regression
 def test_buy_follow_up_mirrors_above_threshold_below_new_target():
-    manager = StealthOrderManager(
-        db_client=None,
-        product_metadata_reader=_product_metadata,
-    )
+    manager = _manager()
     root = _price_order(
         ROOT, limit_price=110, threshold=120, direction="above"
     )
@@ -220,10 +222,7 @@ def test_buy_follow_up_mirrors_above_threshold_below_new_target():
 
 @pytest.mark.regression
 def test_follow_up_threshold_uses_final_retreated_target():
-    manager = StealthOrderManager(
-        db_client=None,
-        product_metadata_reader=_product_metadata,
-    )
+    manager = _manager()
     root = _price_order(
         ROOT, limit_price=100, threshold=80, direction="below"
     )
@@ -266,10 +265,7 @@ def test_follow_up_threshold_uses_final_retreated_target():
 
 @pytest.mark.regression
 def test_root_threshold_edit_updates_initial_and_derived_hidden_children():
-    manager = StealthOrderManager(
-        db_client=None,
-        product_metadata_reader=_product_metadata,
-    )
+    manager = _manager()
     root = _price_order(
         ROOT, limit_price=100, threshold=80, direction="below"
     )

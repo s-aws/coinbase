@@ -39,6 +39,7 @@ from pathlib import Path
 import pytest
 
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 _STEALTH_MANAGER_SRC = (
@@ -50,8 +51,10 @@ _STEALTH_MANAGER_SRC = (
 
 def _manager(metadata=None):
     product_metadata = metadata or {"price_increment": "0.01"}
+    persistence = inert_stealth_persistence()
     return StealthOrderManager(
-        db_client=None,
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
         product_metadata_reader=lambda _product_id: product_metadata,
     )
 

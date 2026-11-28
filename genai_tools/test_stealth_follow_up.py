@@ -12,6 +12,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from database.database import PostgresDB
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
 from core.stealth_order_manager import StealthOrderManager
 from database.order import get_stealth_order_by_id
 
@@ -26,7 +27,11 @@ def test_stealth_follow_up_with_target_movement():
 
     try:
         # Create stealth manager
-        manager = StealthOrderManager(db)
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        manager = StealthOrderManager(
+            stealth_order_persistence=persistence,
+            stealth_parent_persistence=persistence,
+        )
 
         # 1. Create Parent stealth order with target_movement
         print("\n1. Creating Parent stealth order with target_movement=0.005...")

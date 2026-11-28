@@ -35,6 +35,7 @@ from tests.regression.operator_rpc_test_support import (
     rpc_request,
     rpc_result,
 )
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 # ---------------------------------------------------------------------------
@@ -324,6 +325,9 @@ def _make_real_manager_with_revealed_order(stealth_order_id: str = "sid_smoke"):
     from logging_service import get_logger
 
     mgr = StealthOrderManager.__new__(StealthOrderManager)
+    persistence = inert_stealth_persistence()
+    mgr._stealth_order_persistence = persistence
+    mgr._stealth_parent_persistence = persistence
     mgr._product_metadata_reader = lambda _product_id: {"price_increment": "0.01"}
     mgr._mutation_claims = ClaimLedger(StealthMutationKind)
     mgr._placed_order_index = {}
@@ -401,10 +405,13 @@ def test_smoke_handler_drives_real_build_and_execute_end_to_end():
          patch.object(mgr, "_get_current_market_data",
                       return_value={"source": "ticker", "bid": 99.5, "ask": 100.5, "price": 100.0}), \
          patch.object(mgr, "rest_client", create=True) as rest_mock, \
-         patch("core.stealth_order_manager.insert_order_parent"), \
+         patch.object(mgr._stealth_parent_persistence, "insert_order_parent"), \
          patch("core.stealth_order_manager.resolve_stealth_chain_root",
                return_value="root_parent_coid"), \
-         patch("database.order.insert_stealth_order_move") as audit_mock:
+         patch.object(
+             mgr._stealth_order_persistence,
+             "insert_stealth_order_move",
+         ) as audit_mock:
         rest_mock.cancel_orders.return_value = [{"success": True}]
         rest_mock.place_limit_order.return_value = {
             "success": True,

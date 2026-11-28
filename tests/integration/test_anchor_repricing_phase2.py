@@ -16,11 +16,17 @@ import pytest
 
 from core.enums import StealthOrderStatus
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 def _make_manager(in_memory_orders=None):
     """Create manager with mocked persistence."""
-    manager = StealthOrderManager(db_client=None, log_callback=MagicMock())
+    persistence = inert_stealth_persistence()
+    manager = StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        log_callback=MagicMock(),
+    )
     manager._save_stealth_order_to_db = MagicMock()
     manager._update_stealth_order = MagicMock()
     if in_memory_orders:

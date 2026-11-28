@@ -3,11 +3,20 @@
 from unittest.mock import Mock
 
 from core.stealth_order_manager import StealthOrderManager
+from tests.stealth_persistence_fakes import inert_stealth_persistence
+
+
+def _manager() -> StealthOrderManager:
+    persistence = inert_stealth_persistence()
+    return StealthOrderManager(
+        stealth_order_persistence=persistence,
+        stealth_parent_persistence=persistence,
+    )
 
 
 def test_find_stealth_order_by_placed_order_id_uses_client_order_id_index():
     """Lookup must be keyed by client_order_id, not exchange order_id."""
-    manager = StealthOrderManager(db_client=None)
+    manager = _manager()
 
     client_order_id = "550e8400-e29b-41d4-a716-446655440000"
     exchange_order_id = "7c4a3d3e-e8f2-4e7a-9c1d-5a6e9f2b8c1d"
@@ -21,7 +30,7 @@ def test_find_stealth_order_by_placed_order_id_uses_client_order_id_index():
 
 def test_sync_exchange_order_id_does_not_overwrite_existing_audit_id():
     """Audit exchange_order_id is write-once per reveal event."""
-    manager = StealthOrderManager(db_client=None)
+    manager = _manager()
 
     client_order_id = "660e8400-e29b-41d4-a716-446655440000"
     manager.in_memory_orders[client_order_id] = {
@@ -49,7 +58,7 @@ def test_sync_exchange_order_id_does_not_overwrite_existing_audit_id():
 
 def test_create_follow_up_uses_root_parent_and_inherits_pricing_policy():
     """Follow-up children must stay linked to original parent and inherit pricing policy."""
-    manager = StealthOrderManager(db_client=None)
+    manager = _manager()
 
     original_stealth_order_id = "770e8400-e29b-41d4-a716-446655440000"
     root_parent_id = "880e8400-e29b-41d4-a716-446655440000"
