@@ -8,12 +8,19 @@ It manages the parent-child order relationship for the trading engine.
 """
 
 import json
+from psycopg2.errors import UniqueViolation
 from logging_service import get_logger
 from database.database import PostgresDB
 from typing import Dict, List, Any, Optional, Sequence
 from core.constants import DEFAULT_MAX_ORDER_REPLACEMENT, get_local_now
-from core.enums import FollowUpRevealDirection, StealthLifecycleEvent, StealthOrderStatus
+from core.enums import (
+    FollowUpRevealDirection,
+    ManualMoveCommitOutcome,
+    StealthLifecycleEvent,
+    StealthOrderStatus,
+)
 from core.exceptions import DatabaseConnectionError, OrderPersistenceError, DatabaseTransactionError
+from core.models import ManualMoveCommitResult
 
 logger = get_logger("OrderDB")
 DB_CLIENT: PostgresDB = PostgresDB()
@@ -2131,6 +2138,8 @@ def create_order_moves_table() -> None:
     - id: Unique identifier for the move record
     - original_parent_client_order_id: The client_order_id of the cancelled parent order
     - new_parent_client_order_id: The client_order_id of the new replacement parent order (NULL if pre-marked)
+    - manual_move_command_id: Durable UUID replay identity for a manual command
+    - manual_move_command_fingerprint: SHA-256 of that normalized manual request
     - move_on_cancel: If True, execute move automatically when order cancels (for automation)
     - moved_at: Timestamp when the move occurred (NULL until actual move happens)
     - reason: Optional reason for the move (e.g., "user_move", "auto_move")
@@ -2138,14 +2147,17 @@ def create_order_moves_table() -> None:
     - created_at: Timestamp when the move record was created
 
     A partial unique index permits at most one unfinished move-on-cancel row
-    per original root. Completed manual and automatic audit rows remain
-    historical and are not constrained by that index.
+    per original root. A second partial unique index permits one audit row per
+    non-null manual command identity. Completed manual and automatic audit rows
+    remain plural historical evidence per original root.
     """
     create_table_query = """
     CREATE TABLE IF NOT EXISTS order_moves (
         id SERIAL PRIMARY KEY,
         original_parent_client_order_id VARCHAR(40) NOT NULL,
         new_parent_client_order_id VARCHAR(40),
+        manual_move_command_id UUID,
+        manual_move_command_fingerprint VARCHAR(64),
         move_on_cancel BOOLEAN DEFAULT FALSE,
         moved_at TIMESTAMP,
         reason VARCHAR(50) DEFAULT 'auto_move',
@@ -2161,9 +2173,25 @@ def create_order_moves_table() -> None:
         WHERE move_on_cancel = TRUE
           AND new_parent_client_order_id IS NULL;
     """
+    add_manual_command_id_query = """
+    ALTER TABLE order_moves
+        ADD COLUMN IF NOT EXISTS manual_move_command_id UUID;
+    """
+    add_manual_command_fingerprint_query = """
+    ALTER TABLE order_moves
+        ADD COLUMN IF NOT EXISTS manual_move_command_fingerprint VARCHAR(64);
+    """
+    create_manual_command_guard_query = """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_order_moves_manual_command_id
+        ON order_moves (manual_move_command_id)
+        WHERE manual_move_command_id IS NOT NULL;
+    """
     with DB_CLIENT.get_cursor() as cursor:
         cursor.execute(create_table_query)
+        cursor.execute(add_manual_command_id_query)
+        cursor.execute(add_manual_command_fingerprint_query)
         cursor.execute(create_pending_guard_query)
+        cursor.execute(create_manual_command_guard_query)
         print("order_moves table done.")
 
 
@@ -2262,7 +2290,36 @@ def insert_order_move(
         return None
 
 
+def _classify_existing_manual_move(
+    *,
+    move_id: int,
+    original_parent_client_order_id: str,
+    new_parent_client_order_id: str,
+    command_fingerprint: str,
+    requested_original_parent_client_order_id: str,
+    requested_command_fingerprint: str,
+) -> ManualMoveCommitResult:
+    """Classify an existing durable manual command as replay or conflict."""
+
+    is_exact_replay = (
+        original_parent_client_order_id
+        == requested_original_parent_client_order_id
+        and command_fingerprint == requested_command_fingerprint
+    )
+    return ManualMoveCommitResult(
+        outcome=(
+            ManualMoveCommitOutcome.REPLAYED
+            if is_exact_replay
+            else ManualMoveCommitOutcome.COMMAND_CONFLICT
+        ),
+        move_id=int(move_id),
+        new_parent_client_order_id=new_parent_client_order_id,
+    )
+
+
 def create_manual_order_move(
+    manual_move_command_id: str,
+    manual_move_command_fingerprint: str,
     original_parent_client_order_id: str,
     new_parent_client_order_id: str,
     product_id: str,
@@ -2277,16 +2334,17 @@ def create_manual_order_move(
     notes: str = None,
     *,
     db_client: Optional[PostgresDB] = None,
-) -> Optional[int]:
-    """Atomically create a manual replacement root and its move audit.
+) -> Optional[ManualMoveCommitResult]:
+    """Atomically create or replay one manual replacement command.
 
     The replacement remains a new root: no ``parent_order_id`` is assigned and
-    no existing child is reparented. PostgreSQL statement atomicity guarantees
-    that an audit failure also removes the replacement inserted by this call.
+    no existing child is reparented. The original parent row is the durable
+    completion mutex shared with automatic pending finalization. An identical
+    command replay returns its original result; reuse with a different original
+    or normalized request fingerprint is a conflict.
 
     Returns:
-        The completed ``order_moves`` row ID, or ``None`` when neither row was
-        committed.
+        A typed persistence outcome, or ``None`` when the transaction failed.
     """
     query = """
     WITH inserted_parent AS (
@@ -2309,16 +2367,18 @@ def create_manual_order_move(
         INSERT INTO order_moves (
             original_parent_client_order_id,
             new_parent_client_order_id,
+            manual_move_command_id,
+            manual_move_command_fingerprint,
             reason,
             notes,
             move_on_cancel,
             moved_at
         )
-        SELECT %s, client_order_id, %s, %s, FALSE, CURRENT_TIMESTAMP
+        SELECT %s, client_order_id, %s, %s, %s, %s, FALSE, CURRENT_TIMESTAMP
           FROM inserted_parent
-        RETURNING id
+        RETURNING id, new_parent_client_order_id
     )
-    SELECT id FROM inserted_move
+    SELECT id, new_parent_client_order_id FROM inserted_move
     """
     params = (
         new_parent_client_order_id,
@@ -2331,23 +2391,134 @@ def create_manual_order_move(
         target_movement_type,
         int(max_order_replacement),
         original_parent_client_order_id,
+        manual_move_command_id,
+        manual_move_command_fingerprint,
         reason,
         notes,
     )
 
+    client = db_client if db_client is not None else DB_CLIENT
     try:
-        client = db_client if db_client is not None else DB_CLIENT
-        results = client.execute_query(query, params)
-        if results:
-            move_id = int(results[0]["id"])
+        with client.get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT client_order_id
+                  FROM order_parent
+                 WHERE client_order_id = %s
+                 FOR UPDATE
+                """,
+                (original_parent_client_order_id,),
+            )
+            if cursor.fetchone() is None:
+                return ManualMoveCommitResult(
+                    outcome=ManualMoveCommitOutcome.PARENT_NOT_FOUND,
+                )
+
+            cursor.execute(
+                """
+                SELECT id,
+                       original_parent_client_order_id,
+                       new_parent_client_order_id,
+                       manual_move_command_fingerprint
+                  FROM order_moves
+                 WHERE manual_move_command_id = %s
+                """,
+                (manual_move_command_id,),
+            )
+            existing_command = cursor.fetchone()
+            if existing_command is not None:
+                return _classify_existing_manual_move(
+                    move_id=existing_command[0],
+                    original_parent_client_order_id=existing_command[1],
+                    new_parent_client_order_id=existing_command[2],
+                    command_fingerprint=existing_command[3],
+                    requested_original_parent_client_order_id=(
+                        original_parent_client_order_id
+                    ),
+                    requested_command_fingerprint=(
+                        manual_move_command_fingerprint
+                    ),
+                )
+
+            cursor.execute(
+                """
+                SELECT id, new_parent_client_order_id
+                  FROM order_moves
+                 WHERE original_parent_client_order_id = %s
+                   AND new_parent_client_order_id IS NOT NULL
+                 ORDER BY moved_at DESC NULLS LAST, id DESC
+                 LIMIT 1
+                """,
+                (original_parent_client_order_id,),
+            )
+            existing_completion = cursor.fetchone()
+            if existing_completion is not None:
+                return ManualMoveCommitResult(
+                    outcome=ManualMoveCommitOutcome.ALREADY_MOVED,
+                    move_id=int(existing_completion[0]),
+                    new_parent_client_order_id=existing_completion[1],
+                )
+
+            cursor.execute(query, params)
+            inserted_move = cursor.fetchone()
+            if inserted_move is None:
+                return None
+
+            move_id = int(inserted_move[0])
+            committed_parent_id = inserted_move[1]
             logger.info(
                 f"Manual order move committed atomically: "
                 f"{original_parent_client_order_id} -> "
                 f"{new_parent_client_order_id} (DB ID: {move_id})"
             )
-            return move_id
-        logger.warning(
-            "Manual order move returned no committed audit row for "
+            return ManualMoveCommitResult(
+                outcome=ManualMoveCommitOutcome.CREATED,
+                move_id=move_id,
+                new_parent_client_order_id=committed_parent_id,
+            )
+    except UniqueViolation:
+        # A reused command ID against another root cannot share that root's row
+        # lock. The unique index rolls the losing transaction back, after which
+        # the committed command can be classified without leaving an orphan.
+        try:
+            existing_commands = client.execute_query(
+                """
+                SELECT id,
+                       original_parent_client_order_id,
+                       new_parent_client_order_id,
+                       manual_move_command_fingerprint
+                  FROM order_moves
+                 WHERE manual_move_command_id = %s
+                """,
+                (manual_move_command_id,),
+            )
+        except Exception as lookup_exc:
+            logger.error(
+                "Unable to resolve manual command after uniqueness conflict for "
+                f"{original_parent_client_order_id}: "
+                f"{type(lookup_exc).__name__}: {lookup_exc}"
+            )
+            return None
+        if existing_commands:
+            existing_command = existing_commands[0]
+            return _classify_existing_manual_move(
+                move_id=existing_command["id"],
+                original_parent_client_order_id=existing_command[
+                    "original_parent_client_order_id"
+                ],
+                new_parent_client_order_id=existing_command[
+                    "new_parent_client_order_id"
+                ],
+                command_fingerprint=existing_command[
+                    "manual_move_command_fingerprint"
+                ],
+                requested_original_parent_client_order_id=(
+                    original_parent_client_order_id
+                ),
+                requested_command_fingerprint=manual_move_command_fingerprint,
+            )
+        logger.error(
+            "Manual order move hit an unrelated uniqueness violation for "
             f"{original_parent_client_order_id}"
         )
         return None
@@ -2825,10 +2996,11 @@ def finalize_pending_move(
     """
     Atomically create and attach the replacement for one exact pending move.
     
-    The exact pending row is claimed before any replacement row can be inserted.
-    One database statement then inserts the replacement root and completes that
-    same audit row. A missing, stale, or concurrently completed pending row
-    produces no replacement parent and returns ``None``.
+    The original parent row is locked first so manual and automatic completion
+    cannot both win. The exact pending row is then claimed before one statement
+    inserts the replacement root and completes that same audit row. A missing,
+    stale, already-moved, or concurrently completed row produces no replacement
+    parent and returns ``None``.
     
     Args:
         pending_move_id: Database ID of the pending ``order_moves`` row.
@@ -2904,9 +3076,47 @@ def finalize_pending_move(
     
     try:
         client = db_client if db_client is not None else DB_CLIENT
-        results = client.execute_query(query, params)
-        if results:
-            move_id = int(results[0]["id"])
+        with client.get_cursor() as cursor:
+            # This statement establishes the cross-path mutex. The completed-
+            # move check deliberately runs as the next READ COMMITTED statement
+            # so it can see a transaction that committed while this lock waited.
+            cursor.execute(
+                """
+                SELECT client_order_id
+                  FROM order_parent
+                 WHERE client_order_id = %s
+                 FOR UPDATE
+                """,
+                (original_parent_client_order_id,),
+            )
+            if cursor.fetchone() is None:
+                return None
+
+            cursor.execute(
+                """
+                SELECT id
+                  FROM order_moves
+                 WHERE original_parent_client_order_id = %s
+                   AND new_parent_client_order_id IS NOT NULL
+                 LIMIT 1
+                """,
+                (original_parent_client_order_id,),
+            )
+            if cursor.fetchone() is not None:
+                logger.warning(
+                    "Pending move finalization rejected completed history for "
+                    f"{original_parent_client_order_id}"
+                )
+                return None
+
+            cursor.execute(query, params)
+            completed_move = cursor.fetchone()
+            if completed_move is not None:
+                move_id = int(completed_move[0])
+            else:
+                move_id = None
+
+        if move_id is not None:
             logger.info(
                 f"Pending move finalized atomically: "
                 f"{original_parent_client_order_id} -> "

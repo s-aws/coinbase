@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol
 
 from core.enums import OrderStatus, StealthLifecycleEvent
+from core.models import ManualMoveCommitResult
 
 
 OrderPayload = Dict[str, Any]
@@ -44,6 +45,8 @@ class CancelledOrderMovePersistence(Protocol):
     def create_manual_order_move(
         self,
         *,
+        manual_move_command_id: str,
+        manual_move_command_fingerprint: str,
         original_parent_client_order_id: str,
         new_parent_client_order_id: str,
         product_id: str,
@@ -56,7 +59,7 @@ class CancelledOrderMovePersistence(Protocol):
         status: str,
         reason: str,
         notes: Optional[str],
-    ) -> Optional[int]: ...
+    ) -> Optional[ManualMoveCommitResult]: ...
 
     def get_order_move(
         self,

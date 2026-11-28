@@ -6,6 +6,7 @@ from typing import List, Optional, Dict, Any, Mapping, TypedDict
 from datetime import datetime
 
 from core.enums import (
+    ManualMoveCommitOutcome,
     OrderSide,
     OrderStatus,
     ProductType,
@@ -13,6 +14,15 @@ from core.enums import (
     RepricingReferenceSource,
     RepricingUpdateMode,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class ManualMoveCommitResult:
+    """Result of the atomic manual cancelled-parent move transaction."""
+
+    outcome: ManualMoveCommitOutcome
+    move_id: Optional[int] = None
+    new_parent_client_order_id: Optional[str] = None
 
 
 class MarketData(TypedDict, total=False):

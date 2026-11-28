@@ -4780,6 +4780,8 @@ class OrderEngine:
         self,
         original_parent_client_order_id: str,
         new_order_details: dict,
+        *,
+        manual_move_command_id: str,
         reason: str = "cancelled_move",
         notes: str = None
     ) -> dict:
@@ -4791,6 +4793,8 @@ class OrderEngine:
         
         Args:
             original_parent_client_order_id: The client_order_id of the parent to move.
+            manual_move_command_id: Stable caller-generated UUID used to replay
+                this exact manual command safely.
             new_order_details: Dict with new parent configuration (product_id, side, size,
                              price, target_movement, target_movement_type, max_order_replacement).
             reason: Reason for the move (default 'cancelled_move').
@@ -4808,6 +4812,7 @@ class OrderEngine:
         Example:
             >>> result = engine.move_cancelled_order(
             ...     original_parent_client_order_id="old_parent_uuid",
+            ...     manual_move_command_id="b388b8b9-c4f0-4ac9-ae66-4aee9d4f4248",
             ...     new_order_details={
             ...         "product_id": "BTC-USDC",
             ...         "side": "BUY",
@@ -4823,6 +4828,7 @@ class OrderEngine:
             result = move_manager.move_order(
                 original_parent_client_order_id=original_parent_client_order_id,
                 new_order_details=new_order_details,
+                manual_move_command_id=manual_move_command_id,
                 reason=reason,
                 notes=notes
             )
@@ -4831,7 +4837,12 @@ class OrderEngine:
                 self.log_message(
                     "order",
                     {
-                        "event": "order_moved",
+                        "event": (
+                            "order_move_replayed"
+                            if result.get("replayed")
+                            else "order_moved"
+                        ),
+                        "manual_move_command_id": manual_move_command_id,
                         "original_parent_client_order_id": original_parent_client_order_id,
                         "new_parent_client_order_id": result["new_parent_client_order_id"],
                         "move_id": result["move_id"],
@@ -4847,6 +4858,7 @@ class OrderEngine:
                     "warning",
                     {
                         "event": "order_move_failed",
+                        "manual_move_command_id": manual_move_command_id,
                         "original_parent_client_order_id": original_parent_client_order_id,
                         "reason": reason,
                         "error": result.get("error"),

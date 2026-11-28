@@ -13,11 +13,13 @@ Test Coverage:
 import pytest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from typing import Dict, Any
 from unittest.mock import MagicMock
 
 from business.move_manager import MoveManager
 from database import order as order_db
+from database.database import PostgresDB
 from database.execution_persistence import DatabaseOrderPersistenceAdapter
 from database.order import (
     create_manual_order_move,
@@ -92,6 +94,7 @@ class TestMoveManager:
         """Test successful order move."""
         result = move_manager.move_order(
             original_parent_client_order_id=original_parent_order,
+            manual_move_command_id=str(uuid.uuid4()),
             new_order_details={
                 "product_id": "BTC-USDC",
                 "side": "SELL",
@@ -114,6 +117,7 @@ class TestMoveManager:
         """Test move fails with missing required fields."""
         result = move_manager.move_order(
             original_parent_client_order_id=original_parent_order,
+            manual_move_command_id=str(uuid.uuid4()),
             new_order_details={
                 "product_id": "BTC-USDC",
                 "side": "BUY",
@@ -130,6 +134,7 @@ class TestMoveManager:
         # First move
         result1 = move_manager.move_order(
             original_parent_client_order_id=original_parent_order,
+            manual_move_command_id=str(uuid.uuid4()),
             new_order_details={
                 "product_id": "BTC-USDC",
                 "side": "BUY",
@@ -144,6 +149,7 @@ class TestMoveManager:
         # Second move attempt should fail
         result2 = move_manager.move_order(
             original_parent_client_order_id=original_parent_order,
+            manual_move_command_id=str(uuid.uuid4()),
             new_order_details={
                 "product_id": "BTC-USDC",
                 "side": "SELL",
@@ -156,10 +162,259 @@ class TestMoveManager:
         assert result2["success"] is False
         assert "already moved" in result2["error"].lower()
 
+    def test_move_order_replays_same_command(
+        self,
+        move_manager,
+        original_parent_order,
+    ):
+        command_id = str(uuid.uuid4())
+        details = {
+            "product_id": "BTC-USDC",
+            "side": "BUY",
+            "size": 1.0,
+            "price": 42000.0,
+            "target_movement": 0.005,
+            "max_order_replacement": 11,
+        }
+
+        first = move_manager.move_order(
+            original_parent_client_order_id=original_parent_order,
+            manual_move_command_id=command_id,
+            new_order_details=details,
+            reason="durable_replay",
+            notes="same request",
+        )
+        with move_manager.orderbook.lock:
+            cached = move_manager.orderbook.get_parent(
+                first["new_parent_client_order_id"]
+            )
+            cached["orders"].append("preserve-live-state")
+
+        replay = move_manager.move_order(
+            original_parent_client_order_id=original_parent_order,
+            manual_move_command_id=command_id,
+            new_order_details=details,
+            reason="durable_replay",
+            notes="same request",
+        )
+
+        assert first["success"] is True
+        assert first["replayed"] is False
+        assert replay["success"] is True
+        assert replay["replayed"] is True
+        assert replay["move_id"] == first["move_id"]
+        assert (
+            replay["new_parent_client_order_id"]
+            == first["new_parent_client_order_id"]
+        )
+        assert len(get_order_moves_by_original_parent(original_parent_order)) == 1
+        assert move_manager.orderbook.get_parent(
+            first["new_parent_client_order_id"]
+        )["orders"] == ["preserve-live-state"]
+
+    def test_move_order_rejects_changed_payload_for_same_command(
+        self,
+        move_manager,
+        original_parent_order,
+    ):
+        command_id = str(uuid.uuid4())
+        details = {
+            "product_id": "BTC-USDC",
+            "side": "BUY",
+            "size": 1.0,
+            "price": 42000.0,
+            "target_movement": 0.005,
+        }
+        first = move_manager.move_order(
+            original_parent_client_order_id=original_parent_order,
+            manual_move_command_id=command_id,
+            new_order_details=details,
+        )
+
+        changed = move_manager.move_order(
+            original_parent_client_order_id=original_parent_order,
+            manual_move_command_id=command_id,
+            new_order_details={**details, "price": 42100.0},
+        )
+
+        assert first["success"] is True
+        assert changed["success"] is False
+        assert "command conflict" in changed["error"].lower()
+        assert len(get_order_moves_by_original_parent(original_parent_order)) == 1
+
+    def test_move_order_requires_canonical_command_uuid(
+        self,
+        move_manager,
+        original_parent_order,
+    ):
+        result = move_manager.move_order(
+            original_parent_client_order_id=original_parent_order,
+            manual_move_command_id="not-a-uuid",
+            new_order_details={
+                "product_id": "BTC-USDC",
+                "side": "BUY",
+                "size": 1.0,
+                "price": 42000.0,
+                "target_movement": 0.005,
+            },
+        )
+
+        assert result["success"] is False
+        assert "canonical uuid" in result["error"].lower()
+        assert get_order_moves_by_original_parent(original_parent_order) == []
+
+    def test_concurrent_same_manual_command_replays_one_result(
+        self,
+        original_parent_order,
+    ):
+        command_id = str(uuid.uuid4())
+        barrier = Barrier(2)
+
+        def invoke() -> Dict[str, Any]:
+            db_client = PostgresDB()
+            try:
+                manager = MoveManager(
+                    orderbook=_orderbook(),
+                    persistence=DatabaseOrderPersistenceAdapter(db_client),
+                )
+                barrier.wait(timeout=5)
+                return manager.move_order(
+                    original_parent_client_order_id=original_parent_order,
+                    manual_move_command_id=command_id,
+                    new_order_details={
+                        "product_id": "BTC-USDC",
+                        "side": "BUY",
+                        "size": 1.0,
+                        "price": 42000.0,
+                        "target_movement": 0.005,
+                    },
+                    reason="concurrent_replay",
+                )
+            finally:
+                db_client.disconnect()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lambda _index: invoke(), range(2)))
+
+        assert all(result["success"] for result in results)
+        assert {result["replayed"] for result in results} == {False, True}
+        assert len({result["move_id"] for result in results}) == 1
+        assert len(
+            {
+                result["new_parent_client_order_id"]
+                for result in results
+            }
+        ) == 1
+        assert len(get_order_moves_by_original_parent(original_parent_order)) == 1
+
+    def test_concurrent_same_command_across_roots_conflicts_without_orphan(
+        self,
+        original_parent_order,
+    ):
+        second_original = str(uuid.uuid4())
+        insert_order_parent(
+            client_order_id=second_original,
+            product_id="BTC-USDC",
+            side="BUY",
+            size=1.0,
+            price=42000.0,
+            target_movement=0.005,
+            status=OrderStatus.CANCELLED.value,
+        )
+        parents_before = order_db.DB_CLIENT.execute_query(
+            "SELECT COUNT(*) AS count FROM order_parent"
+        )[0]["count"]
+        command_id = str(uuid.uuid4())
+        barrier = Barrier(2)
+
+        def invoke(original_id: str) -> Dict[str, Any]:
+            db_client = PostgresDB()
+            try:
+                manager = MoveManager(
+                    orderbook=_orderbook(),
+                    persistence=DatabaseOrderPersistenceAdapter(db_client),
+                )
+                barrier.wait(timeout=5)
+                return manager.move_order(
+                    original_parent_client_order_id=original_id,
+                    manual_move_command_id=command_id,
+                    new_order_details={
+                        "product_id": "BTC-USDC",
+                        "side": "BUY",
+                        "size": 1.0,
+                        "price": 42000.0,
+                        "target_movement": 0.005,
+                    },
+                    reason="cross_root_command_race",
+                )
+            finally:
+                db_client.disconnect()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(
+                executor.map(invoke, [original_parent_order, second_original])
+            )
+
+        successful = [result for result in results if result["success"]]
+        rejected = [result for result in results if not result["success"]]
+        assert len(successful) == 1
+        assert len(rejected) == 1
+        assert "command conflict" in rejected[0]["error"].lower()
+        moves = (
+            get_order_moves_by_original_parent(original_parent_order)
+            + get_order_moves_by_original_parent(second_original)
+        )
+        assert len(moves) == 1
+        parents_after = order_db.DB_CLIENT.execute_query(
+            "SELECT COUNT(*) AS count FROM order_parent"
+        )[0]["count"]
+        assert parents_after == parents_before + 1
+
+    def test_concurrent_distinct_manual_commands_have_one_winner(
+        self,
+        original_parent_order,
+    ):
+        barrier = Barrier(2)
+        command_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+
+        def invoke(command_id: str) -> Dict[str, Any]:
+            db_client = PostgresDB()
+            try:
+                manager = MoveManager(
+                    orderbook=_orderbook(),
+                    persistence=DatabaseOrderPersistenceAdapter(db_client),
+                )
+                barrier.wait(timeout=5)
+                return manager.move_order(
+                    original_parent_client_order_id=original_parent_order,
+                    manual_move_command_id=command_id,
+                    new_order_details={
+                        "product_id": "BTC-USDC",
+                        "side": "BUY",
+                        "size": 1.0,
+                        "price": 42000.0,
+                        "target_movement": 0.005,
+                    },
+                    reason="concurrent_distinct",
+                )
+            finally:
+                db_client.disconnect()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(invoke, command_ids))
+
+        successful = [result for result in results if result["success"]]
+        rejected = [result for result in results if not result["success"]]
+        assert len(successful) == 1
+        assert len(rejected) == 1
+        assert "already moved" in rejected[0]["error"].lower()
+        assert len(get_order_moves_by_original_parent(original_parent_order)) == 1
+
     def test_move_order_with_defaults(self, move_manager, original_parent_order):
         """Test move with default values."""
         result = move_manager.move_order(
             original_parent_client_order_id=original_parent_order,
+            manual_move_command_id=str(uuid.uuid4()),
             new_order_details={
                 "product_id": "ETH-USDC",
                 "side": "BUY",
@@ -184,6 +439,7 @@ class TestMoveManager:
 
         result = manager.move_order(
             original_parent_client_order_id="original-parent",
+            manual_move_command_id=str(uuid.uuid4()),
             new_order_details={
                 "product_id": "BTC-USDC",
                 "side": "BUY",
@@ -203,6 +459,7 @@ class TestMoveManager:
         # Perform a move
         move_result = move_manager.move_order(
             original_parent_client_order_id=original_parent_order,
+            manual_move_command_id=str(uuid.uuid4()),
             new_order_details={
                 "product_id": "BTC-USDC",
                 "side": "SELL",
@@ -228,6 +485,7 @@ class TestMoveManager:
         # Perform a move
         move_result = move_manager.move_order(
             original_parent_client_order_id=original_parent_order,
+            manual_move_command_id=str(uuid.uuid4()),
             new_order_details={
                 "product_id": "BTC-USDC",
                 "side": "SELL",
@@ -314,12 +572,23 @@ class TestMoveDatabase:
         assert isinstance(move_id, int)
 
     def test_atomic_manual_move_rolls_back_parent_when_audit_fails(self):
-        """A rejected audit FK must roll back its replacement-root insert."""
-        missing_original_id = str(uuid.uuid4())
+        """A rejected audit insert must roll back its replacement root."""
+        original_id = str(uuid.uuid4())
         replacement_id = str(uuid.uuid4())
+        insert_order_parent(
+            client_order_id=original_id,
+            product_id="BTC-USDC",
+            side="BUY",
+            size=1.0,
+            price=42000.0,
+            target_movement=0.005,
+            status=OrderStatus.CANCELLED.value,
+        )
 
-        move_id = create_manual_order_move(
-            original_parent_client_order_id=missing_original_id,
+        result = create_manual_order_move(
+            manual_move_command_id=str(uuid.uuid4()),
+            manual_move_command_fingerprint="a" * 64,
+            original_parent_client_order_id=original_id,
             new_parent_client_order_id=replacement_id,
             product_id="BTC-USDC",
             side="SELL",
@@ -327,12 +596,12 @@ class TestMoveDatabase:
             price=43000.0,
             target_movement=0.01,
             status=OrderStatus.PENDING.value,
-            reason="rollback_proof",
+            reason="x" * 51,
         )
 
-        assert move_id is None
+        assert result is None
         assert get_parent_order(replacement_id) is None
-        assert get_order_moves_by_original_parent(missing_original_id) == []
+        assert get_order_moves_by_original_parent(original_id) == []
 
     def test_get_order_move(self, parent_orders):
         """Test retrieving a move record."""
@@ -482,6 +751,7 @@ class TestMoveIntegration:
         )
         result = move_manager.move_order(
             original_parent_client_order_id=original_id,
+            manual_move_command_id=str(uuid.uuid4()),
             new_order_details={
                 "product_id": "BTC-USDC",
                 "side": "SELL",
@@ -527,6 +797,7 @@ class TestMoveIntegration:
 
         result = move_manager.move_order(
             original_parent_client_order_id=original_id,
+            manual_move_command_id=str(uuid.uuid4()),
             new_order_details={
                 "product_id": "ETH-USDC",
                 "side": "BUY",
@@ -903,6 +1174,71 @@ class TestPendingMoves:
             moves[0]["new_parent_client_order_id"]
             == successful[0]["new_parent_client_order_id"]
         )
+
+    def test_manual_and_pending_completion_share_one_winner(
+        self,
+        move_manager,
+        parent_order,
+    ):
+        details = {
+            "product_id": "BTC-USDC",
+            "side": "SELL",
+            "size": 0.5,
+            "price": 43000.0,
+            "target_movement": 0.01,
+        }
+        pre_result = move_manager.pre_mark_for_move(
+            original_parent_client_order_id=parent_order,
+            new_order_details=details,
+        )
+        assert pre_result["success"] is True
+        barrier = Barrier(2)
+
+        def automatic() -> Dict[str, Any]:
+            db_client = PostgresDB()
+            try:
+                manager = MoveManager(
+                    orderbook=_orderbook(),
+                    persistence=DatabaseOrderPersistenceAdapter(db_client),
+                )
+                barrier.wait(timeout=5)
+                return manager.execute_pending_move_for_order(parent_order)
+            finally:
+                db_client.disconnect()
+
+        def manual() -> Dict[str, Any]:
+            db_client = PostgresDB()
+            try:
+                manager = MoveManager(
+                    orderbook=_orderbook(),
+                    persistence=DatabaseOrderPersistenceAdapter(db_client),
+                )
+                barrier.wait(timeout=5)
+                return manager.move_order(
+                    original_parent_client_order_id=parent_order,
+                    manual_move_command_id=str(uuid.uuid4()),
+                    new_order_details=details,
+                    reason="manual_race",
+                )
+            finally:
+                db_client.disconnect()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            automatic_future = executor.submit(automatic)
+            manual_future = executor.submit(manual)
+            results = [automatic_future.result(), manual_future.result()]
+
+        assert sum(result["success"] for result in results) == 1
+        moves = get_order_moves_by_original_parent(parent_order)
+        completed_moves = [
+            move
+            for move in moves
+            if move["new_parent_client_order_id"] is not None
+        ]
+        assert len(completed_moves) == 1
+        assert get_parent_order(
+            completed_moves[0]["new_parent_client_order_id"]
+        ) is not None
 
     def test_execute_pending_move_no_pending(self, move_manager, parent_order):
         """Test executing when no pending move exists."""

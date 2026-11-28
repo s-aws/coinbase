@@ -152,12 +152,16 @@ contains no database import, `OrderEngine` uses one construction path, and the
 same adapter delegates to canonical helpers without combining their existing
 transactions or changing their failure policy.
 Later approved repairs replace both move-creation transaction gaps. Automatic
-move-on-cancel finalization claims one exact pending row and inserts its
-replacement root in the same database statement. Manual move creation inserts
-its new root and completed audit row in one database statement and publishes to
-memory only after commit. A partial unique index permits one unfinished pending
-row per original root, while completed audit rows remain one-to-many. Neither
-path places the replacement on Coinbase.
+move-on-cancel finalization and manual creation now serialize through a row lock
+on the original parent. Automatic finalization then claims one exact pending
+row and inserts its replacement root while completing that row in the same CTE
+statement. Manual creation durably records a caller UUID plus normalized
+request fingerprint, replays exact retries, rejects changed reuse, and inserts
+its new root and completed audit together. A partial unique index permits one
+unfinished pending row per original root, and a separate partial unique index
+permits one row per non-null manual command ID, while completed audit rows
+remain one-to-many per original root. Neither path places the replacement on
+Coinbase.
 Remaining exact debt is assigned to
 modular-monolith checklist items 5-8 and is not a package-wide permission for
 additional coupling.

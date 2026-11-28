@@ -72,29 +72,30 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed checklist item: cancelled-parent move follow-up item 6. Completed
-  point reads no longer let pending intent mask or impersonate completed move
-  history, and sequential premarking rejects prior completion.
+- Completed checklist item: cancelled-parent move follow-up item 7, durable
+  manual command identity and concurrent completion arbitration.
 - Approval activating implementation: the operator's 2026-11-28 `approved`
-  immediately following the focused item-6 findings, plan, and blast-radius
-  review.
-- Implemented behavior: `get_order_move` is a completed-only latest-row reader,
-  `has_order_moved` ignores pending intent, and sequential premarking routes
-  through the existing completed-move eligibility check.
-- Preserved behavior: completed `order_moves` history remains one-to-many, the
-  plural history query retains pending and completed audit rows, stale pending
-  evidence is not deleted, and root/child lineage is unchanged.
-- Explicit non-goals: no completed-row uniqueness constraint, concurrent command
-  guard or idempotency identity, existing-data rewrite, UI/API/CLI, schema,
-  deployment, bootstrap, reset, exchange placement, or status-policy changes.
+  immediately following the focused item-7 investigation, recommendation,
+  behavioral contract, and blast-radius plan.
+- Implemented behavior: require a canonical manual move command UUID, persist that
+  identity plus a normalized request fingerprint, replay the original result
+  for an identical command, reject key reuse with changed parameters, and
+  serialize manual and automatic completion through the original parent row.
+- Preserved behavior: one current logical completion wins per original root,
+  while the schema retains plural completed audit history and existing rows;
+  replacement rows remain new roots and no Coinbase placement occurs.
+- Explicit non-goals: no generic application-command ledger, JSON-RPC/UI/CLI
+  method, security/transport change, completed-row uniqueness by original root,
+  existing-data backfill, status or lineage policy, premark deletion, exchange
+  action, or deployment/reset workflow change.
 - Baseline: branch `prod` matched `origin/prod`, the worktree was clean, and the
   repository-graph check passed before implementation.
-- Validation: the complete local non-external gate passed 1,927 tests with 17
+- Validation: the complete local non-external gate passed 1,934 tests with 17
   skipped and 11 external tests deselected. Repository-graph build/check passed
-  with 459 files, 8,767 symbols, 1,573 indexed tests, and 192 semantic records.
-- Next recommended review: item 7, stable manual command/event identity and
-  concurrent retry semantics. It remains pending and is not authorized by this
-  completed item.
+  with 459 files, 8,793 symbols, 1,580 indexed tests, and 192 semantic records.
+- Next recommended review: resume the separately gated modular-monolith
+  boundary work at Execution Core stage 5.4C. The seven-item cancelled-parent
+  move follow-up checklist is complete.
 
 ## Completed Automation Checklist
 
@@ -228,12 +229,26 @@ approval; completed items record their separately approved repairs:
    remain unchanged. The complete gate passed 1,927 tests with 17 skipped and
    11 external tests deselected; repository-graph build/check passed with 192
    semantic records.
-7. Pending follow-up investigation: define stable manual command/event identity
-   and concurrent retry semantics without adding a one-completed-move-per-root
-   constraint that would erase the retained one-to-many analytical history.
+7. Complete: manual moves require a durable move-specific command UUID and
+   normalized request fingerprint; exact retries replay the original durable
+   IDs, changed reuse conflicts, and manual/automatic completion share one
+   parent-row transaction guard. Completed history remains plural. The complete
+   gate passed 1,934 tests with 17 skipped and 11 external tests deselected;
+   repository-graph build/check passed with 192 semantic records.
 
 ## Validation and Maintenance
 
+- Cancelled-parent move follow-up item 7 adds durable exact replay without
+  turning the JSON-RPC correlation ID into command identity or constraining
+  completed history to one row per root. Coverage proves exact replay,
+  payload/root conflict, canonical UUID validation, same-command races,
+  different-command races, manual-versus-automatic arbitration, schema
+  bootstrap, rollback, typed adapter delegation, and non-manager price
+  boundaries. The complete local non-external gate passed 1,934 tests with 17
+  skipped and 11 external tests deselected. Python compilation and
+  `git diff --check` passed. Repository-graph build/check reported 459 files,
+  8,793 symbols, 1,580 indexed tests, and 192 semantic records with no parse
+  findings, fatal errors, or mismatches.
 - Cancelled-parent move follow-up item 6 separates completed point state from
   pending intent without deleting either audit shape. Coverage proves pending-
   only rows are not reported as moves, later pending intent cannot mask a
@@ -243,8 +258,8 @@ approval; completed items record their separately approved repairs:
   17 skipped and 11 external tests deselected. Python compilation and
   `git diff --check` passed. Repository-graph build/check reported 459 files,
   8,767 symbols, 1,573 indexed tests, and 192 semantic records with no parse
-  findings, fatal errors, or mismatches. Concurrent command identity remains
-  checklist item 7.
+  findings, fatal errors, or mismatches. Concurrent command identity was then
+  completed as checklist item 7.
 - Cancelled-parent move follow-up item 5 replaces the manual workflow's two
   independently committed writes with one atomic root-plus-audit helper. The
   failure proof confirms a rejected audit foreign key leaves no replacement

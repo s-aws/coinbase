@@ -1,6 +1,6 @@
 # Data Models Reference
 
-Reconciled with the `prod` checkout on 2026-11-26. Current source and tests
+Reconciled with the `prod` checkout on 2026-11-28. Current source and tests
 remain the evidence for runtime behavior.
 
 This document is a current navigation reference. `core/models.py`,
@@ -41,6 +41,12 @@ Includes submitted price, source, policy, market context, target movement source
 ### `StealthMovePlan` / `StealthMoveResult`
 Planning and execution result structures for move-revealed flow.
 
+### `ManualMoveCommitResult`
+Typed persistence result for manual cancelled-parent creation. It carries a
+`ManualMoveCommitOutcome` plus the durable move and replacement IDs when one
+already exists or was created; callers do not infer replay/conflict from an
+integer or exception.
+
 ### `RepricingPolicy`
 Strongly-typed anchor repricing policy with normalization and helper methods.
 Serialized into `stealth_orders.anchor_repricing_policy_json`.
@@ -67,6 +73,7 @@ High-impact enums:
 - `RepricingReferenceSource`, `RepricingDistanceType`, `RepricingUpdateMode`
 - `FollowUpKind`, `StealthMutationKind`, `StealthMoveReason`
 - `StealthLifecycleEvent`
+- `ManualMoveCommitOutcome`
 - `EventStreamType`, `EventSourceChannel`
 - `EngineState`, `WebSocketEventType`, `UserFeedPhase`
 - `OperatorRpcMethod`, `OperatorNotificationMethod`, `OperatorOutcome`,
@@ -268,14 +275,21 @@ Immutable lifecycle transition history rows for stealth state machine events.
 ### `order_moves`
 Parent-order move/premark audit table. A partial unique index permits one
 unfinished `move_on_cancel` row per original root. Automatic cancellation
-finalization updates that exact row and inserts its replacement `order_parent`
-root in one guarded database statement; it does not create a second completed
-audit row or a live exchange placement. A manual move inserts its replacement
-root and completed audit row in one statement, then publishes the committed root
-to memory. Completed audit rows remain one-to-many per original root; only an
-unfinished automatic row is constrained unique. The singular move reader and
-`has_order_moved` consider only rows with a linked replacement; pending intent
-uses the dedicated pending reader and remains visible in plural audit history.
+finalization and manual creation both lock the original parent row before
+completion so only one concurrent path creates a replacement. Automatic
+finalization updates the exact pending row and inserts its replacement inside
+that transaction; it does not create a second completed audit row or a live
+exchange placement.
+
+Manual rows may carry nullable `manual_move_command_id` (UUID) and
+`manual_move_command_fingerprint` (64-character SHA-256 hex). A partial unique
+index covers non-null command IDs. Exact ID-plus-fingerprint retries replay the
+stored `move_id` and replacement `client_order_id`; changed payload/root reuse
+conflicts. Existing rows are not backfilled. Completed audit rows remain
+one-to-many per original root, so the command index is not a completed-root
+uniqueness constraint. The singular move reader and `has_order_moved` consider
+only rows with a linked replacement; pending intent uses the dedicated pending
+reader and remains visible in plural audit history.
 
 ### `stealth_order_moves`
 Move-revealed audit table for stealth orders.

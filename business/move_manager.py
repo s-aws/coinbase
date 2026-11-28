@@ -17,6 +17,7 @@ Example:
     >>> # Move a cancelled parent order to a new one
     >>> result = manager.move_order(
     ...     original_parent_client_order_id="old_parent_uuid",
+    ...     manual_move_command_id="b388b8b9-c4f0-4ac9-ae66-4aee9d4f4248",
     ...     new_order_details={
     ...         "product_id": "BTC-USDC",
     ...         "side": "BUY",
@@ -31,6 +32,8 @@ Example:
     ...     print(f"New parent order: {result['new_parent_client_order_id']}")
 """
 
+import hashlib
+import json
 import uuid
 from typing import Dict, Any, Optional, Tuple
 
@@ -38,7 +41,7 @@ from core.constants import DEFAULT_MAX_ORDER_REPLACEMENT
 from core.execution_ports import CancelledOrderMovePersistence
 from core.orderbook import OrderBook
 from calculation.price_validation import normalize_price_for_product
-from core.enums import OrderStatus, PriceRoundingPolicy
+from core.enums import ManualMoveCommitOutcome, OrderStatus, PriceRoundingPolicy
 
 
 class MoveManager:
@@ -100,26 +103,81 @@ class MoveManager:
         target_movement: float,
         target_movement_type: str,
     ) -> None:
-        """Publish a committed replacement root to the shared orderbook."""
+        """Publish a committed replacement root without clobbering live state."""
 
         try:
-            self.orderbook.register_parent(
-                client_order_id,
-                {
-                    "client_order_id": client_order_id,
-                    "product_id": product_id,
-                    "side": side,
-                    "max_order_replacement": max_order_replacement,
-                    "current_order_replacement": 0,
-                    "target_movement": target_movement,
-                    "target_movement_type": target_movement_type,
-                    "orders": [],
-                },
-            )
+            with self.orderbook.lock:
+                if self.orderbook.is_parent(client_order_id):
+                    return
+                self.orderbook.register_parent(
+                    client_order_id,
+                    {
+                        "client_order_id": client_order_id,
+                        "product_id": product_id,
+                        "side": side,
+                        "max_order_replacement": max_order_replacement,
+                        "current_order_replacement": 0,
+                        "target_movement": target_movement,
+                        "target_movement_type": target_movement_type,
+                        "orders": [],
+                    },
+                )
         except Exception as exc:
             print(f"Warning: Failed to update orderbook state: {exc}")
             # Persistence remains authoritative; restart hydration can recover
             # the committed root if this best-effort publication fails.
+
+    @staticmethod
+    def _canonical_manual_move_command_id(command_id: str) -> str:
+        """Require one lowercase canonical UUID for durable replay identity."""
+
+        if not isinstance(command_id, str) or not command_id:
+            raise ValueError("manual_move_command_id must be a canonical UUID")
+        try:
+            canonical = str(uuid.UUID(command_id))
+        except (ValueError, AttributeError) as exc:
+            raise ValueError(
+                "manual_move_command_id must be a canonical UUID"
+            ) from exc
+        if canonical != command_id:
+            raise ValueError("manual_move_command_id must be a canonical UUID")
+        return canonical
+
+    @staticmethod
+    def _manual_move_command_fingerprint(
+        *,
+        original_parent_client_order_id: str,
+        product_id: str,
+        side: str,
+        size: float,
+        price: float,
+        target_movement: float,
+        target_movement_type: str,
+        max_order_replacement: int,
+        reason: str,
+        notes: Optional[str],
+    ) -> str:
+        """Fingerprint the normalized immutable command request."""
+
+        payload = {
+            "max_order_replacement": max_order_replacement,
+            "notes": notes,
+            "original_parent_client_order_id": original_parent_client_order_id,
+            "price": price,
+            "product_id": product_id,
+            "reason": reason,
+            "side": side,
+            "size": size,
+            "target_movement": target_movement,
+            "target_movement_type": target_movement_type,
+        }
+        serialized = json.dumps(
+            payload,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
     def can_move_order(self, original_parent_client_order_id: str) -> Tuple[bool, str]:
         """Check if an order can be moved.
@@ -170,10 +228,12 @@ class MoveManager:
         self,
         original_parent_client_order_id: str,
         new_order_details: Dict[str, Any],
+        *,
+        manual_move_command_id: str,
         reason: str = "cancelled_move",
         notes: str = None
     ) -> Dict[str, Any]:
-        """Move a cancelled parent order to a new parent order.
+        """Create or replay one durable manual cancelled-parent move.
         
         Creates a new parent order with the specified details and records the move
         relationship. The original parent order remains in the database with updated
@@ -181,6 +241,8 @@ class MoveManager:
         
         Args:
             original_parent_client_order_id: The client_order_id of the order being moved (cancelled).
+            manual_move_command_id: Caller-generated canonical UUID retained as
+                the durable replay identity for this exact normalized request.
             new_order_details: Dict with new parent order configuration:
                 - product_id (required): Trading pair (e.g., 'BTC-USDC')
                 - side (required): 'BUY' or 'SELL'
@@ -200,6 +262,8 @@ class MoveManager:
                 "original_parent_client_order_id": str,
                 "new_parent_client_order_id": str or None,
                 "move_id": int or None,
+                "manual_move_command_id": str,
+                "replayed": bool,
                 "reason": str,
                 "error": str or None
             }
@@ -207,6 +271,7 @@ class MoveManager:
         Example:
             >>> result = manager.move_order(
             ...     original_parent_client_order_id="old_parent_abc123",
+            ...     manual_move_command_id="b388b8b9-c4f0-4ac9-ae66-4aee9d4f4248",
             ...     new_order_details={
             ...         "product_id": "BTC-USDC",
             ...         "side": "BUY",
@@ -222,33 +287,32 @@ class MoveManager:
             >>> if result["success"]:
             ...     print(f"New parent: {result['new_parent_client_order_id']}")
         """
-        # Validate the order can be moved
-        can_move, validation_reason = self.can_move_order(original_parent_client_order_id)
-        if not can_move:
+        def failure(message: str, error: Optional[str] = None) -> Dict[str, Any]:
             return {
                 "success": False,
-                "message": validation_reason,
+                "message": message,
                 "original_parent_client_order_id": original_parent_client_order_id,
                 "new_parent_client_order_id": None,
                 "move_id": None,
+                "manual_move_command_id": manual_move_command_id,
+                "replayed": False,
                 "reason": reason,
-                "error": validation_reason
+                "error": error or message,
             }
+
+        try:
+            manual_move_command_id = self._canonical_manual_move_command_id(
+                manual_move_command_id
+            )
+        except ValueError as exc:
+            return failure(str(exc))
 
         # Validate new order details
         required_fields = ["product_id", "side", "size", "price", "target_movement"]
         missing_fields = [f for f in required_fields if f not in new_order_details]
         if missing_fields:
             error_msg = f"Missing required fields in new_order_details: {', '.join(missing_fields)}"
-            return {
-                "success": False,
-                "message": error_msg,
-                "original_parent_client_order_id": original_parent_client_order_id,
-                "new_parent_client_order_id": None,
-                "move_id": None,
-                "reason": reason,
-                "error": error_msg
-            }
+            return failure(error_msg)
 
         try:
             new_order_details = self._normalize_new_order_details(
@@ -265,9 +329,25 @@ class MoveManager:
             target_movement = float(new_order_details["target_movement"])
             target_movement_type = new_order_details.get("target_movement_type", "P")
             max_order_replacement = int(new_order_details.get("max_order_replacement", DEFAULT_MAX_ORDER_REPLACEMENT))
+            command_fingerprint = self._manual_move_command_fingerprint(
+                original_parent_client_order_id=(
+                    original_parent_client_order_id
+                ),
+                product_id=product_id,
+                side=side,
+                size=size,
+                price=price,
+                target_movement=target_movement,
+                target_movement_type=target_movement_type,
+                max_order_replacement=max_order_replacement,
+                reason=reason,
+                notes=notes,
+            )
 
             # Persist the replacement root and its completed audit together.
-            move_id = self._persistence.create_manual_order_move(
+            commit_result = self._persistence.create_manual_order_move(
+                manual_move_command_id=manual_move_command_id,
+                manual_move_command_fingerprint=command_fingerprint,
                 original_parent_client_order_id=original_parent_client_order_id,
                 new_parent_client_order_id=new_parent_client_order_id,
                 product_id=product_id,
@@ -282,48 +362,97 @@ class MoveManager:
                 notes=notes,
             )
 
-            if move_id is None:
-                return {
-                    "success": False,
-                    "message": "Failed to commit replacement parent and move audit",
-                    "original_parent_client_order_id": original_parent_client_order_id,
-                    "new_parent_client_order_id": None,
-                    "move_id": None,
-                    "reason": reason,
-                    "error": "Atomic move persistence failed"
-                }
+            if commit_result is None:
+                return failure(
+                    "Failed to commit replacement parent and move audit",
+                    "Atomic move persistence failed",
+                )
 
-            self._cache_new_parent(
-                client_order_id=new_parent_client_order_id,
-                product_id=product_id,
-                side=side,
-                max_order_replacement=max_order_replacement,
-                target_movement=target_movement,
-                target_movement_type=target_movement_type,
+            if commit_result.outcome is ManualMoveCommitOutcome.PARENT_NOT_FOUND:
+                return failure(
+                    f"Parent order not found: {original_parent_client_order_id}"
+                )
+            if commit_result.outcome is ManualMoveCommitOutcome.ALREADY_MOVED:
+                return failure(
+                    "Order already moved to "
+                    f"{commit_result.new_parent_client_order_id}"
+                )
+            if commit_result.outcome is ManualMoveCommitOutcome.COMMAND_CONFLICT:
+                return failure(
+                    "manual_move_command_id was already used with different "
+                    "parameters",
+                    "Manual move command conflict",
+                )
+
+            if commit_result.outcome not in {
+                ManualMoveCommitOutcome.CREATED,
+                ManualMoveCommitOutcome.REPLAYED,
+            }:
+                return failure("Unknown manual move persistence outcome")
+
+            committed_parent_id = commit_result.new_parent_client_order_id
+            if committed_parent_id is None or commit_result.move_id is None:
+                return failure("Manual move persistence returned no committed result")
+
+            replayed = (
+                commit_result.outcome is ManualMoveCommitOutcome.REPLAYED
             )
+            if replayed and not self.orderbook.is_parent(committed_parent_id):
+                try:
+                    committed_parent = self._persistence.get_parent_order(
+                        committed_parent_id
+                    )
+                    if committed_parent:
+                        self._cache_new_parent(
+                            client_order_id=committed_parent_id,
+                            product_id=str(committed_parent["product_id"]),
+                            side=str(committed_parent["side"]),
+                            max_order_replacement=int(
+                                committed_parent["max_order_replacement"]
+                            ),
+                            target_movement=float(
+                                committed_parent["target_movement"]
+                            ),
+                            target_movement_type=str(
+                                committed_parent["target_movement_type"]
+                            ),
+                        )
+                except Exception as cache_exc:
+                    print(
+                        "Warning: Failed to hydrate replayed replacement "
+                        f"{committed_parent_id}: {cache_exc}"
+                    )
+            elif not replayed:
+                self._cache_new_parent(
+                    client_order_id=committed_parent_id,
+                    product_id=product_id,
+                    side=side,
+                    max_order_replacement=max_order_replacement,
+                    target_movement=target_movement,
+                    target_movement_type=target_movement_type,
+                )
 
             return {
                 "success": True,
-                "message": f"Order moved successfully from {original_parent_client_order_id} "
-                          f"to {new_parent_client_order_id}",
+                "message": (
+                    "Manual move replay resolved"
+                    if replayed
+                    else "Order moved successfully"
+                )
+                + f" from {original_parent_client_order_id} "
+                + f"to {committed_parent_id}",
                 "original_parent_client_order_id": original_parent_client_order_id,
-                "new_parent_client_order_id": new_parent_client_order_id,
-                "move_id": move_id,
+                "new_parent_client_order_id": committed_parent_id,
+                "move_id": commit_result.move_id,
+                "manual_move_command_id": manual_move_command_id,
+                "replayed": replayed,
                 "reason": reason,
                 "error": None
             }
 
         except Exception as e:
             error_msg = f"Unexpected error during move: {str(e)}"
-            return {
-                "success": False,
-                "message": error_msg,
-                "original_parent_client_order_id": original_parent_client_order_id,
-                "new_parent_client_order_id": None,
-                "move_id": None,
-                "reason": reason,
-                "error": error_msg
-            }
+            return failure(error_msg)
 
     def get_move_history(self, client_order_id: str) -> Dict[str, Any]:
         """Get the move history for an order (if any).

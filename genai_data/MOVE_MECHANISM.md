@@ -1,6 +1,6 @@
 # Order Movement and Rearm
 
-Reconciled on 2026-11-27. The checkout has three distinct existing behaviors;
+Reconciled on 2026-11-28. The checkout has three distinct existing behaviors;
 none permits reparenting a child beneath another child.
 
 ## Cancelled parent move
@@ -45,21 +45,36 @@ reviewed command surfaces. This cancelled-parent mechanism is separate from a
 revealed stealth placement move.
 
 Automatic pending completion has one guarded persistence path. A partial unique
-index permits one unfinished pending row per original root. Finalization claims
-the exact pending row and, in one database statement, inserts the replacement
-root and completes that same `order_moves` row. A stale, missing, or concurrently
-completed row creates no replacement and is reported as failure. The committed
-replacement is added to the in-memory orderbook but is not placed on Coinbase;
-normal reviewed lifecycle commands would be required for any later placement.
+index permits one unfinished pending row per original root. Finalization locks
+the original `order_parent` row as the cross-path completion mutex, checks for
+completed history in the next READ COMMITTED statement, then claims the exact
+pending row and inserts its replacement while completing that audit row in one
+CTE statement. The enclosing transaction is atomic. A stale, missing, already
+completed, or concurrently completed row creates no replacement and is
+reported as failure. The committed replacement is added to the in-memory
+orderbook but is not placed on Coinbase; normal reviewed lifecycle commands
+would be required for any later placement.
 
 Manual `move_order` creates the replacement root and its completed audit row
-through one `create_manual_order_move` persistence operation and one PostgreSQL
-statement. Either both rows commit or neither survives; only then is the root
-published to the in-memory orderbook. Failure returns no replacement client ID
-because no replacement row exists. This operation does not add a completed-move
-uniqueness constraint: the schema retains one-to-many historical audit rows per
-original root. It also does not make the manager's read-before-write eligibility
-preflight concurrent-command safe.
+through one `create_manual_order_move` transaction. The caller must supply a
+canonical UUID `manual_move_command_id`; the manager also persists a SHA-256
+fingerprint of the normalized immutable request. The transaction locks the
+original parent before checking that command and existing completion history.
+An exact command retry returns the original `move_id` and replacement
+`client_order_id`; reuse with a different root or normalized payload is a
+conflict. Different command IDs racing for one root serialize on the parent,
+so one creates the replacement and the other observes already-completed
+history. A unique partial command-ID index also arbitrates the same command ID
+racing across different roots. Either the replacement and completed audit both
+commit or neither survives; only then is the root published to the in-memory
+orderbook without overwriting already-live cache state.
+
+This command guard does not impose one completed row per original root: the
+schema retains one-to-many historical audit rows and existing rows remain valid
+with null command fields. Completed history is the logical completion guard,
+not a root-level uniqueness constraint. A manual completion can leave older
+pending intent as retained audit evidence, but the shared parent-row guard
+prevents that pending row from later creating a second replacement.
 
 `get_order_move` is the completed-only point reader: it requires a non-null
 replacement ID and deterministically returns the latest linked row. Pending
@@ -70,11 +85,12 @@ create another replacement, but its pending evidence is retained and the
 automatic cancellation handler reports failure without falling through to a
 normal child.
 
-The remaining follow-up investigation is manual command
-concurrency/idempotency. It needs a stable command or event identity before a
-future CLI/API surface is added and must not be solved by imposing one completed
-move per root. A prior focused repair corrected pending-create exception logging
-so database failures retain the original fail-soft `None` result.
+No UI, API, CLI, JSON-RPC method, security rule, or exchange action is added by
+this internal contract. Any future operator method must carry its own
+method-specific `manual_move_command_id`; the JSON-RPC request ID remains
+correlation-only and must not be reused as durable command identity. A prior
+focused repair corrected pending-create exception logging so database failures
+retain the original fail-soft `None` result.
 
 ## Revealed stealth move
 

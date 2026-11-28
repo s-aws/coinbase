@@ -106,6 +106,47 @@ def test_database_schema_bootstrap_is_complete_and_idempotent():
         "column_default": None,
     }]
 
+    manual_move_command_columns = db.execute_query(
+        """
+        SELECT column_name, data_type, character_maximum_length, is_nullable
+          FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name = 'order_moves'
+           AND column_name = ANY(%s)
+         ORDER BY column_name
+        """,
+        ([
+            "manual_move_command_fingerprint",
+            "manual_move_command_id",
+        ],),
+    )
+    assert manual_move_command_columns == [
+        {
+            "column_name": "manual_move_command_fingerprint",
+            "data_type": "character varying",
+            "character_maximum_length": 64,
+            "is_nullable": "YES",
+        },
+        {
+            "column_name": "manual_move_command_id",
+            "data_type": "uuid",
+            "character_maximum_length": None,
+            "is_nullable": "YES",
+        },
+    ]
+    command_index = db.execute_query(
+        """
+        SELECT indexdef
+          FROM pg_catalog.pg_indexes
+         WHERE schemaname = current_schema()
+           AND tablename = 'order_moves'
+           AND indexname = 'uq_order_moves_manual_command_id'
+        """
+    )
+    assert len(command_index) == 1
+    assert "UNIQUE INDEX" in command_index[0]["indexdef"]
+    assert "manual_move_command_id IS NOT NULL" in command_index[0]["indexdef"]
+
 
 def test_schema_bootstrap_does_not_import_live_runtime_configuration():
     source = (PROJECT_ROOT / "database" / "order.py").read_text(encoding="utf-8")

@@ -375,11 +375,18 @@ engine precheck through the injected capability. A later focused review removed
 the stale claim that root status proves move eligibility: status belongs to the
 individual execution row, not the aggregate flat strategy chain. The approved
 manual follow-up then replaces the two independently committed writes with one
-statement that inserts the new root and completed audit together. It publishes
-to memory only after commit, preserves plural completed history, and adds no
-exchange placement, status guard, or concurrent-command deduplication. The
-completed-history point reader now excludes pending rows, and premarking reuses
-that structural guard; plural audit history still contains both row types.
+transaction that inserts the new root and completed audit together. A later
+approved command-safety follow-up requires a canonical
+`manual_move_command_id`, fingerprints the normalized immutable request, and
+returns typed created/replayed/already-moved/conflict/not-found outcomes. Exact
+retries return the original durable IDs; changed ID reuse conflicts. Manual and
+automatic completion share the original parent row as their transaction mutex,
+while partial unique indexes guard unfinished pending intent and non-null manual
+command identity separately. The implementation publishes to memory only after
+commit, preserves plural completed history, and adds no exchange placement,
+status guard, operator transport, or one-completed-row-per-root constraint. The
+completed-history point reader excludes pending rows, and premarking reuses that
+structural guard; plural audit history still contains both row types.
 
 #### 5.4C Authoritative-owner persistence ports
 
@@ -658,8 +665,11 @@ Stage 5.4B.4 adds:
 Subsequent cancelled-parent follow-ups retain this boundary while adding one
 exact-row atomic automatic finalizer and one atomic manual root-plus-audit
 creator. The manual capability replaces the former independent parent and audit
-capabilities; completed history remains plural and eligibility/concurrent
-command semantics remain separately gated.
+capabilities. It now also accepts a move-specific command UUID and normalized
+request fingerprint and returns a typed commit outcome. The original parent row
+serializes manual and automatic completion, exact command retries replay the
+committed IDs, and changed reuse conflicts. Completed history remains plural;
+no generic application-command ledger or operator method is introduced.
 
 Stage 5.4B.4 validation: Python syntax parsing, `git diff --check`, and the
 executable boundary contract passed. The complete local non-external gate

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from core.models import ManualMoveCommitResult
 from database import order as order_db
 from database.database import PostgresDB
 
@@ -37,6 +38,8 @@ class DatabaseOrderPersistenceAdapter:
     def create_manual_order_move(
         self,
         *,
+        manual_move_command_id: str,
+        manual_move_command_fingerprint: str,
         original_parent_client_order_id: str,
         new_parent_client_order_id: str,
         product_id: str,
@@ -49,8 +52,10 @@ class DatabaseOrderPersistenceAdapter:
         status: str,
         reason: str,
         notes: Optional[str],
-    ) -> Optional[int]:
+    ) -> Optional[ManualMoveCommitResult]:
         return order_db.create_manual_order_move(
+            manual_move_command_id=manual_move_command_id,
+            manual_move_command_fingerprint=manual_move_command_fingerprint,
             original_parent_client_order_id=original_parent_client_order_id,
             new_parent_client_order_id=new_parent_client_order_id,
             product_id=product_id,

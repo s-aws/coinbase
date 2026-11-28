@@ -20,6 +20,8 @@ def test_error_stealth_orders_are_not_active_or_exportable():
 
 def test_move_manager_normalizes_pending_parent_price_before_db_write():
     from business.move_manager import MoveManager
+    from core.enums import ManualMoveCommitOutcome
+    from core.models import ManualMoveCommitResult
 
     manager = MoveManager.__new__(MoveManager)
     manager.orderbook = MagicMock()
@@ -27,24 +29,26 @@ def test_move_manager_normalizes_pending_parent_price_before_db_write():
         "price_increment": "5"
     }
     manager._persistence = MagicMock()
-    create_move = MagicMock(return_value=22)
+    create_move = MagicMock(
+        return_value=ManualMoveCommitResult(
+            outcome=ManualMoveCommitOutcome.CREATED,
+            move_id=22,
+            new_parent_client_order_id="replacement-parent",
+        )
+    )
     manager._persistence.create_manual_order_move = create_move
 
-    with patch.object(
-             manager,
-             "can_move_order",
-             return_value=(True, "eligible"),
-         ):
-        result = manager.move_order(
-            "original-parent",
-            {
-                "product_id": "TEST-USD",
-                "side": "BUY",
-                "size": 1,
-                "price": 101.9,
-                "target_movement": 1,
-            },
-        )
+    result = manager.move_order(
+        "original-parent",
+        {
+            "product_id": "TEST-USD",
+            "side": "BUY",
+            "size": 1,
+            "price": 101.9,
+            "target_movement": 1,
+        },
+        manual_move_command_id="11111111-1111-4111-8111-111111111111",
+    )
 
     assert result["success"] is True
     assert create_move.call_args.kwargs["price"] == 100.0

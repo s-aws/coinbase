@@ -3,6 +3,8 @@
 from unittest.mock import MagicMock
 
 from business import move_manager as move_manager_module
+from core.enums import ManualMoveCommitOutcome
+from core.models import ManualMoveCommitResult
 from core.order_engine import OrderEngine
 from database import execution_persistence
 from database import order as order_db
@@ -13,7 +15,13 @@ def test_database_adapter_delegates_cancelled_move_capability(monkeypatch):
     adapter = execution_persistence.DatabaseOrderPersistenceAdapter(db_client)
     helpers = {
         "get_parent_order": MagicMock(return_value={"id": 1}),
-        "create_manual_order_move": MagicMock(return_value=3),
+        "create_manual_order_move": MagicMock(
+            return_value=ManualMoveCommitResult(
+                outcome=ManualMoveCommitOutcome.CREATED,
+                move_id=3,
+                new_parent_client_order_id="replacement",
+            )
+        ),
         "get_order_move": MagicMock(return_value={"id": 3}),
         "get_order_moves_by_new_parent": MagicMock(return_value=[{"id": 3}]),
         "get_pending_move": MagicMock(return_value={"id": 4}),
@@ -25,7 +33,9 @@ def test_database_adapter_delegates_cancelled_move_capability(monkeypatch):
         monkeypatch.setattr(execution_persistence.order_db, name, helper)
 
     assert adapter.get_parent_order("original") == {"id": 1}
-    assert adapter.create_manual_order_move(
+    manual_result = adapter.create_manual_order_move(
+        manual_move_command_id="11111111-1111-4111-8111-111111111111",
+        manual_move_command_fingerprint="a" * 64,
         original_parent_client_order_id="original",
         new_parent_client_order_id="replacement",
         product_id="BTC-USD",
@@ -38,7 +48,12 @@ def test_database_adapter_delegates_cancelled_move_capability(monkeypatch):
         status="PENDING",
         reason="cancelled_move",
         notes=None,
-    ) == 3
+    )
+    assert manual_result == ManualMoveCommitResult(
+        outcome=ManualMoveCommitOutcome.CREATED,
+        move_id=3,
+        new_parent_client_order_id="replacement",
+    )
     assert adapter.get_order_move("original") == {"id": 3}
     assert adapter.list_order_moves_by_new_parent("replacement") == [{"id": 3}]
     assert adapter.get_pending_move("original") == {"id": 4}
@@ -68,6 +83,8 @@ def test_database_adapter_delegates_cancelled_move_capability(monkeypatch):
         db_client=db_client,
     )
     helpers["create_manual_order_move"].assert_called_once_with(
+        manual_move_command_id="11111111-1111-4111-8111-111111111111",
+        manual_move_command_fingerprint="a" * 64,
         original_parent_client_order_id="original",
         new_parent_client_order_id="replacement",
         product_id="BTC-USD",
@@ -148,8 +165,17 @@ def test_cancelled_move_helpers_honor_explicit_database_client(monkeypatch):
     ) == 2
 
     explicit_client.reset_mock()
-    explicit_client.execute_query.return_value = [{"id": 3}]
-    assert order_db.create_manual_order_move(
+    manual_cursor = MagicMock()
+    explicit_client.get_cursor.return_value.__enter__.return_value = manual_cursor
+    manual_cursor.fetchone.side_effect = [
+        ("original",),
+        None,
+        None,
+        (3, "replacement"),
+    ]
+    manual_result = order_db.create_manual_order_move(
+        manual_move_command_id="11111111-1111-4111-8111-111111111111",
+        manual_move_command_fingerprint="a" * 64,
         original_parent_client_order_id="original",
         new_parent_client_order_id="replacement",
         product_id="BTC-USD",
@@ -158,7 +184,12 @@ def test_cancelled_move_helpers_honor_explicit_database_client(monkeypatch):
         price=100.0,
         target_movement=0.01,
         db_client=explicit_client,
-    ) == 3
+    )
+    assert manual_result == ManualMoveCommitResult(
+        outcome=ManualMoveCommitOutcome.CREATED,
+        move_id=3,
+        new_parent_client_order_id="replacement",
+    )
 
     explicit_client.reset_mock()
     explicit_client.execute_query.return_value = [{"id": 3}]
@@ -197,7 +228,13 @@ def test_cancelled_move_helpers_honor_explicit_database_client(monkeypatch):
     ) == 6
 
     explicit_client.reset_mock()
-    explicit_client.execute_query.return_value = [{"id": 6}]
+    finalizer_cursor = MagicMock()
+    explicit_client.get_cursor.return_value.__enter__.return_value = finalizer_cursor
+    finalizer_cursor.fetchone.side_effect = [
+        ("original",),
+        None,
+        (6,),
+    ]
     assert order_db.finalize_pending_move(
         pending_move_id=6,
         original_parent_client_order_id="original",
@@ -212,6 +249,7 @@ def test_cancelled_move_helpers_honor_explicit_database_client(monkeypatch):
 
     compatibility_client.execute_query.assert_not_called()
     compatibility_client.execute_update.assert_not_called()
+    compatibility_client.get_cursor.assert_not_called()
 
 
 def test_create_pending_move_database_error_is_not_masked(monkeypatch):

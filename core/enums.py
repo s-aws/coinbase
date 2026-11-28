@@ -68,6 +68,16 @@ class OrderPlacementOutcome(str, Enum):
     INDETERMINATE = "INDETERMINATE"
 
 
+class ManualMoveCommitOutcome(str, Enum):
+    """Durable persistence outcome for one manual cancelled-parent move."""
+
+    CREATED = "CREATED"
+    REPLAYED = "REPLAYED"
+    ALREADY_MOVED = "ALREADY_MOVED"
+    COMMAND_CONFLICT = "COMMAND_CONFLICT"
+    PARENT_NOT_FOUND = "PARENT_NOT_FOUND"
+
+
 class StealthOrderStatus(str, Enum):
     """Status of a stealth order throughout its internal lifecycle.
     
