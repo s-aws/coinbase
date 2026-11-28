@@ -2436,7 +2436,6 @@ class StealthOrderBridge:
             "target_movement": spec.target_movement,
             "target_movement_type": spec.target_movement_type,
             "max_order_replacement": 0 if is_child else spec.max_order_replacements,
-            "allow_partial_fills": False if is_child else spec.allow_partial_fills,
             "enable_hotpoint_replication": (
                 False if is_child else spec.enable_hotpoint_replication
             ),

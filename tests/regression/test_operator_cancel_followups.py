@@ -12,12 +12,12 @@ from bridges.stealth_order_bridge import StealthOrderBridge
 from core.enums import FollowUpKind, StealthOrderStatus
 from core.runtime_controller import RuntimeController
 from tests.regression.test_cancel_followup_stealth_id_passthrough import _wire_cancel_path
-from tests.unit.test_filled_followup_partial_size_adjustment import (
-    _attach_stealth_bridge,
-    _configure_common_followup_mocks,
-    _filled_order,
+from tests.order_engine_support import (
+    attach_stealth_bridge,
+    build_order_engine_test_double,
+    configure_common_followup_mocks,
+    filled_order,
 )
-from tests.unit.test_partial_fill_followups import _build_engine_for_partial_fill_tests
 
 
 pytestmark = pytest.mark.regression
@@ -149,7 +149,7 @@ def test_source_stop_does_not_cascade_to_preexisting_child():
 
 @pytest.mark.parametrize("stopped", [False, True])
 def test_exchange_cancel_replaces_but_project_cancel_suppresses(monkeypatch, stopped):
-    engine = _build_engine_for_partial_fill_tests()
+    engine = build_order_engine_test_double()
     bridge, order = _wire_cancel_path(
         engine, placement_uuid=PLACEMENT, stealth_root_id=SID,
         parent_db_row={"target_movement": 0.001, "target_movement_type": "P"},
@@ -167,7 +167,7 @@ def test_exchange_cancel_replaces_but_project_cancel_suppresses(monkeypatch, sto
 
 
 def test_cancel_race_refunds_reserved_replacement_slot(monkeypatch):
-    engine = _build_engine_for_partial_fill_tests()
+    engine = build_order_engine_test_double()
     bridge, order = _wire_cancel_path(
         engine, placement_uuid=PLACEMENT, stealth_root_id=SID,
         parent_db_row={"target_movement": 0.001, "target_movement_type": "P"},
@@ -185,9 +185,9 @@ def test_cancel_race_refunds_reserved_replacement_slot(monkeypatch):
 
 @pytest.mark.parametrize("late_stop", [False, True])
 def test_full_fill_is_recorded_but_stopped_followup_is_not_registered(monkeypatch, late_stop):
-    engine = _build_engine_for_partial_fill_tests()
-    bridge = _attach_stealth_bridge(engine)
-    _configure_common_followup_mocks(engine)
+    engine = build_order_engine_test_double()
+    bridge = attach_stealth_bridge(engine)
+    configure_common_followup_mocks(engine)
     order = bridge.stealth_manager.find_stealth_order_by_placed_order_id.return_value
     engine._register_stealth_placement_under_root = Mock()
     if late_stop:
@@ -197,7 +197,7 @@ def test_full_fill_is_recorded_but_stopped_followup_is_not_registered(monkeypatc
     monkeypatch.setattr("database.order.get_partial_fill_progress", lambda *_args: None)
     monkeypatch.setattr("database.order.get_parent_order", lambda *_args: {})
 
-    engine.handle_filled_order(_filled_order())
+    engine.handle_filled_order(filled_order())
 
     bridge.update_execution.assert_called_once()
     assert bridge.update_execution.call_args.kwargs["executed_size"] == 40.0
@@ -206,33 +206,9 @@ def test_full_fill_is_recorded_but_stopped_followup_is_not_registered(monkeypatc
     engine.complete_follow_up_processing.assert_called_once_with(FollowUpKind.FILLED, "placed-1")
 
 
-@pytest.mark.parametrize("late_stop", [False, True])
-def test_partial_fill_stop_does_not_consume_carry_or_register_child(late_stop):
-    engine = _build_engine_for_partial_fill_tests()
-    bridge = _attach_stealth_bridge(engine)
-    order = bridge.stealth_manager.find_stealth_order_by_placed_order_id.return_value
-    engine.resolve_parent_target_movement = Mock(return_value={})
-    engine.compute_partial_fill_order_template = Mock(return_value={"start_price": 100.0, "side": "SELL"})
-    engine.register_child_order = Mock()
-    engine.order_progress_tracker = Mock()
-    engine.order_progress_tracker.claim_follow_up_units.return_value = 2
-    if late_stop:
-        bridge.create_follow_up_stealth_order.side_effect = lambda **_kwargs: _stop(order)
-    else:
-        _stop(order)
-
-    assert engine._create_partial_fill_follow_up(PLACEMENT, SID, 1.0, 2) == 0
-
-    engine.register_child_order.assert_not_called()
-    if late_stop:
-        engine.order_progress_tracker.release_follow_up_units.assert_called_once_with(PLACEMENT, 2)
-    else:
-        engine.order_progress_tracker.claim_follow_up_units.assert_not_called()
-
-
 @pytest.mark.parametrize("stopped", [False, True])
 def test_hotpoint_uses_source_stop_guard_and_does_not_skip_fill_ledger(monkeypatch, stopped):
-    engine = _build_engine_for_partial_fill_tests()
+    engine = build_order_engine_test_double()
     order = {"stealth_order_id": SID}
     if stopped:
         _stop(order)
@@ -243,7 +219,6 @@ def test_hotpoint_uses_source_stop_guard_and_does_not_skip_fill_ledger(monkeypat
     engine._get_parent_enable_hotpoint_replication = Mock(return_value=True)
     engine.fill_repo = Mock()
     engine._append_derived_fill_with_hooks = Mock()
-    engine._maybe_create_partial_fill_follow_up = Mock()
     engine.order_progress_tracker = Mock()
     delta = SimpleNamespace(
         client_order_id=PLACEMENT, product_id="BTC-USDC", side="BUY",

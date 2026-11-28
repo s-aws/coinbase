@@ -88,7 +88,7 @@ pytest -c tests/pytest.ini tests -m "not external" -v --tb=short
   - `process_user_order`
   - `_ensure_order_parent_row_exists`
   - follow-up creation/claim paths
-  - partial-fill delta and carry handling
+  - cumulative-fill delta and factual progress handling
 
 - `core/stealth_order_manager.py`
   - `build_reveal_execution_plan`

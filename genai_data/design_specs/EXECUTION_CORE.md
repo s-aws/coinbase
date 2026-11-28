@@ -5,8 +5,8 @@
 | Status | `ACCEPTED` |
 | Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.3 approved 2026-11-28; stages 5.4C.4-5.6 require separate approval |
 | Checklist or objective | Modular-monolith boundary checklist item 5 |
-| Last evidence review | 2026-11-28, Stage 5.4C.3 implemented and validated from base `d65040dc` |
-| Implementation | Stages 5.1-5.4C.3 implemented and validated; stages 5.4C.4-5.6 not started |
+| Last evidence review | 2026-11-28, partial-fill strategy retirement implemented and validated from base `12f494fe` |
+| Implementation | Stages 5.1-5.4C.3 implemented and validated; the incomplete partial-fill strategy is retired as a 5.4C.4 prerequisite; stages 5.4C.4-5.6 not started |
 
 > This spec records the accepted item-5 design. Current behavior is established
 > only by the implementation mapping and tests below. Approval through 5.4C.3
@@ -39,9 +39,10 @@ rules.
   authoritative dictionaries.
 - `OrderEngine` owns exchange event processing, fills, follow-ups, and
   parent/child execution behavior. Stages 5.3 and 5.4C.3 remove its dashboard,
-  integration-registry, and parent/lineage database-module capabilities;
-  partial-fill/hotpoint helpers and the external WebSocket implementation
-  remain for later stages.
+  integration-registry, and parent/lineage database-module capabilities. The
+  incomplete partial-fill strategy is now retired while factual cumulative-fill
+  accounting remains; hotpoint helpers and the external WebSocket
+  implementation remain for later stages.
 - `RuntimeController.track_admitted_inflight` provides the atomic
   admission-and-registration boundary. Stage 5.2 routes all six supported
   dashboard-originating strategy commands through it under one application
@@ -333,9 +334,9 @@ stage deliberately adds no transaction, outbox, retry, or durability claim.
 
 `main.py` passes the same concrete adapter as both the fill-ledger and event
 stream capability. Runtime storage initialization still includes reveal-history
-and partial-fill-progress helpers even though their ownership is broader than
-the publisher; removing that compatibility coupling requires a separate
-startup/persistence review.
+and the legacy-named factual progress helper even though their ownership is
+broader than the publisher; removing that compatibility coupling requires the
+reviewed execution-progress/startup redesign.
 
 ##### 5.4B.3 Span parent-order reader
 
@@ -393,8 +394,10 @@ structural guard; plural audit history still contains both row types.
 #### 5.4C Authoritative-owner persistence ports
 
 Status: stages 5.4C.1-5.4C.3 implemented; stages 5.4C.4-5.4C.5 require
-separate operator approval. A durability fault exposed during 5.4C.3 also
-requires its own investigation, decision, and approval before 5.4C.4.
+separate operator approval. The prerequisite review retired the incomplete
+partial-fill strategy while retaining factual progress accounting. A
+durability fault exposed during 5.4C.3 and the incomplete compatibility
+watermark both require explicit design decisions before 5.4C.4.
 
 Define narrow manager and engine persistence protocols, move their raw SQL and
 module-shaped database access behind the retained database implementation.
@@ -409,8 +412,9 @@ split the work by owner and failure policy:
 3. Move engine parent/lineage persistence behind a typed capability after a
    focused decision on the unused adoption path and ineffective dynamic child
    duplicate probe. Implemented.
-4. Move partial-fill progress and match-audit persistence behind a dedicated
-   capability without changing their current ordering or fail-soft behavior.
+4. Design factual execution-progress durability, then move progress and
+   match-audit persistence behind a dedicated capability. Do not restore the
+   retired strategy or preserve its ordering as an accidental requirement.
 5. Move optional hotpoint persistence behind its own capability and retire the
    remaining engine-to-database import debt.
 
@@ -481,6 +485,23 @@ tests with 17 skipped and 11 external tests deselected. Python compilation,
 `git diff --check`, and repository-graph build/check passed. The graph reports
 455 files, 8,822 symbols, 1,585 indexed tests, and 194 semantic records with no
 parse findings, fatal errors, or mismatches.
+
+Partial-fill retirement prerequisite (2026-11-28): the incomplete Python
+follow-up strategy and its public configuration are removed. This includes its
+carry/minimum-size allocation state, child factory, parent policy column,
+strategy-specific events, UI/operator fields, and feature tests. The factual
+cumulative-delta tracker, fill-ledger write, match audit, and terminal progress
+cleanup remain. The `partial_fill_progress` name is retained temporarily for a
+reduced compatibility watermark and does not represent an active strategy.
+This prerequisite does not authorize stage 5.4C.4 or a replacement partial-fill
+feature. Stage 5.4C.4 must first resolve terminal origination durability and
+the documented missing progress decomposition fields through a reviewed design.
+Validation passed Python compilation, `git diff --check`, and the complete local
+non-external gate with 1,918 passed, 17 skipped, and 11 external tests
+deselected. Repository-graph build/check passed at 454 files, 8,760 symbols,
+1,567 indexed tests, and 194 semantic records with no parse findings, fatal
+errors, or mismatches. The executable boundary contract is now 10 reverse
+imports, zero cycles, 28 broad capabilities, and seven reflection signatures.
 
 Durability checkpoint discovered during 5.4C.3: terminal follow-up claims are
 process-local and generated follow-up IDs do not encode a durable source-event

@@ -58,7 +58,6 @@ class StealthSpanOrderSpec:
     max_order_replacements: int
     target_movement: float
     target_movement_type: str
-    allow_partial_fills: bool
     anchor_repricing_policy: Dict[str, Any]
     enable_hotpoint_replication: bool
 
@@ -81,7 +80,6 @@ class StealthSpanOrderSpec:
             "max_order_replacements": self.max_order_replacements,
             "target_movement": self.target_movement,
             "target_movement_type": self.target_movement_type,
-            "allow_partial_fills": self.allow_partial_fills,
             "anchor_repricing_policy": deepcopy(self.anchor_repricing_policy),
             "enable_hotpoint_replication": self.enable_hotpoint_replication,
         }
@@ -532,7 +530,6 @@ def plan_stealth_order_span(
                 max_order_replacements=max_replacements,
                 target_movement=float(target_movement),
                 target_movement_type=target_movement_type.value,
-                allow_partial_fills=bool(raw.get("allow_partial_fills", False)),
                 anchor_repricing_policy=_materialize_anchor_policy(
                     raw.get("anchor_repricing_policy"),
                     index=index,

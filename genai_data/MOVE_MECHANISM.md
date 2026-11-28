@@ -26,8 +26,8 @@ workflow establishes its trigger in
 `OrderEngine` and permits only cancellation of the root itself to consume the
 root's pending move. Any future child-triggered move needs an explicit source
 execution-unit ID, durable trigger audit, and defined sibling semantics. That
-sibling question is not span-specific: an ordinary root with size greater than
-one and partial fills enabled can also accumulate multiple children.
+sibling question is not span-specific: replacements and other future
+execution-allocation policies can also leave multiple children under one root.
 
 Premarking records a pending move (`move_on_cancel=true`) before cancellation.
 Sequential premarking reuses `can_move_order`, so a root with completed move

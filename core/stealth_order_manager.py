@@ -3555,7 +3555,6 @@ class StealthOrderManager:
                     status=OrderStatus.PENDING.value,
                     parent_order_id=plan.root_parent_client_order_id,
                     execution_owner_client_order_id=sid,
-                    allow_partial_fills=bool(order.get("allow_partial_fills", False)),
                 )
                 placement_parent_inserted = placement_parent_id is not None
                 if not placement_parent_inserted:
@@ -4871,7 +4870,6 @@ class StealthOrderManager:
         target_movement: float = 0.0,
         target_movement_type: str = "P",
         reveal_pricing_policy: Optional[str] = None,
-        allow_partial_fills: bool = False,
         anchor_repricing_policy: Optional[Dict[str, Any]] = None,
         enable_hotpoint_replication: bool = False,
     ) -> str:
@@ -5052,7 +5050,6 @@ class StealthOrderManager:
             "executed_size": 0.0,
             "condition_first_met_at": None,
             "condition_confirmed_at": None,
-            "allow_partial_fills": allow_partial_fills,
             "anchor_repricing_policy_json": normalized_anchor_repricing_policy,
             "anchor_repricing_state_json": self._normalize_anchor_repricing_state(None),
         }
@@ -5081,9 +5078,6 @@ class StealthOrderManager:
             "status": StealthOrderStatus.PENDING.value,
             "parent_order_id": parent_order_id,
             "execution_owner_client_order_id": stealth_order_id,
-            "allow_partial_fills": (
-                False if parent_order_id else allow_partial_fills
-            ),
             "enable_hotpoint_replication": (
                 False if parent_order_id else enable_hotpoint_replication
             ),
@@ -5950,7 +5944,6 @@ class StealthOrderManager:
                     status=OrderStatus.PENDING.value,
                     parent_order_id=root_parent_for_placement,
                     execution_owner_client_order_id=stealth_order_id,
-                    allow_partial_fills=bool(order.get("allow_partial_fills", False)),
                 )
                 if placement_parent_id is None:
                     parent_insert_error = RuntimeError(

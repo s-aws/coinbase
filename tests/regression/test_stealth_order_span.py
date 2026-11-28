@@ -67,7 +67,6 @@ def _request(**overrides):
         "max_order_replacements": 2,
         "target_movement": 0,
         "target_movement_type": "P",
-        "allow_partial_fills": False,
         "anchor_repricing_policy": {"enabled": False},
         "enable_hotpoint_replication": False,
         "notes": "regression",
@@ -209,7 +208,6 @@ class _FakeSpanManager:
             "target_movement": kwargs["target_movement"],
             "target_movement_type": kwargs["target_movement_type"],
             "max_order_replacement": 0 if is_child else kwargs["max_order_replacements"],
-            "allow_partial_fills": False if is_child else kwargs["allow_partial_fills"],
             "enable_hotpoint_replication": (
                 False if is_child else kwargs["enable_hotpoint_replication"]
             ),

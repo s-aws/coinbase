@@ -115,7 +115,6 @@ from calculation.resolver import (
     resolve_order_side,
     resolve_cumulative_filled,
     resolve_remaining_size,
-    resolve_partial_fill_delta,
 )
 from calculation.formatter import safe_float
 from bridges.event_bridge import EventBridge
@@ -500,16 +499,11 @@ class OrderEngine:
             # Log but don't fail - lot tracking is optional.
             self.log_message("warning", f"Failed to initialize fill ledger: {e}")
 
-        # Single source of truth for all per-order WS-derived progress.
-        # Replaces the previous parallel ``_partial_fill_state`` and
-        # ``_fill_recording_state`` dicts. The tracker owns:
-        #   * the cumulative-counter watermark used to derive per-match fill
-        #     ledger rows, and
-        #   * the carry/min-size watermark used to spawn partial-fill
-        #     follow-up orders.
+        # Single source of truth for factual per-order WS-derived progress.
+        # It owns the cumulative-counter watermark used to derive per-match
+        # fill-ledger rows; strategy allocation is intentionally separate.
         # Hydrated at startup via ``_hydrate_order_progress_tracker_from_db``.
         self.order_progress_tracker = OrderProgressTracker(
-            min_order_size_resolver=self._resolve_min_order_size,
             parent_resolver=lambda coid: self.get_parent_of_child(coid) or coid,
         )
 
@@ -816,8 +810,7 @@ class OrderEngine:
     def _get_parent_enable_hotpoint_replication(self, parent_id: str) -> bool:
         """Return whether ``enable_hotpoint_replication`` is set for a parent.
 
-        Mirrors :meth:`_get_parent_allow_partial_fills`: orderbook cache first,
-        single DB lookup on miss.
+        Uses the orderbook cache first and one DB lookup on a miss.
         """
         if not parent_id:
             return False
@@ -837,21 +830,21 @@ class OrderEngine:
         return False
 
     # ------------------------------------------------------------------
-    # Partial-fill persistence helpers
+    # Factual execution-progress compatibility persistence
     # ------------------------------------------------------------------
 
     def _hydrate_order_progress_tracker_from_db(self) -> None:
-        """Load ACTIVE ``partial_fill_progress`` rows into the tracker.
+        """Load ACTIVE compatibility progress rows into the tracker.
 
         Called once at engine startup (inside ``start_background_threads``) so
-        that in-flight partial-fill watermarks survive restarts. Delegates the
-        actual record construction to ``OrderProgressTracker.hydrate``.
+        that in-flight factual watermarks survive restarts. Delegates record
+        construction to ``OrderProgressTracker.hydrate``.
         """
         try:
             from database.order import get_all_active_partial_fill_progress
             rows = get_all_active_partial_fill_progress()
         except Exception as e:
-            self.log_message("warning", f"[PARTIAL-FILL] Hydration failed: {e}")
+            self.log_message("warning", f"[ORDER-PROGRESS] Hydration failed: {e}")
             return
 
         self.order_progress_tracker.hydrate(rows)
@@ -859,7 +852,7 @@ class OrderEngine:
         self.log_message(
             "order",
             self.build_event_log_payload(
-                "partial_fill_state_hydrated",
+                "order_progress_state_hydrated",
                 active_rows=len(rows),
             ),
         )
@@ -872,11 +865,12 @@ class OrderEngine:
         number_of_fills: int,
         completion_pct: float,
     ) -> None:
-        """Persist the tracker's per-order watermark to ``partial_fill_progress``.
+        """Persist the tracker's factual per-order watermark.
 
         The :class:`OrderProgressTracker` is the single source of truth for
-        in-memory state; this helper writes that state through to the database
-        and emits an immutable audit row to ``order_event_stream``.
+        in-memory state; this compatibility helper writes that state through
+        to the legacy progress table until the separately gated durable
+        execution-progress redesign.
 
         Args:
             client_order_id:    Order whose watermark to persist.
@@ -895,50 +889,21 @@ class OrderEngine:
                 product_id=record.product_id,
                 side=record.side,
                 original_order_size=record.original_order_size,
-                min_order_size=record.min_order_size,
                 last_cumulative_qty_processed=cumulative_qty,
-                carry_remainder_qty=record.carry_remainder_qty,
                 last_number_of_fills_seen=number_of_fills,
                 last_completion_pct_seen=completion_pct,
-                partial_follow_ups_created=record.partial_follow_ups_created,
             )
         except Exception as e:
             self.log_message(
                 "error",
-                f"[PARTIAL-FILL] DB upsert failed for {client_order_id}: {e}",
-            )
-
-        # Emit immutable audit row to order_event_stream.
-        if self.event_stream_publisher and self.event_stream_publisher.enabled:
-            audit_payload = {
-                "client_order_id": client_order_id,
-                "parent_order_id": record.parent_client_order_id,
-                "product_id": record.product_id,
-                "side": record.side,
-                "cumulative_quantity": cumulative_qty,
-                "carry_remainder": record.carry_remainder_qty,
-                "number_of_fills": number_of_fills,
-                "completion_percentage": completion_pct,
-                "partial_follow_ups_created": record.partial_follow_ups_created,
-                "original_order_size": record.original_order_size,
-                "min_order_size": record.min_order_size,
-            }
-            idempotency_key = (
-                f"partial_fill_progress:{client_order_id}:{cumulative_qty}:{number_of_fills}"
-            )
-            self.event_stream_publisher.publish_event(
-                event_type=EventStreamType.PARTIAL_FILL_PROGRESS_UPDATED.value,
-                source_channel=EventSourceChannel.ORDER_ENGINE_OPEN.value,
-                payload=audit_payload,
-                idempotency_key=idempotency_key,
-                status_to=OrderStatus.OPEN.value,
+                f"[ORDER-PROGRESS] DB upsert failed for {client_order_id}: {e}",
             )
 
     def _process_ws_order_delta(
         self,
         normalized_order: dict,
     ) -> Optional[OrderSnapshotDelta]:
-        """Ingest factual progress and permit configured strategy origination."""
+        """Ingest factual progress and permit configured hotpoint origination."""
 
         return self._process_ws_order_delta_impl(
             normalized_order,
@@ -964,22 +929,18 @@ class OrderEngine:
     ) -> Optional[OrderSnapshotDelta]:
         """Single ingestion point for one WS order snapshot.
 
-        Replaces the previous parallel ``_record_incremental_fills`` and
-        ``_handle_partial_fill_if_enabled`` paths. Routes the resulting
-        :class:`OrderSnapshotDelta` to:
+        Routes the resulting :class:`OrderSnapshotDelta` to:
           * fill-ledger row generation (always, when there is a real per-match
             advance and lot-tracking is enabled),
-          * partial-fill follow-up creation (only when the parent has
-            ``allow_partial_fills=True``),
           * watermark persistence to ``partial_fill_progress``,
           * append-only audit insertion to ``order_match_audit``.
 
         Args:
             normalized_order: Normalised WS order dict produced by the
                 processor bridge for any status.
-            allow_strategy_origination: Whether this event may create hotpoint
-                or partial-fill follow-up orders. Factual fill, watermark, and
-                audit persistence still run when this is false.
+            allow_strategy_origination: Whether this event may create a
+                hotpoint order. Factual fill, watermark, and audit persistence
+                still run when this is false.
 
         Returns:
             The :class:`OrderSnapshotDelta` produced by the tracker, or
@@ -1004,7 +965,7 @@ class OrderEngine:
         # 2. Append-only audit row covering EVERY accepted snapshot.
         self._append_order_match_audit(delta, normalized_order)
 
-        # 3. Persist watermark + emit progress audit event.
+        # 3. Persist the factual compatibility watermark.
         record = self.order_progress_tracker.get_record(client_order_id)
         if record is not None:
             self._persist_progress_from_record(
@@ -1014,15 +975,6 @@ class OrderEngine:
                 number_of_fills=delta.number_of_fills,
                 completion_pct=delta.completion_percentage,
             )
-
-            # 4. Conditionally create partial-fill follow-up(s).
-            #    Opt-in is parent-side; carry-vs-min check is delta-side.
-            if (
-                allow_strategy_origination
-                and delta.is_new_match
-                and not delta.is_terminal
-            ):
-                self._maybe_create_partial_fill_follow_up(delta, record)
 
         return delta
 
@@ -1101,13 +1053,16 @@ class OrderEngine:
                 f"seq={delta.snapshot_seq}: {e}",
             )
 
-    def _finalize_partial_fill_progress(self, client_order_id: str, terminal_status: str) -> None:
+    def _finalize_order_progress(
+        self,
+        client_order_id: str,
+        terminal_status: str,
+    ) -> None:
         """Drop the order's tracker watermark and mark its DB row terminal.
 
         Called when an order reaches FILLED, CANCELLED, FAILED, or EXPIRED so
-        that the partial-fill progress row is no longer surfaced on restart
-        hydration. The tracker owns the in-memory state; this method handles
-        the DB finalize and audit emission.
+        that the compatibility progress row is no longer surfaced on restart
+        hydration. The tracker owns the in-memory state.
 
         Args:
             client_order_id:  The child order's client_order_id.
@@ -1119,458 +1074,10 @@ class OrderEngine:
             from database.order import finalize_partial_fill_progress
             finalize_partial_fill_progress(client_order_id, terminal_status)
         except Exception as e:
-            self.log_message("warning", f"[PARTIAL-FILL] Finalize failed for {client_order_id}: {e}")
-
-        # Emit terminal audit row to order_event_stream.
-        if self.event_stream_publisher and self.event_stream_publisher.enabled:
-            audit_payload = {
-                "client_order_id": client_order_id,
-                "terminal_status": terminal_status,
-            }
-            idempotency_key = f"partial_fill_finalized:{client_order_id}:{terminal_status}"
-            self.event_stream_publisher.publish_event(
-                event_type=EventStreamType.PARTIAL_FILL_FINALIZED.value,
-                source_channel=EventSourceChannel.ORDER_ENGINE_TERMINAL.value,
-                payload=audit_payload,
-                idempotency_key=idempotency_key,
-                status_to=terminal_status,
-            )
-
-    def _resolve_filled_follow_up_size_after_partials(
-        self,
-        client_order_id: str,
-        proposed_follow_up_size: float,
-    ) -> tuple[float, dict | None]:
-        """Adjust FILLED follow-up size by subtracting already-created partial follow-up units.
-
-        Partial fills can spawn follow-up size in advance (tracked in partial_fill_progress).
-        When the same order later reaches FILLED, creating another full-size follow-up would
-        over-allocate total follow-up size. This helper caps FILLED follow-up size to the
-        remaining unallocated size.
-
-        Returns:
-            Tuple of (adjusted_size, details_dict_or_none).
-        """
-        if proposed_follow_up_size <= 0.0:
-            return 0.0, None
-
-        try:
-            from database.order import get_partial_fill_progress
-        except Exception:
-            return proposed_follow_up_size, None
-
-        progress = get_partial_fill_progress(client_order_id)
-        if not progress:
-            return proposed_follow_up_size, None
-
-        original_order_size = safe_float(progress.get("original_order_size"), default=0.0)
-        min_order_size = safe_float(progress.get("min_order_size"), default=0.0)
-        partial_follow_ups_created = int(progress.get("partial_follow_ups_created") or 0)
-
-        if original_order_size <= 0.0 or min_order_size <= 0.0 or partial_follow_ups_created <= 0:
-            return proposed_follow_up_size, None
-
-        allocated_by_partial_follow_ups = partial_follow_ups_created * min_order_size
-        remaining_follow_up_size = max(0.0, original_order_size - allocated_by_partial_follow_ups)
-        adjusted_size = min(proposed_follow_up_size, remaining_follow_up_size)
-
-        details = {
-            "original_order_size": original_order_size,
-            "min_order_size": min_order_size,
-            "partial_follow_ups_created": partial_follow_ups_created,
-            "allocated_by_partial_follow_ups": allocated_by_partial_follow_ups,
-            "remaining_follow_up_size": remaining_follow_up_size,
-            "proposed_follow_up_size": proposed_follow_up_size,
-            "adjusted_follow_up_size": adjusted_size,
-        }
-        return adjusted_size, details
-
-    def _resolve_min_order_size(self, product_id: str) -> float:
-        """Return the product base_increment used as a partial-fill carry unit.
-
-        Reads from the in-memory ``orderbook.product`` cache populated at startup.
-
-        Args:
-            product_id: Exchange product ID (e.g. 'BTC-USDC').
-
-        Returns:
-            Carry unit as float, or 0.0 if product metadata is unavailable.
-            Exchange minimum size/notional is validated at child creation.
-        """
-        if not product_id:
-            return 0.0
-        from core.models import Product as _Product
-        product_meta = self.orderbook.product.get(product_id, {})
-        if isinstance(product_meta, _Product):
-            return safe_float(product_meta.base_increment, default=0.0)
-        return safe_float(product_meta.get("base_increment"), default=0.0)
-
-    def _get_parent_allow_partial_fills(self, parent_id: str) -> bool:
-        """Return whether partial-fill follow-ups are enabled for a parent order.
-
-        Reads from the in-memory ``orderbook.parent_order_ids`` cache first.  On
-        a cache miss (order not yet in memory) falls back to a single DB lookup,
-        which only happens once per new order lifecycle.
-
-        Args:
-            parent_id: The root parent ``client_order_id``.
-
-        Returns:
-            True if the parent was created with ``allow_partial_fills=True``.
-        """
-        with self.orderbook_lock:
-            parent = self.orderbook.parent_order_ids.get(parent_id, {})
-            if "allow_partial_fills" in parent:
-                return bool(parent["allow_partial_fills"])
-
-        # Cache miss: one-time DB lookup
-        try:
-            row = self.parent_persistence.get_parent_order(parent_id)
-            if row:
-                return bool(row.get("allow_partial_fills", False))
-        except Exception as e:
-            self.log_message("warning", f"[PARTIAL-FILL] allow_partial_fills DB lookup failed for {parent_id}: {e}")
-        return False
-
-    def _create_partial_fill_follow_up(
-        self,
-        client_order_id: str,
-        parent_client_order_id: str,
-        min_order_size: float,
-        follow_ups_due: int,
-    ) -> int:
-        """Create a stealth follow-up order for accumulated partial fills.
-
-        Returns how many minimum-size follow-up units were actually created.
-        """
-        if follow_ups_due <= 0 or min_order_size <= 0.0:
-            return 0
-        if not self.stealth_order_bridge:
-            return 0
-
-        try:
-            stealth_manager = self.stealth_order_bridge.stealth_manager
-            original_stealth_order = stealth_manager.find_stealth_order_by_placed_order_id(
-                client_order_id
-            )
-            if not original_stealth_order:
-                self.log_message(
-                    "warning",
-                    self.build_event_log_payload(
-                        "partial_fill_follow_up_skipped_no_stealth_parent",
-                        client_order_id=client_order_id,
-                        parent_client_order_id=parent_client_order_id,
-                    ),
-                )
-                return 0
-
-            if StealthOrderManager.is_operator_cancel_requested(original_stealth_order):
-                return 0
-
-            # NOTE: partial-fill follow-ups intentionally bypass
-            # ``max_order_replacement``. The cap exists to limit how many
-            # times the parent gets re-anchored when a placement
-            # cancels/fully-fills (see ``handle_filled_order`` path). A
-            # partial-fill follow-up is COMPLETING the existing placement
-            # â€” the original child counted as one replacement, and the
-            # follow-ups are just refilling the unfilled slice. Letting
-            # the cap gate them strands the operator with un-hedged
-            # exposure equal to the carry remainder when ``cap=1`` and
-            # the placement partial-fills. The carry budget alone
-            # (``claim_follow_up_units``)
-            # bounds the spawn rate; the cap is conceptually a different
-            # budget and is enforced separately on the cancel/full-fill
-            # follow-up path.
-
-            # CRITICAL: atomically reserve carry units BEFORE the slow REST
-            # place call. Without this claim, concurrent WS-delta threads each
-            # observe the same stale ``carry_remainder_qty`` snapshot and each
-            # spawn a duplicate full-size follow-up. The atomic claim
-            # under the per-order lock causes the
-            # second concurrent thread to observe the already-reduced carry
-            # and back off.
-            units_to_create = self.order_progress_tracker.claim_follow_up_units(
-                client_order_id, max_units=follow_ups_due
-            )
-            if units_to_create <= 0:
-                # Another concurrent thread already drained the carry; nothing
-                # left for us to spawn.
-                return 0
-
-            # From here on, any failure must refund the carry claim so a
-            # future delta can re-attempt the follow-up.
-            try:
-                target_movement = self.resolve_parent_target_movement(parent_client_order_id)
-                order_template = self.compute_partial_fill_order_template(
-                    client_order_id,
-                    target_movement=target_movement,
-                )
-                if not order_template:
-                    self.log_message(
-                        "warning",
-                        self.build_event_log_payload(
-                            "partial_fill_follow_up_template_compute_failed",
-                            client_order_id=client_order_id,
-                            parent_client_order_id=parent_client_order_id,
-                        ),
-                    )
-                    self.order_progress_tracker.release_follow_up_units(
-                        client_order_id, units_to_create
-                    )
-                    return 0
-
-                follow_up_price = float(order_template["start_price"])
-                follow_up_size = float(units_to_create * min_order_size)
-
-                stealth_follow_up_id = self.stealth_order_bridge.create_follow_up_stealth_order(
-                    original_stealth_order_id=original_stealth_order["stealth_order_id"],
-                    side=order_template["side"],
-                    total_size=follow_up_size,
-                    limit_price=follow_up_price,
-                    reveal_pricing_policy=None,
-                    notes=(
-                        f"Auto partial-fill follow-up ({units_to_create} x {min_order_size})"
-                    ),
-                )
-
-                if stealth_follow_up_id is None:
-                    # Cancellation may win at the source-SID factory guard
-                    # after carry was reserved. No child consumed those units.
-                    self.order_progress_tracker.release_follow_up_units(
-                        client_order_id, units_to_create
-                    )
-                    return 0
-
-                # Flat hierarchy: register the follow-up against the chain ROOT,
-                # never against the placement uuid that just settled (which is
-                # itself a child). Single canonical resolver lives in
-                # stealth_order_manager.
-                root_parent_client_order_id = resolve_stealth_chain_root(original_stealth_order)
-                self.register_child_order(
-                    stealth_follow_up_id,
-                    root_parent_client_order_id,
-                    bypass_replacement_cap=True,
-                )
-                self.log_message(
-                    "order",
-                    self.build_event_log_payload(
-                        "partial_fill_follow_up_created",
-                        client_order_id=client_order_id,
-                        parent_client_order_id=parent_client_order_id,
-                        stealth_follow_up_id=stealth_follow_up_id,
-                        follow_up_units=units_to_create,
-                        follow_up_size=follow_up_size,
-                        follow_up_price=follow_up_price,
-                    ),
-                )
-                return units_to_create
-            except Exception:
-                # Refund the carry claim so a subsequent WS delta may retry.
-                self.order_progress_tracker.release_follow_up_units(
-                    client_order_id, units_to_create
-                )
-                raise
-        except Exception as e:
             self.log_message(
-                "error",
-                self.build_event_log_payload(
-                    "partial_fill_follow_up_creation_failed",
-                    client_order_id=client_order_id,
-                    parent_client_order_id=parent_client_order_id,
-                    error=str(e),
-                ),
+                "warning",
+                f"[ORDER-PROGRESS] Finalize failed for {client_order_id}: {e}",
             )
-            return 0
-
-    def _maybe_create_partial_fill_follow_up(
-        self,
-        delta: OrderSnapshotDelta,
-        record,
-    ) -> None:
-        """Create partial-fill follow-up order(s) when carry has crossed min-size.
-
-        Called from :meth:`_process_ws_order_delta` for every accepted snapshot
-        with a positive size advance. The opt-in check is parent-scoped; when
-        the parent has ``allow_partial_fills=False`` we still record the
-        watermark/audit but do not spawn a follow-up.
-
-        Carry-arithmetic invariants:
-          * ``record.carry_remainder_qty`` already includes ``delta.size_delta``
-            (the tracker accumulates it during ``ingest``).
-          * After we place ``created_units`` follow-ups, we hand the consumed
-            amount back to the tracker via ``consume_carry_units`` so the
-            in-memory and persisted state agree on what is left.
-
-        Args:
-            delta:  Snapshot delta from :class:`OrderProgressTracker`.
-            record: Read-only snapshot of the per-order watermark from the
-                tracker (already a copy â€” safe to read but do not mutate).
-        """
-        from logging_service import get_logger
-
-        logger = get_logger("OrderEngine")
-        client_order_id = delta.client_order_id
-
-        if not self._get_parent_allow_partial_fills(record.parent_client_order_id):
-            logger.debug(
-                "[PARTIAL-FILL] Skipped (opt-out): client_order_id=%s parent_client_order_id=%s",
-                client_order_id,
-                record.parent_client_order_id,
-            )
-            return
-
-        product_id = delta.product_id
-        side = delta.side
-        cumulative = delta.cumulative_quantity
-        min_size = record.min_order_size
-        carry = record.carry_remainder_qty
-        size_delta = delta.size_delta
-
-        # First-event audit emission so dashboards can show "first partial fill"
-        # for an opted-in order.
-        if (
-            record.partial_follow_ups_created == 0
-            and record.last_cumulative_qty_processed > 0
-            and self.event_stream_publisher
-            and self.event_stream_publisher.enabled
-        ):
-            # ``last_cumulative_qty_processed`` was already advanced by ingest
-            # so the first time we get here the previous value (pre-advance)
-            # would have been 0; we can't easily reach back for it. Emit on
-            # the first delta seen â€” gate by snapshot_seq == 1.
-            pass
-        if delta.snapshot_seq == 1 and self.event_stream_publisher and self.event_stream_publisher.enabled:
-            self.event_stream_publisher.publish_event(
-                event_type=EventStreamType.PARTIAL_FILL_DETECTED.value,
-                source_channel=EventSourceChannel.ORDER_ENGINE_OPEN.value,
-                payload={
-                    "client_order_id": client_order_id,
-                    "parent_order_id": record.parent_client_order_id,
-                    "product_id": product_id,
-                    "side": side,
-                    "cumulative_quantity": cumulative,
-                },
-                idempotency_key=f"partial_fill_detected:{client_order_id}:{cumulative}",
-                status_to=OrderStatus.OPEN.value,
-            )
-
-        if min_size <= 0.0:
-            logger.debug(
-                "[PARTIAL-FILL] Skipped (min size unavailable): client_order_id=%s product_id=%s",
-                client_order_id,
-                product_id,
-            )
-            return
-
-        if size_delta <= 0.0 and carry < min_size:
-            logger.debug(
-                "[PARTIAL-FILL] Skipped (no new delta and below min): client_order_id=%s "
-                "cumulative=%s carry=%s min_size=%s",
-                client_order_id,
-                cumulative,
-                carry,
-                min_size,
-            )
-            return
-
-        follow_ups_due = int(carry / min_size)
-        created_units = 0
-        if follow_ups_due > 0:
-            created_units = self._create_partial_fill_follow_up(
-                client_order_id=client_order_id,
-                parent_client_order_id=record.parent_client_order_id,
-                min_order_size=min_size,
-                follow_ups_due=follow_ups_due,
-            )
-
-            logger.debug(
-                "[PARTIAL-FILL] Follow-up evaluation: client_order_id=%s follow_ups_due=%s "
-                "follow_ups_created=%s carry_before=%s min_size=%s",
-                client_order_id,
-                follow_ups_due,
-                created_units,
-                carry,
-                min_size,
-            )
-
-            if self.event_stream_publisher and self.event_stream_publisher.enabled:
-                self.event_stream_publisher.publish_event(
-                    event_type=EventStreamType.PARTIAL_FILL_FOLLOW_UP_QUEUED.value,
-                    source_channel=EventSourceChannel.ORDER_ENGINE_OPEN.value,
-                    payload={
-                        "client_order_id": client_order_id,
-                        "parent_order_id": record.parent_client_order_id,
-                        "product_id": product_id,
-                        "side": side,
-                        "cumulative_quantity": cumulative,
-                        "follow_ups_due": follow_ups_due,
-                        "follow_ups_created": created_units,
-                        "min_order_size": min_size,
-                    },
-                    idempotency_key=(
-                        f"partial_fill_follow_up_queued:{client_order_id}:{cumulative}:"
-                        f"{follow_ups_due}:{created_units}"
-                    ),
-                    status_to=OrderStatus.OPEN.value,
-                )
-
-        if follow_ups_due <= 0 and self.event_stream_publisher and self.event_stream_publisher.enabled:
-            self.event_stream_publisher.publish_event(
-                event_type=EventStreamType.PARTIAL_FILL_BELOW_MIN.value,
-                source_channel=EventSourceChannel.ORDER_ENGINE_OPEN.value,
-                payload={
-                    "client_order_id": client_order_id,
-                    "parent_order_id": record.parent_client_order_id,
-                    "product_id": product_id,
-                    "side": side,
-                    "cumulative_quantity": cumulative,
-                    "delta": size_delta,
-                    "carry_quantity": carry,
-                    "min_order_size": min_size,
-                },
-                idempotency_key=f"partial_fill_below_min:{client_order_id}:{cumulative}:{carry}",
-                status_to=OrderStatus.OPEN.value,
-            )
-
-        if created_units > 0:
-            # Carry was already decremented atomically by
-            # ``claim_follow_up_units`` inside ``_create_partial_fill_follow_up``
-            # before the REST place call. Persist
-            # the updated tracker state so the database reflects the new
-            # ``carry_remainder_qty`` and ``partial_follow_ups_created``.
-            updated_record = self.order_progress_tracker.get_record(client_order_id)
-            if updated_record is not None:
-                self._persist_progress_from_record(
-                    client_order_id=client_order_id,
-                    record=updated_record,
-                    cumulative_qty=cumulative,
-                    number_of_fills=delta.number_of_fills,
-                    completion_pct=delta.completion_percentage,
-                )
-
-        # Single INFO summary for each processed partial-fill event.
-        new_carry = max(0.0, carry - (created_units * min_size))
-        new_follow_ups_created = record.partial_follow_ups_created + created_units
-        self.log_message(
-            "order",
-            self.build_event_log_payload(
-                "partial_fill_summary",
-                client_order_id=client_order_id,
-                parent_client_order_id=record.parent_client_order_id,
-                product_id=product_id,
-                side=side,
-                cumulative_quantity=cumulative,
-                delta=size_delta,
-                min_order_size=min_size,
-                carry_before=carry,
-                carry_after=new_carry,
-                follow_ups_due=follow_ups_due,
-                follow_ups_created=created_units,
-                total_follow_ups_created=new_follow_ups_created,
-                number_of_fills=delta.number_of_fills,
-                completion_percentage=delta.completion_percentage,
-            ),
-        )
 
     def log_message(self, log_type: str, message) -> None:
         """Log a message if the log type is enabled.
@@ -1808,7 +1315,6 @@ class OrderEngine:
         create_parent: bool = False,
         status: str = None,
         stealth_order: dict = None,
-        allow_partial_fills: bool = False,
         externally_created: bool = False,
     ) -> tuple:
         """Resolve if an order is a parent or find its parent.
@@ -1866,7 +1372,6 @@ class OrderEngine:
                 },
                 "max_order_replacement": max_order_replacement,
                 "current_order_replacement": 0,
-                "allow_partial_fills": allow_partial_fills,
                 "externally_created": externally_created,
             }
 
@@ -1891,7 +1396,6 @@ class OrderEngine:
                 status=status or order.get("status"),
                 max_order_replacement=self.orderbook.parent_order_ids[client_order_id]["max_order_replacement"],
                 current_order_replacement=self.orderbook.parent_order_ids[client_order_id]["current_order_replacement"],
-                allow_partial_fills=allow_partial_fills,
                 externally_created=externally_created,
             )
 
@@ -2059,10 +1563,9 @@ class OrderEngine:
             child_client_order_id: The child order to register.
             parent_client_order_id: The parent order to register under.
             bypass_replacement_cap: When True, link the child to the parent
-                without consuming a replacement slot. Used for partial-fill
-                follow-ups, which complete an existing placement rather
-                than adding a new one and therefore must not be gated by
-                ``max_order_replacement``.
+                without consuming a replacement slot. Used for the post-fill
+                closing leg, which must not be starved by the pre-fill
+                cancellation/reprice budget.
         
         Returns:
             None
@@ -2156,16 +1659,15 @@ class OrderEngine:
             )
         else:
             if registered_now:
-                # New child linked but cap was bypassed (partial-fill
-                # follow-up). No DB replacement-count bump expected; this
-                # is the documented bypass path, not a duplicate-call bug.
+                # New post-fill child linked with the documented replacement-
+                # budget bypass. No DB replacement-count bump is expected.
                 self.log_message(
                     "order",
                     self.build_event_log_payload(
                         "child_order_registered_cap_bypass",
                         parent_client_order_id=parent_client_order_id,
                         child_client_order_id=child_client_order_id,
-                        details={"reason": "partial_fill_follow_up"},
+                        details={"reason": "post_fill_closing_leg"},
                     ),
                 )
             else:
@@ -3260,7 +2762,7 @@ class OrderEngine:
         Only the small set of fields the drift check and downstream readers
         care about is written. Snapshot rows are NOT routed through
         ``process_user_order`` because that path mutates DB state (FK
-        creation, fill ledger, partial-fill follow-ups) and would
+        creation and fill-ledger/progress writes) and would
         double-process orders the engine has already persisted.
         """
         if not snapshot_orders:
@@ -3469,7 +2971,7 @@ class OrderEngine:
             self.orderbook.order[client_order_id] = normalized_order
 
         # Step 3a: Ensure the order_parent row exists before any FK-dependent
-        # write. partial_fill_progress.client_order_id_fkey requires a parent
+        # write. The legacy progress FK requires a parent
         # row, so for genuinely-unknown (external) orders we must create one
         # NOW â€” before _process_ws_order_delta runs the watermark upsert.
         coid_lock = self._get_coid_handler_lock(client_order_id)
@@ -3497,11 +2999,10 @@ class OrderEngine:
                 )
 
             # Step 3b: Single ingestion point for WS-derived progress.
-            # Routes to fill ledger, audit table, watermark persistence and
-            # partial-fill follow-up creation in one place â€” see
-            # _process_ws_order_delta. Idempotent (deterministic
+            # Routes to fill ledger, audit table, and watermark persistence in
+            # one place â€” see _process_ws_order_delta. Idempotent (deterministic
             # derived_trade_key); safe on every event regardless of status.
-            # Must run before _finalize_partial_fill_progress wipes state on
+            # Must run before _finalize_order_progress wipes state on
             # terminal status.
             progress_before_ingest = self.order_progress_tracker.get_record(
                 client_order_id
@@ -3606,7 +3107,7 @@ class OrderEngine:
                     **self.include_debug_fields(raw_order=normalized_order),
                 ),
             )
-            self._finalize_partial_fill_progress(client_order_id, "CANCELLED")
+            self._finalize_order_progress(client_order_id, "CANCELLED")
             self._update_dashboard_order_status(client_order_id, normalized_order, status)
             with self.orderbook_lock:
                 self.orderbook.order.pop(client_order_id, None)
@@ -3620,7 +3121,7 @@ class OrderEngine:
                     source=self.build_order_log_context(normalized_order),
                 ),
             )
-            self._finalize_partial_fill_progress(client_order_id, "CANCELLED")
+            self._finalize_order_progress(client_order_id, "CANCELLED")
             self._update_dashboard_order_status(
                 client_order_id,
                 normalized_order,
@@ -3631,19 +3132,17 @@ class OrderEngine:
             self.websocket_hooks.call_post_order_status(status, normalized_order)
             return
         if status == OrderStatus.OPEN:
-            # Partial-fill follow-up creation already happened inside
-            # _process_ws_order_delta above; nothing more to do for OPEN here.
+            # Factual progress ingestion already happened above.
             self._update_dashboard_order_status(client_order_id, normalized_order, status)
             self.websocket_hooks.call_post_order_status(status, normalized_order)
             return
         if status == OrderStatus.UPDATE:
-            # Same as OPEN: tracker has already routed any partial-fill
-            # follow-up. Just refresh dashboard + downstream hooks.
+            # Same as OPEN: the tracker already ingested factual progress.
             self._update_dashboard_order_status(client_order_id, normalized_order, status)
             self.websocket_hooks.call_post_order_status(status, normalized_order)
             return
         if status == OrderStatus.CANCELLED:
-            self._finalize_partial_fill_progress(client_order_id, "CANCELLED")
+            self._finalize_order_progress(client_order_id, "CANCELLED")
             if rearm_cancel_status is None:
                 if status_projection_complete:
                     self.handle_cancelled_order(normalized_order)
@@ -3680,7 +3179,7 @@ class OrderEngine:
             self.websocket_hooks.call_post_order_status(status, normalized_order)
             return
         if status == OrderStatus.FILLED:
-            self._finalize_partial_fill_progress(client_order_id, "FINALIZED")
+            self._finalize_order_progress(client_order_id, "FINALIZED")
             if status_projection_complete:
                 self.handle_filled_order(normalized_order)
             self._update_dashboard_order_status(client_order_id, normalized_order, status)
@@ -3935,9 +3434,6 @@ class OrderEngine:
             "current_order_replacement": int(
                 0 if current_replacements is None else current_replacements
             ),
-            "allow_partial_fills": bool(
-                parent_order.get("allow_partial_fills", False)
-            ),
             "externally_created": bool(
                 parent_order.get("externally_created", False)
             ),
@@ -4074,7 +3570,7 @@ class OrderEngine:
         """Idempotently guarantee an ``order_parent`` row exists for this COID.
 
         Why this exists:
-            ``partial_fill_progress.client_order_id_fkey`` requires that an
+            The legacy progress foreign key requires that an
             ``order_parent`` row already be present before any watermark
             upsert. Ensure the row before processing WS watermark deltas
             for externally placed orders.
@@ -4164,45 +3660,6 @@ class OrderEngine:
             if product_id not in snapshot.get("positions", {}).get("FUTURE", {}):
                 self.refresh_positions_if_needed(product_id)
                 snapshot = self.get_orderbook_snapshot()
-
-        return calculate_new_order_move_from_snapshot(
-            snapshot,
-            order_id=client_order_id,
-            target_movement=target_movement,
-        )
-
-    def compute_partial_fill_order_template(self, client_order_id: str, target_movement: dict = None) -> dict:
-        """Compute partial-fill follow-up template as the EXIT trade for the just-filled portion.
-
-        A partial fill means N units actually filled at the parent's price. The follow-up
-        for those units is the profit-taking exit, so it must be **opposite-side** at a
-        target-adjusted price (BUY parent â†’ SELL exit; SELL parent â†’ BUY exit).
-
-        We force ``status=FILLED`` in the snapshot copy so
-        ``calculate_new_order_move_from_snapshot`` flips the side and applies the
-        profit-target price move. The caller supplies its own ``follow_up_size``
-        (the partial quantity), so the template's size is unused and the FILLED-branch
-        position adjustment is harmless (caller does not apply ``position_update``).
-        """
-        snapshot = self.get_orderbook_snapshot()
-        order = snapshot["order"].get(client_order_id)
-        if not order:
-            return {}
-
-        if self.normalize_product_type(order) == ProductType.FUTURE:
-            product_id = order.get("product_id")
-            if product_id not in snapshot.get("positions", {}).get("FUTURE", {}):
-                self.refresh_positions_if_needed(product_id)
-                snapshot = self.get_orderbook_snapshot()
-                order = snapshot["order"].get(client_order_id)
-                if not order:
-                    return {}
-
-        # Force FILLED semantics so the side flips to the exit trade and the
-        # profit-target price move is applied â€” same math as the post-FILLED follow-up.
-        order_copy = deepcopy(order)
-        order_copy["status"] = OrderStatus.FILLED.value
-        snapshot["order"][client_order_id] = order_copy
 
         return calculate_new_order_move_from_snapshot(
             snapshot,
@@ -4946,19 +4403,12 @@ class OrderEngine:
 
             self._seed_parent_order_cache_from_db(client_order_id)
 
-        # Resolve allow_partial_fills for parent creation:
-        # 1. Check in-memory cache (populated by startup rebuild or prior seeding)
-        # 2. Fall back to False
-        _cached_parent = self.orderbook.parent_order_ids.get(client_order_id, {})
-        _allow_partial_fills = bool(_cached_parent.get("allow_partial_fills", False))
-
         _, parent_client_order_id = self.resolve_parent_client_order_id(
             client_order_id,
             order=order,
             create_parent=True,
             status=OrderStatus.FILLED.value,
             stealth_order=stealth_target_movement,
-            allow_partial_fills=_allow_partial_fills,
         )
         
         # ðŸ”§ CRITICAL FIX: If a new parent was created (order became its own parent),
@@ -4978,9 +4428,8 @@ class OrderEngine:
             # Post-fill profit-taking follow-up bypasses ``max_order_replacement``.
             # The cap is meant to gate pre-fill cancel/reprice (anchor track) cycles,
             # not the closing leg that completes the round-trip after a fill.
-            # Conflating the two strands the operator with un-hedged exposure when
-            # earlier reprices have already exhausted the slot. Partial-fill
-            # follow-ups use the same separation of carry and replacement budgets.
+            # Conflating the two strands leaves filled exposure without its
+            # intended closing leg when earlier reprices exhausted the slot.
             can_replace, replacement_details = self.can_create_follow_up_order(parent_client_order_id)
             if not can_replace:
                 self.log_message(
@@ -5013,41 +4462,6 @@ class OrderEngine:
                 )
                 self.release_follow_up_processing("filled", client_order_id)
                 return
-
-            proposed_follow_up_size = safe_float(order_template.get("order_base_size"), default=0.0)
-            adjusted_follow_up_size, partial_adjustment_details = self._resolve_filled_follow_up_size_after_partials(
-                client_order_id=client_order_id,
-                proposed_follow_up_size=proposed_follow_up_size,
-            )
-
-            if partial_adjustment_details:
-                self.log_message(
-                    "order",
-                    self.build_event_log_payload(
-                        "filled_follow_up_size_adjusted_by_partial_progress",
-                        client_order_id=client_order_id,
-                        parent_client_order_id=parent_client_order_id,
-                        **partial_adjustment_details,
-                    ),
-                )
-
-            if adjusted_follow_up_size <= 0.0:
-                self.log_message(
-                    "order",
-                    self.build_follow_up_log_payload(
-                        "follow_up_skipped_already_covered_by_partial_follow_ups",
-                        source_order=order,
-                        parent_client_order_id=parent_client_order_id,
-                        details=partial_adjustment_details or {
-                            "reason": "adjusted_follow_up_size_non_positive",
-                            "proposed_follow_up_size": proposed_follow_up_size,
-                        },
-                    ),
-                )
-                self.complete_follow_up_processing("filled", client_order_id)
-                return
-
-            order_template["order_base_size"] = adjusted_follow_up_size
 
             # Use the stealth order already found at the start of this function
             # If this is a stealth order follow-up, create a stealth order instead of a regular order
@@ -5143,7 +4557,7 @@ class OrderEngine:
                     stealth_follow_up_id = self.stealth_order_bridge.create_follow_up_stealth_order(
                         original_stealth_order_id=original_stealth_order["stealth_order_id"],
                         side=order_template["side"],
-                        total_size=adjusted_follow_up_size,
+                        total_size=float(order_template["order_base_size"]),
                         limit_price=follow_up_price,
                         reveal_pricing_policy=None,  # Inherit from original
                         notes=f"Auto follow-up from stealth order reveal",
@@ -5184,7 +4598,7 @@ class OrderEngine:
                             } if created_follow_up.get("target_movement") else None,
                             "product_id": product_id,
                             "side": order_template["side"],
-                            "follow_up_size": adjusted_follow_up_size,
+                            "follow_up_size": float(order_template["order_base_size"]),
                             "reveal_condition": created_follow_up.get(
                                 "reveal_condition_json"
                             ),
@@ -6059,7 +5473,7 @@ class OrderEngine:
         self.load_parent_child_order_ids(force_log=True)
         self._raise_if_background_startup_stopped("parent/child hydration")
         self._hydrate_order_progress_tracker_from_db()
-        self._raise_if_background_startup_stopped("partial-fill hydration")
+        self._raise_if_background_startup_stopped("order-progress hydration")
 
         # Publish the explicit non-operational STARTING state. Readiness is
         # published only after the required launch sequence below returns.

@@ -91,33 +91,33 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed checklist item: Execution Core stage 5.4C.3, the engine-owned
-  parent/flat-lineage persistence boundary and retirement of invalid hierarchy
-  compatibility surfaces.
-- Completed behavior: required `EngineParentPersistence` replaces the engine's
-  database-module capability for point/all-row reads, parent insertion,
-  replacement-count increment, and guarded execution-status projection. The
-  existing adapter delegates all five operations to canonical helpers using
-  its explicit client. Unsupported adoption and `order_child`-dependent probe,
-  inspection, CLI, and manual-test surfaces are removed.
-- Preserved behavior: SQL, schema/data, locks, transaction scope, call order,
-  memory-before-database sequencing, return conventions, failure policy,
-  parent/child flat hierarchy, partial-fill/hotpoint behavior, operator
-  protocol/UI, deployment, and reset flow.
-- Deferred boundary: no durable follow-up-origination guard, partial-fill or
-  hotpoint persistence port, WebSocket factory, operator protocol/UI/CLI
-  change, deployment/reset change, schema/data migration, or durable outbox.
-- Baseline: branch `prod` matched `origin/prod`, HEAD was `d65040dc`, the
-  worktree was clean, and the repository-graph check passed.
-- Validation: 1,938 tests passed, 17 skipped, and 11 external tests were
-  deselected. Python compilation, `git diff --check`, and the 10/0/29/7
-  executable boundary contract passed. Repository-graph build/check reports
-  455 files, 8,822 symbols, 1,585 indexed tests, and 194 semantic records with
-  no parse findings, fatal errors, or mismatches.
-- Next decision: investigate and plan a durable terminal-follow-up origination
-  identity/uniqueness guard across live and recovered terminal processing.
-  This newly recorded correctness checkpoint precedes stage 5.4C.4. No repair
-  or later-stage implementation is active or authorized.
+- Completed checklist item: retired the incomplete Python partial-fill
+  follow-up strategy and its public configuration while preserving factual
+  cumulative-fill accounting, fill-ledger insertion, and match auditing.
+- Approval: the operator approved this implementation boundary after the
+  focused durability review established that the feature is default-enabled,
+  mixes strategy allocation into the factual progress tracker, and cannot be
+  made restart-safe by the planned terminal-event guard.
+- Result: `allow_partial_fills` is absent from supported commands, UIs, span
+  plans, and fresh parent schema. Partial-child carry, creation, strategy
+  events, terminal-size adjustment, unused duplicate math, and feature-only
+  tests are removed. One cumulative-delta path and a reduced legacy-named
+  factual watermark remain temporarily.
+- Explicit non-goals: no replacement partial-fill strategy, no durable
+  terminal-follow-up origination guard, no execution-progress transaction
+  redesign, no hotpoint or WebSocket-factory boundary, no exchange activity,
+  and no deployment or destructive database action.
+- Known deferred risk: the retained factual progress watermark has incomplete
+  restart fields and memory-before-durability ordering. It will be replaced by
+  a separately reviewed execution-progress design rather than mechanically
+  ported as the former stage 5.4C.4.
+- Baseline: branch `prod` matches `origin/prod` at `12f494fe`; the worktree was
+  clean and the repository-graph check passed before implementation.
+- Validation: Python compilation and `git diff --check` passed. The complete
+  local non-external gate passed 1,918 tests with 17 skipped and 11 external
+  tests deselected. Repository-graph build/check passed at 454 files, 8,760
+  symbols, 1,567 indexed tests, and 194 semantic records with no parse findings,
+  fatal errors, or mismatches.
 
 ## Completed Automation Checklist
 
@@ -146,8 +146,10 @@
 ## Modular Monolith Boundary Checklist
 
 Items 1 through 4 are complete. Item 5 stages 5.1-5.4C.3 are implemented and
-validated. The durable follow-up-origination checkpoint and stages 5.4C.4
-onward each require separate operator approval before code changes.
+validated. The incomplete partial-fill strategy is retired as a prerequisite.
+The durable terminal-follow-up-origination checkpoint, factual execution-
+progress redesign/stage 5.4C.4, and later stages each require separate operator
+approval before code changes.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
    complete and validated; canonical product-type coverage is retained.
@@ -169,8 +171,9 @@ onward each require separate operator approval before code changes.
    Stage 5.4C.2 reduces them to 10/30/7 by removing the manager's reverse
    database import and raw database-client capability. Stage 5.4C.3 reduces
    them to 10/29/7 by replacing the engine's database-module capability with a
-   narrow parent/flat-lineage port; the remaining reverse imports belong to
-   the separately gated partial-fill and hotpoint stages.
+   narrow parent/flat-lineage port. Retiring the strategy-only minimum-size
+   resolver reduces broad capability debt to 10/28/7; the remaining reverse
+   imports belong to the separately gated factual-progress and hotpoint stages.
    The contract explicitly does not claim to prove arbitrary runtime aliases or
    dynamic dispatch.
 5. Add an Execution Core command/query facade while retaining lifecycle and
@@ -215,9 +218,10 @@ onward each require separate operator approval before code changes.
    query, and removes the dead duplicate bridge reveal-audit path. Stage
    5.4C.3 injects required engine parent/flat-lineage persistence, reuses that
    adapter, and removes the invalid adoption and dead `order_child` probe/tool
-   surfaces. The durable terminal-follow-up-origination checkpoint plus
-   partial-fill, hotpoint, and WebSocket-factory stages remain separately
-   gated.
+   surfaces. The incomplete partial-fill strategy is now retired while factual
+   fill evidence remains. The durable terminal-follow-up-origination checkpoint,
+   factual progress redesign, hotpoint, and WebSocket-factory stages remain
+   separately gated.
 6. Extract public market-data ownership into an in-process component.
 7. Separate operator WebSocket transport from application commands and read
    projections. The approved console Stage 1 framing and Stage 2A complete
@@ -275,15 +279,25 @@ approval; completed items record their separately approved repairs:
 ### Terminal Follow-up Origination Durability Checkpoint
 
 - Pending and separately gated before stage 5.4C.4: inventory every live,
-  recovered, filled, cancelled, and partial-fill origin; define a durable
-  source-event identity and replay contract; then evaluate the atomic database
-  boundary and uniqueness shape. The existing process-local claim and random
-  follow-up IDs do not provide restart idempotency. Do not restore exact
-  side/size/price matching: it can miss equivalent retries and suppress a
-  legitimate later strategy move.
+  recovered, filled, and cancelled terminal origin; define a durable source-
+  event identity and replay contract; then evaluate the atomic database
+  boundary and uniqueness shape. The retired partial-fill strategy is not an
+  origin in this review. Existing process-local claims and random follow-up IDs
+  do not provide restart idempotency. Do not restore exact side/size/price
+  matching: it can miss equivalent retries and suppress a legitimate later
+  strategy move.
 
 ## Validation and Maintenance
 
+- Partial-fill retirement removes the incomplete allocator/origination policy,
+  its public and persisted configuration, strategy events, UI controls, and
+  feature-only tests while retaining factual cumulative-fill, fill-ledger, and
+  match-audit behavior. The reduced compatibility watermark remains explicitly
+  non-durable across all decomposition fields. The complete local non-external
+  gate passed 1,918 tests with 17 skipped and 11 external tests deselected.
+  Python compilation and `git diff --check` passed. Repository-graph
+  build/check reported 454 files, 8,760 symbols, 1,567 indexed tests, and 194
+  semantic records with no parse findings, fatal errors, or mismatches.
 - Execution Core stage 5.4C.3 moves the engine's five parent/flat-lineage
   operations behind required `EngineParentPersistence`, reuses the shared
   explicit-client adapter, and removes invalid adoption and dead `order_child`

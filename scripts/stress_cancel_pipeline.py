@@ -567,10 +567,10 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
                 violations.append(
                     f"{table}: expected {total_orders}, measured {database_counts[table]}"
                 )
-        if database_counts["order_event_stream"] < total_orders * 2:
+        if database_counts["order_event_stream"] < total_orders:
             violations.append(
                 "order_event_stream: expected at least "
-                f"{total_orders * 2}, measured {database_counts['order_event_stream']}"
+                f"{total_orders}, measured {database_counts['order_event_stream']}"
             )
 
         report = {

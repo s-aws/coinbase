@@ -61,7 +61,7 @@ test cases unless the user explicitly requests them.
 - flat hierarchy guarantees
 - order id/client order id discipline
 - follow-up dedupe and replacement-slot race prevention
-- partial-fill atomic claim behavior
+- cumulative-fill delta, replay suppression, and factual ledger behavior
 - runtime controller STARTING/readiness, sticky startup-pause, pause/resume,
   and drain correctness
 - startup admission rejection across dashboard, stealth reveal, and hotpoint

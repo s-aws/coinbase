@@ -200,7 +200,6 @@ def test_ensure_hydrates_from_db_without_inserting_when_row_exists():
         "target_movement_type": "P",
         "max_order_replacement": 11,
         "current_order_replacement": 0,
-        "allow_partial_fills": False,
         "externally_created": True,
     })
 
@@ -311,7 +310,6 @@ def test_parent_reconciliation_keeps_only_active_external_provenance():
             "target_movement_type": "P",
             "max_order_replacement": 0,
             "current_order_replacement": 0,
-            "allow_partial_fills": False,
             "externally_created": True,
             "status": OrderStatus.OPEN.value,
         },
@@ -323,7 +321,6 @@ def test_parent_reconciliation_keeps_only_active_external_provenance():
             "target_movement_type": "P",
             "max_order_replacement": 0,
             "current_order_replacement": 0,
-            "allow_partial_fills": False,
             "externally_created": True,
             "status": OrderStatus.CANCELLED.value,
         },

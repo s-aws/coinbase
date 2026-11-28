@@ -41,12 +41,13 @@ tracks the corresponding Coinbase placement.
 
 - Parent/child tracking keyed internally by `client_order_id`; Coinbase
   `order_id` values remain exchange-facing evidence.
-- Fill-, cancellation-, and partial-fill-driven follow-ups with atomic
-  deduplication and replacement-cap claims.
+- Fill- and cancellation-driven follow-ups with atomic deduplication and
+  replacement-cap claims. Partial executions are recorded factually but do
+  not originate follow-up strategy orders.
 - A strict flat hierarchy: every child links to the original root parent, never
   to another child.
-- Per-order target movement, maximum replacement count, partial-fill policy,
-  and optional hotpoint replication.
+- Per-order target movement, maximum replacement count, and optional hotpoint
+  replication.
 
 ### Exchange correctness and profitability
 
@@ -81,8 +82,8 @@ tracks the corresponding Coinbase placement.
 ### Persistence, audit, and operator surfaces
 
 - PostgreSQL persistence for parent/child state, stealth lifecycle, reveal and
-  move history, fill ledger, event stream, partial-fill progress, and market
-  telemetry.
+  move history, fill ledger, event stream, factual execution progress (under a
+  legacy table name), and market telemetry.
 - Two browser tools: stealth management and order-span creation, both using
   the embedded versioned JSON-RPC operator transport.
 - Optional hotpoint auto-replication with per-order opt-in, rate limiting,

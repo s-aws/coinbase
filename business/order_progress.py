@@ -1,18 +1,17 @@
-"""Per-order WS-progress tracker — single source of truth for cumulative-counter deltas.
+"""Per-order WS-progress tracker for factual cumulative-counter deltas.
 
-Owns the watermark used by BOTH:
-  * fill-ledger row generation (one row per real per-match delta), and
-  * partial-fill follow-up creation (when accumulated carry crosses min_order_size).
-
-Uses one delta object, one lock per ``client_order_id``, and one persistence
-point. This module owns pure tracking logic; OrderEngine wires DB persistence.
+Owns the watermark used by fill-ledger row generation and order-match audit.
+It deliberately contains no strategy-allocation or follow-up creation state.
+Uses one delta object and one lock per ``client_order_id``; ``OrderEngine``
+wires the retained compatibility persistence until the execution-progress
+boundary is redesigned.
 """
 
 from __future__ import annotations
 
 import threading
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, Optional
 
@@ -97,14 +96,11 @@ class _WatermarkRecord:
     product_id: str
     side: str
     original_order_size: float
-    min_order_size: float
     last_cumulative_qty_processed: float = 0.0
     last_filled_value: float = 0.0
     last_total_fees: float = 0.0
     last_number_of_fills_seen: int = 0
     last_completion_pct_seen: float = 0.0
-    carry_remainder_qty: float = 0.0
-    partial_follow_ups_created: int = 0
     snapshot_seq: int = 0
 
 
@@ -117,7 +113,7 @@ class OrderProgressTracker:
     ``order_match_audit`` append) and for hydrating state at startup.
 
     Usage:
-        tracker = OrderProgressTracker(min_order_size_resolver=...)
+        tracker = OrderProgressTracker()
         delta = tracker.ingest(normalized_order)
         if delta is None:
             return  # snapshot carried no new info
@@ -127,13 +123,8 @@ class OrderProgressTracker:
             tracker.finalize(delta.client_order_id, terminal_status=delta.status)
     """
 
-    def __init__(self, min_order_size_resolver=None, parent_resolver=None):
+    def __init__(self, parent_resolver=None):
         """Args:
-            min_order_size_resolver: Callable ``(product_id) -> float`` returning
-                the product's base increment. Used the first time we see an
-                order so we can persist ``original_order_size``/``min_order_size``
-                in the watermark for downstream partial-fill decisions. May be
-                None in unit tests; the watermark will record 0.0 for both.
             parent_resolver: Callable ``(client_order_id) -> Optional[str]``
                 that returns the parent ``client_order_id`` for child orders
                 (or ``None``/the input itself when the order is its own root).
@@ -144,7 +135,6 @@ class OrderProgressTracker:
         self._records_lock = threading.RLock()
         self._order_locks: Dict[str, threading.RLock] = {}
         self._order_locks_guard = threading.RLock()
-        self._min_order_size_resolver = min_order_size_resolver
         self._parent_resolver = parent_resolver
 
     # ------------------------------------------------------------------
@@ -241,10 +231,6 @@ class OrderProgressTracker:
             record.last_completion_pct_seen = max(
                 completion_pct, record.last_completion_pct_seen
             )
-            # Update carry only on a real size advance.
-            if size_delta > 0.0:
-                record.carry_remainder_qty += size_delta
-
             return OrderSnapshotDelta(
                 client_order_id=client_order_id,
                 product_id=product_id or record.product_id,
@@ -264,87 +250,6 @@ class OrderProgressTracker:
                 derived_trade_key=derived_trade_key,
                 snapshot_seq=seq,
                 observed_at=get_local_now(),
-            )
-
-    def consume_carry_units(self, client_order_id: str, units: int) -> None:
-        """Decrement ``carry_remainder_qty`` after a partial-fill follow-up was placed.
-
-        Args:
-            client_order_id: Order whose carry should be reduced.
-            units: Number of ``min_order_size`` units that were placed.
-
-        DEPRECATED for the partial-fill-follow-up path: prefer
-        :meth:`claim_follow_up_units`, which atomically computes the
-        available units and decrements carry under the same lock so that
-        concurrent WS-delta threads cannot all observe the same carry
-        snapshot and each spawn a duplicate full-size follow-up.
-        """
-        if units <= 0:
-            return
-        with self._get_order_lock(client_order_id):
-            record = self._records.get(client_order_id)
-            if record is None or record.min_order_size <= 0.0:
-                return
-            consumed = units * record.min_order_size
-            record.carry_remainder_qty = max(
-                0.0, record.carry_remainder_qty - consumed
-            )
-            record.partial_follow_ups_created += units
-
-    def claim_follow_up_units(
-        self, client_order_id: str, max_units: int
-    ) -> int:
-        """Atomically reserve up to ``max_units`` ``min_order_size`` units of
-        carry for a partial-fill follow-up.
-
-        Computes available units from the current carry, claims the smaller
-        of (available, ``max_units``), decrements carry, and increments
-        ``partial_follow_ups_created`` \u2014 all under the per-order lock.
-
-        Returns the number of units actually claimed (0 if nothing is
-        available or the record is unknown).
-
-        This MUST be called from the partial-fill follow-up creator BEFORE
-        the REST place call. Atomic claim under the lock makes a second
-        concurrent thread observe the already-reduced carry and prevents
-        duplicate full-size follow-ups.
-
-        On placement failure callers may call :meth:`release_follow_up_units`
-        to refund the reservation; otherwise the units are considered
-        consumed by the in-flight follow-up.
-        """
-        if max_units <= 0:
-            return 0
-        with self._get_order_lock(client_order_id):
-            record = self._records.get(client_order_id)
-            if record is None or record.min_order_size <= 0.0:
-                return 0
-            available = int(record.carry_remainder_qty / record.min_order_size)
-            claim = min(max_units, available)
-            if claim <= 0:
-                return 0
-            record.carry_remainder_qty = max(
-                0.0, record.carry_remainder_qty - claim * record.min_order_size
-            )
-            record.partial_follow_ups_created += claim
-            return claim
-
-    def release_follow_up_units(self, client_order_id: str, units: int) -> None:
-        """Refund a previously :meth:`claim_follow_up_units` reservation.
-
-        Use this from the partial-fill follow-up path when the REST place
-        call fails after the units were claimed, so the carry remains
-        accurate and a future delta can re-attempt the follow-up.
-        """
-        if units <= 0:
-            return
-        with self._get_order_lock(client_order_id):
-            record = self._records.get(client_order_id)
-            if record is None or record.min_order_size <= 0.0:
-                return
-            record.carry_remainder_qty += units * record.min_order_size
-            record.partial_follow_ups_created = max(
-                0, record.partial_follow_ups_created - units
             )
 
     def get_record(self, client_order_id: str) -> Optional[_WatermarkRecord]:
@@ -383,7 +288,6 @@ class OrderProgressTracker:
                     original_order_size=safe_float(
                         row.get("original_order_size"), default=0.0
                     ),
-                    min_order_size=safe_float(row.get("min_order_size"), default=0.0),
                     last_cumulative_qty_processed=safe_float(
                         row.get("last_cumulative_qty_processed"), default=0.0
                     ),
@@ -398,12 +302,6 @@ class OrderProgressTracker:
                     ),
                     last_completion_pct_seen=safe_float(
                         row.get("last_completion_pct_seen"), default=0.0
-                    ),
-                    carry_remainder_qty=safe_float(
-                        row.get("carry_remainder_qty"), default=0.0
-                    ),
-                    partial_follow_ups_created=int(
-                        row.get("partial_follow_ups_created") or 0
                     ),
                     snapshot_seq=int(row.get("snapshot_seq") or 0),
                 )
@@ -429,13 +327,6 @@ class OrderProgressTracker:
                 default=0.0,
             )
 
-        min_order_size = 0.0
-        if self._min_order_size_resolver is not None and product_id:
-            try:
-                min_order_size = float(self._min_order_size_resolver(product_id))
-            except Exception:  # pragma: no cover — resolver is engine-supplied
-                min_order_size = 0.0
-
         parent_id = (
             normalized_order.get("parent_client_order_id")
             or normalized_order.get("parent_order_id")
@@ -453,7 +344,6 @@ class OrderProgressTracker:
             product_id=product_id,
             side=side,
             original_order_size=original_order_size,
-            min_order_size=min_order_size,
         )
         self._records[client_order_id] = record
         return record

@@ -792,7 +792,7 @@ class TestTerminalStatusEvictsOrderbookEntry:
         monkeypatch.setattr(engine, "_process_ws_order_delta", lambda o: None)
         monkeypatch.setattr(engine, "is_parent_order", lambda coid: False)
         monkeypatch.setattr(
-            engine, "_finalize_partial_fill_progress", lambda *a, **k: None
+            engine, "_finalize_order_progress", lambda *a, **k: None
         )
         monkeypatch.setattr(engine, "handle_filled_order", lambda o: None)
         monkeypatch.setattr(engine, "handle_cancelled_order", lambda o: None)

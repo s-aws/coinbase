@@ -114,7 +114,6 @@ def _operator_order():
         "condition_confirmed_at": None,
         "last_placement_at": None,
         "failure_reason": None,
-        "allow_partial_fills": True,
         "max_order_replacements": 3,
         "target_movement": 0.002,
         "target_movement_type": TargetMovementType.PERCENTAGE.value,
@@ -214,7 +213,6 @@ def _parent_order_record():
         "status": "OPEN",
         "parent_client_order_id": None,
         "execution_owner_client_order_id": "logical-order",
-        "allow_partial_fills": True,
         "enable_hotpoint_replication": False,
         "auto_placed_by_hotpoint": False,
         "externally_created": False,
@@ -1137,7 +1135,6 @@ def _export_manager():
         "follow_up_reveal_direction": "opposite",
         "target_movement": 0.002,
         "target_movement_type": "P",
-        "allow_partial_fills": True,
         "enable_hotpoint_replication": True,
     }
     manager = Mock()

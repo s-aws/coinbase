@@ -133,7 +133,6 @@ Primary mutable structures:
 Per-`client_order_id` watermark records for:
 - cumulative quantity processed
 - fee/value counters
-- carry remainder for partial-fill follow-ups
 - snapshot sequence and derived trade key generation
 
 ### Dashboard State (`dashboard_server.py`)
@@ -178,7 +177,6 @@ Key columns:
 - `product_id`, `side`, `size`, `price`, `status`
 - `target_movement`, `target_movement_type`
 - `max_order_replacement`, `current_order_replacement`
-- `allow_partial_fills`
 - `externally_created` (durable ownership marker for shared-account replay;
   terminal external runtime caches may be evicted only after this is persisted)
 
@@ -198,7 +196,7 @@ definitions. A flat-linked child owns its limit/size, lifecycle state, fills,
 condition timing, active placement identifiers, and repricing history. The
 root owns the strategy definition, including profit target, reveal-condition
 template, reveal pricing/sizing policy, follow-up direction, replacement
-budget, partial-fill policy, and hotpoint opt-in.
+budget, and hotpoint opt-in.
 
 Exchange lifecycle projection follows a separate ownership rule. Every new
 logical stealth row stores its own SID as `execution_owner_client_order_id`;
@@ -309,7 +307,9 @@ Per-snapshot derived-counter audit rows for websocket order progress.
 Normalized event timeline across placement, status changes, triggers, and hooks.
 
 ### `partial_fill_progress`
-Restart-safe per-order watermark state for partial-fill follow-up flow.
+Legacy-named factual per-order execution watermark. It does not enable a
+partial-fill follow-up strategy and is not yet fully restart-safe because the
+durable row omits value, fee, and snapshot-sequence decomposition fields.
 
 ## Analytics Support Tables
 

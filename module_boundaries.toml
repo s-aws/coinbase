@@ -36,7 +36,6 @@ broad_capability_debt = [
     "business.fill_reconciler:FillReconciler.db<-db_client|members=execute_query,execute_update|call=false|dynamic=false|passes=-",
     "business.hotpoint_decay_sweeper:HotpointDecaySweeper._rest_client<-rest_client|members=cancel_orders|call=false|dynamic=false|passes=-",
     "business.hotpoint_detector:HotpointDetector._clock<-clock|members=-|call=true|dynamic=false|passes=-",
-    "business.order_progress:OrderProgressTracker._min_order_size_resolver<-min_order_size_resolver|members=-|call=true|dynamic=false|passes=-",
     "business.order_progress:OrderProgressTracker._parent_resolver<-parent_resolver|members=-|call=true|dynamic=false|passes=-",
     "business.stealth_reveal_strategy:AdaptiveRevealStrategy._config<-config|members=-|call=false|dynamic=false|passes=<assign>",
     "calculation.fee_manager:FeeManager.log_callback<-log_callback|members=-|call=true|dynamic=false|passes=-",

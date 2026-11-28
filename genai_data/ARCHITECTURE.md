@@ -84,8 +84,8 @@ existing registries, including best-effort stealth lifecycle auditing.
   projection failures are logged and cannot rewrite the terminal response.
 2. **Domain Layer**
 - `OrderEngine` handles flat parent/child cache hydration, placement-to-execution
-  status projection, follow-up creation, partial-fill state, and ownership
-  classification. Runtime/operator publication goes through its injected
+  status projection, terminal follow-up creation, factual cumulative-fill
+  progress, and ownership classification. Runtime/operator publication goes through its injected
   projection sink rather than a reverse import of `dashboard_server.py`.
 - `StealthOrderManager` handles stealth creation, condition checks, reveal, repricing/rearm, manual Rehide, intentional cancellation, and move-revealed execution.
 
@@ -168,9 +168,10 @@ shaped capability. SQL, locks, transaction scopes, call ordering, memory-
 publication ordering, and failure policies stay with their existing owners.
 The removed adoption paths were incompatible with the flat no-reparenting
 contract, and the removed duplicate probe had no surviving `order_child`
-implementation. This stage does not move partial-fill or hotpoint persistence
-and does not solve durable follow-up-origination replay; that fault is a
-separately gated checkpoint before later boundary work.
+implementation. The retired partial-fill strategy is no longer a future
+persistence boundary; factual execution-progress durability must be redesigned
+before that boundary moves. This stage does not move hotpoint persistence or
+solve durable follow-up-origination replay; those remain separately gated.
 Later approved repairs replace both move-creation transaction gaps. Automatic
 move-on-cancel finalization and manual creation now serialize through a row lock
 on the original parent. Automatic finalization then claims one exact pending
@@ -240,8 +241,8 @@ and publish `PAUSED` by default, or `RUNNING` when startup pause was explicitly
 disabled. This boundary proves that every required, non-fail-soft
 `Thread.start()` call and
 the synchronous initial fee-refresh attempt returned. It does not prove that
-the fail-soft market-tick/hotpoint workers started, that parent/child or
-partial-fill hydration completed without a swallowed error, that either
+the fail-soft market-tick/hotpoint workers started, that parent/child or legacy
+factual-progress hydration completed without a swallowed error, that either
 filtered fee request succeeded, that websocket connection/subscription
 completed, that a first Coinbase snapshot arrived, or that metrics warm-load
 finished.
@@ -426,7 +427,7 @@ pause either wins first or the already-admitted action drains as existing work.
 6. `OrderProgressTracker` computes per-snapshot deltas. Delta fan-out:
 - `fill_ledger` append (`WS_DERIVED` rows) through the injected persistence port
 - `order_match_audit` append
-- partial-fill follow-up evaluation
+- factual progress-watermark persistence
 7. `FILLED`/`CANCELLED` use their canonical handlers. `EXPIRED` is terminal
    cleanup only: exact status persistence/dashboard publication, progress
    finalization, and in-memory eviction without filled/cancelled replacement
@@ -521,8 +522,8 @@ Stealth status is operational state, not display-only metadata:
   must exist, own itself, share the same flat strategy root, and agree with the
   accepted-placement index when that runtime evidence is available. A missing
   index does not block a pre-REST race. A failed guard retains exact placement
-  truth where possible, pauses the runtime, and suppresses normal, partial-fill,
-  and hotpoint origination while factual fill/audit ingestion continues. Rearm
+  truth where possible, pauses the runtime, and suppresses normal and hotpoint
+  origination while factual fill/audit ingestion continues. Rearm
   uses the same operation with distinct placement/logical statuses.
 - `anchor_repricing_state_json.pending_rearm` identifies one persisted cancellation awaiting authenticated exchange truth. It records both the internal placement `client_order_id` and source exchange `order_id`; `return_to_hidden` selects rearm (`true`, also the legacy default when absent) versus terminal cancellation (`false`). The matching placement `client_order_id` on an authenticated terminal event is the idempotency boundary.
 - `ERROR` means exchange placement was rejected or acceptance could not be

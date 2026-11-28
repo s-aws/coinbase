@@ -290,7 +290,6 @@ def place_hotpoint_order(
                 current_order_replacement=0,
                 status=OrderStatus.PENDING.value,
                 parent_order_id=None,
-                allow_partial_fills=False,
                 enable_hotpoint_replication=False,
                 auto_placed_by_hotpoint=True,
             )

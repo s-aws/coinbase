@@ -1208,16 +1208,6 @@
 
                         <div class="form-group">
                             <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #aaa; margin-bottom: 0; cursor: pointer;">
-                                <input type="checkbox" id="allow_partial_fills" checked style="cursor: pointer; width: 14px; height: 14px;">
-                                <span>Enable Partial Fills</span>
-                            </label>
-                            <div style="font-size: 10px; color: #666; margin-top: 4px;">
-                                Automatically create follow-up orders when partial fills occur
-                            </div>
-                        </div>
-
-                        <div class="form-group">
-                            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #aaa; margin-bottom: 0; cursor: pointer;">
                                 <input type="checkbox" id="enable_hotpoint_replication" style="cursor: pointer; width: 14px; height: 14px;">
                                 <span>🔥 Enable Hotpoint Auto-Replicate</span>
                             </label>
@@ -3315,7 +3305,6 @@
                 adaptive_max_reveal_percentage: document.getElementById('adaptive_max_reveal_percentage').value,
                 adaptive_volume_window: document.getElementById('adaptive_volume_window').value,
                 notes: document.getElementById('notes').value,
-                allow_partial_fills: document.getElementById('allow_partial_fills').checked,
                 enable_hotpoint_replication: document.getElementById('enable_hotpoint_replication').checked,
                 timestamp: Date.now()
             };
@@ -3401,10 +3390,6 @@
             });
             
             // Restore checkbox fields
-            const checkboxElement = document.getElementById('allow_partial_fills');
-            if (checkboxElement && entry['allow_partial_fills'] !== undefined) {
-                checkboxElement.checked = entry['allow_partial_fills'];
-            }
             const anchorCheckbox = document.getElementById('enable_anchor_repricing');
             if (anchorCheckbox && entry['enable_anchor_repricing'] !== undefined) {
                 anchorCheckbox.checked = entry['enable_anchor_repricing'];
@@ -3468,10 +3453,6 @@
                     });
                     
                     // Restore checkbox fields
-                    const checkboxElement = document.getElementById('allow_partial_fills');
-                    if (checkboxElement && formData['allow_partial_fills'] !== undefined) {
-                        checkboxElement.checked = formData['allow_partial_fills'];
-                    }
                     const anchorCheckbox = document.getElementById('enable_anchor_repricing');
                     if (anchorCheckbox && formData['enable_anchor_repricing'] !== undefined) {
                         anchorCheckbox.checked = formData['enable_anchor_repricing'];
@@ -3559,7 +3540,6 @@
             const maxReplacements = document.getElementById('max_order_replacements').value;
             const targetMovement = document.getElementById('target_movement').value;
             const targetMovementType = document.getElementById('target_movement_type').value;
-            const allowPartialFills = document.getElementById('allow_partial_fills').checked;
             const enableHotpointReplication = document.getElementById('enable_hotpoint_replication').checked;
             const revealCondition = buildRevealCondition();
 
@@ -3579,7 +3559,6 @@
                 max_order_replacements: maxReplacements ? parseInt(maxReplacements) : null,
                 target_movement: targetMovement ? parseFloat(targetMovement) : 0.0,
                 target_movement_type: targetMovementType,
-                allow_partial_fills: allowPartialFills,
                 enable_hotpoint_replication: enableHotpointReplication,
                 anchor_repricing_policy: buildAnchorRepricingPolicy(),
                 notes: document.getElementById('notes').value

@@ -30,7 +30,7 @@ Used for:
   (`order_parent.execution_owner_client_order_id`).
 - in-memory orderbook keys (`OrderBook._orders`, parent/child maps).
 - follow-up claims and replacement-slot accounting.
-- partial-fill progress (`partial_fill_progress.client_order_id`).
+- factual execution progress (`partial_fill_progress.client_order_id`, legacy name).
 - fill-ledger derived key lineage (`FillLedger.client_order_id`).
 - dashboard-level order references.
 

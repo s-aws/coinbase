@@ -413,11 +413,6 @@ Core fields:
 USD-quoted products). The stealth-manager and span-builder UIs expose this as a
 separate Profit Target Type selector.
 
-`allow_partial_fills` controls partial-fill follow-up creation. The handler
-defaults it to `true` when omitted. The span builder exposes Enable Partial
-Fills in Advanced settings, unchecked by default, and sends an explicit boolean
-for every order in both creation modes. Reset clears the checkbox.
-
 Policy fields:
 - `anchor_repricing_policy`
 - `reveal_pricing_policy`
@@ -493,7 +488,7 @@ Request shape:
 The remaining span-level fields use the corresponding
 `v1.stealth.create` policy names: `reveal_pricing_policy`,
 `sizing_strategy`, `follow_up_reveal_direction`, `max_order_replacements`,
-`target_movement`, `target_movement_type`, `allow_partial_fills`,
+`target_movement`, `target_movement_type`,
 `anchor_repricing_policy`, `enable_hotpoint_replication`, and `notes`.
 `creation_mode` is `independent_parents` or `parent_children`; distribution is
 `equal`, `ascending`, `descending`, or `pyramid`. BUY rungs step downward and

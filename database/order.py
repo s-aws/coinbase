@@ -87,17 +87,12 @@ def create_order_parent_table() -> None:
         status VARCHAR(20) NOT NULL,
         parent_order_id VARCHAR(40),
         execution_owner_client_order_id VARCHAR(40),
-        allow_partial_fills BOOLEAN NOT NULL DEFAULT FALSE,
         externally_created BOOLEAN NOT NULL DEFAULT FALSE,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     """
     with DB_CLIENT.get_cursor() as cursor:
         cursor.execute(create_table_query)
-        cursor.execute(
-            "ALTER TABLE order_parent ADD COLUMN IF NOT EXISTS "
-            "allow_partial_fills BOOLEAN NOT NULL DEFAULT FALSE"
-        )
         # Hotpoint Auto-Replicate (per-order opt-in; provenance marker).
         # `enable_hotpoint_replication=TRUE` opts a parent's fills into the
         # hotpoint detector. `auto_placed_by_hotpoint=TRUE` marks rows this
@@ -963,7 +958,6 @@ def insert_order_parent(
     status: str = "pending",
     parent_order_id: Optional[str] = None,
     execution_owner_client_order_id: Optional[str] = None,
-    allow_partial_fills: bool = False,
     enable_hotpoint_replication: bool = False,
     auto_placed_by_hotpoint: bool = False,
     reject_existing: bool = False,
@@ -1033,12 +1027,11 @@ def insert_order_parent(
         current_order_replacement,
         parent_order_id,
         execution_owner_client_order_id,
-        allow_partial_fills,
         enable_hotpoint_replication,
         auto_placed_by_hotpoint,
         externally_created
     )
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     RETURNING id
     """
     params = (
@@ -1054,7 +1047,6 @@ def insert_order_parent(
         int(current_order_replacement),
         parent_order_id,
         execution_owner_client_order_id,
-        bool(allow_partial_fills),
         bool(enable_hotpoint_replication),
         bool(auto_placed_by_hotpoint),
         bool(externally_created),
@@ -3641,19 +3633,20 @@ def get_stealth_order_lifecycle_history(
 
 
 # ---------------------------------------------------------------------------
-# partial_fill_progress table â€“ restart-resilient partial fill watermarks
+# partial_fill_progress table â€“ legacy factual execution watermarks
 # ---------------------------------------------------------------------------
 
 def create_partial_fill_progress_table(
     *,
     db_client: Optional[PostgresDB] = None,
 ) -> None:
-    """Create the partial_fill_progress table for restart-resilient partial fill tracking.
+    """Create the legacy progress table for factual cumulative-fill tracking.
 
     Each row holds the high-watermark state for one active order that has been
-    enabled for partial-fill follow-up creation.  The row is upserted on every
-    OPEN/UPDATE event that advances the cumulative fill and cleared (status set
-    to FINALIZED or CANCELLED) when the order reaches a terminal state.
+    observed through OPEN/UPDATE events. The row is upserted when cumulative
+    fill advances and marked terminal when the order completes or is cancelled.
+    The table name is retained temporarily for compatibility; it does not
+    represent or enable a partial-fill follow-up strategy.
 
     Table columns:
         client_order_id               â€“ FK to order_parent; also the natural PK
@@ -3661,12 +3654,9 @@ def create_partial_fill_progress_table(
         product_id                    â€“ trading pair (informational)
         side                          â€“ BUY / SELL
         original_order_size           â€“ total size of the placed child order
-        min_order_size                â€“ minimum base increment for the product
-        last_cumulative_qty_processed â€“ highest cumulative_quantity seen and acted on
-        carry_remainder_qty           â€“ sub-minimum accumulator carried forward
+        last_cumulative_qty_processed â€“ highest cumulative_quantity observed
         last_number_of_fills_seen     â€“ dedup helper; mirrors number_of_fills field
         last_completion_pct_seen      â€“ completion_percentage watermark (0-100)
-        partial_follow_ups_created    â€“ count of follow-up orders spawned so far
         status                        â€“ ACTIVE | FINALIZED | CANCELLED
         created_at / updated_at       â€“ timestamps
     """
@@ -3678,12 +3668,9 @@ def create_partial_fill_progress_table(
         product_id VARCHAR(32),
         side VARCHAR(10),
         original_order_size NUMERIC(18, 8) NOT NULL DEFAULT 0,
-        min_order_size NUMERIC(18, 8) NOT NULL DEFAULT 0,
         last_cumulative_qty_processed NUMERIC(18, 8) NOT NULL DEFAULT 0,
-        carry_remainder_qty NUMERIC(18, 8) NOT NULL DEFAULT 0,
         last_number_of_fills_seen INTEGER NOT NULL DEFAULT 0,
         last_completion_pct_seen NUMERIC(7, 4) NOT NULL DEFAULT 0,
-        partial_follow_ups_created INTEGER NOT NULL DEFAULT 0,
         status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -3706,14 +3693,11 @@ def upsert_partial_fill_progress(
     product_id: Optional[str],
     side: Optional[str],
     original_order_size: float,
-    min_order_size: float,
     last_cumulative_qty_processed: float,
-    carry_remainder_qty: float,
     last_number_of_fills_seen: int,
     last_completion_pct_seen: float,
-    partial_follow_ups_created: int,
 ) -> bool:
-    """Insert or update the partial-fill watermark for a single child order.
+    """Insert or update the factual progress watermark for one order.
 
     Uses INSERT â€¦ ON CONFLICT (client_order_id) DO UPDATE so both the initial
     row creation and every subsequent watermark advance are handled atomically.
@@ -3728,24 +3712,18 @@ def upsert_partial_fill_progress(
         product_id,
         side,
         original_order_size,
-        min_order_size,
         last_cumulative_qty_processed,
-        carry_remainder_qty,
         last_number_of_fills_seen,
         last_completion_pct_seen,
-        partial_follow_ups_created,
         status,
         updated_at
     )
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'ACTIVE', CURRENT_TIMESTAMP)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'ACTIVE', CURRENT_TIMESTAMP)
     ON CONFLICT (client_order_id) DO UPDATE SET
         last_cumulative_qty_processed = EXCLUDED.last_cumulative_qty_processed,
-        carry_remainder_qty           = EXCLUDED.carry_remainder_qty,
         last_number_of_fills_seen     = EXCLUDED.last_number_of_fills_seen,
         last_completion_pct_seen      = EXCLUDED.last_completion_pct_seen,
-        partial_follow_ups_created    = EXCLUDED.partial_follow_ups_created,
         original_order_size           = EXCLUDED.original_order_size,
-        min_order_size                = EXCLUDED.min_order_size,
         status                        = 'ACTIVE',
         updated_at                    = CURRENT_TIMESTAMP
     """
@@ -3755,27 +3733,24 @@ def upsert_partial_fill_progress(
         product_id,
         side,
         original_order_size,
-        min_order_size,
         last_cumulative_qty_processed,
-        carry_remainder_qty,
         last_number_of_fills_seen,
         last_completion_pct_seen,
-        partial_follow_ups_created,
     )
     try:
         DB_CLIENT.execute_update(query, params)
         logger.debug(
-            f"[PARTIAL-FILL] Progress upserted: {client_order_id} "
-            f"cumulative={last_cumulative_qty_processed} carry={carry_remainder_qty}"
+            f"[ORDER-PROGRESS] Progress upserted: {client_order_id} "
+            f"cumulative={last_cumulative_qty_processed}"
         )
         return True
     except Exception as e:
-        logger.error(f"[PARTIAL-FILL] upsert_partial_fill_progress failed for {client_order_id}: {type(e).__name__}: {e}")
+        logger.error(f"[ORDER-PROGRESS] progress upsert failed for {client_order_id}: {type(e).__name__}: {e}")
         return False
 
 
 def get_partial_fill_progress(client_order_id: str) -> Optional[Dict[str, Any]]:
-    """Retrieve the current partial-fill watermark row for a single child order.
+    """Retrieve the current factual progress row for one order.
 
     Returns:
         Dict of column values, or None if no row exists.
@@ -3789,12 +3764,12 @@ def get_partial_fill_progress(client_order_id: str) -> Optional[Dict[str, Any]]:
         results = DB_CLIENT.execute_query(query, (client_order_id,))
         return results[0] if results else None
     except Exception as e:
-        logger.error(f"[PARTIAL-FILL] get_partial_fill_progress failed for {client_order_id}: {type(e).__name__}: {e}")
+        logger.error(f"[ORDER-PROGRESS] progress read failed for {client_order_id}: {type(e).__name__}: {e}")
         return None
 
 
 def get_all_active_partial_fill_progress() -> List[Dict[str, Any]]:
-    """Retrieve all ACTIVE partial-fill watermark rows for engine restart hydration.
+    """Retrieve ACTIVE factual watermark rows for compatibility hydration.
 
     Returns:
         List of dicts; empty list on error or when no active rows exist.
@@ -3807,12 +3782,12 @@ def get_all_active_partial_fill_progress() -> List[Dict[str, Any]]:
     try:
         return DB_CLIENT.execute_query(query) or []
     except Exception as e:
-        logger.error(f"[PARTIAL-FILL] get_all_active_partial_fill_progress failed: {type(e).__name__}: {e}")
+        logger.error(f"[ORDER-PROGRESS] active progress read failed: {type(e).__name__}: {e}")
         return []
 
 
 def finalize_partial_fill_progress(client_order_id: str, status: str) -> bool:
-    """Mark a partial-fill progress row as terminal (FINALIZED or CANCELLED).
+    """Mark a factual progress row as terminal (FINALIZED or CANCELLED).
 
     Called when the originating order reaches a terminal exchange status so the
     engine no longer needs to track it across restarts.
@@ -3834,10 +3809,10 @@ def finalize_partial_fill_progress(client_order_id: str, status: str) -> bool:
     try:
         rows = DB_CLIENT.execute_update(query, (status, client_order_id))
         if rows > 0:
-            logger.info(f"[PARTIAL-FILL] Progress finalized: {client_order_id} -> {status}")
+            logger.info(f"[ORDER-PROGRESS] Progress finalized: {client_order_id} -> {status}")
         return rows > 0
     except Exception as e:
-        logger.error(f"[PARTIAL-FILL] finalize_partial_fill_progress failed for {client_order_id}: {type(e).__name__}: {e}")
+        logger.error(f"[ORDER-PROGRESS] progress finalize failed for {client_order_id}: {type(e).__name__}: {e}")
         return False
 
 

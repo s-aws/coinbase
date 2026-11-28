@@ -110,7 +110,6 @@ def _root_row(coid: str) -> dict:
         "target_movement_type": "P",
         "max_order_replacement": 0,
         "current_order_replacement": 1,
-        "allow_partial_fills": False,
     }
 
 
@@ -123,7 +122,6 @@ def _child_row(coid: str, root_coid: str) -> dict:
         "target_movement_type": "P",
         "max_order_replacement": 0,
         "current_order_replacement": 0,
-        "allow_partial_fills": False,
     }
 
 

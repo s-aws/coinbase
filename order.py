@@ -364,7 +364,6 @@ def create_limit_order_span(
         "max_order_replacements": DEFAULT_MAX_ORDER_REPLACEMENT,
         "target_movement": 0.0,
         "target_movement_type": TargetMovementType.PERCENTAGE.value,
-        "allow_partial_fills": False,
         "anchor_repricing_policy": {"enabled": False},
         "enable_hotpoint_replication": False,
         "notes": (

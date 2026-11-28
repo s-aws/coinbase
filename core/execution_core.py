@@ -86,7 +86,6 @@ class StealthOrderCommandPort(Protocol):
         max_order_replacements: Optional[int],
         target_movement: float,
         target_movement_type: str,
-        allow_partial_fills: bool,
         anchor_repricing_policy: Optional[Dict[str, Any]],
         enable_hotpoint_replication: bool,
     ) -> str:
@@ -179,7 +178,6 @@ class CreateStealthOrderRequest:
     max_order_replacements: Optional[int] = None
     target_movement: float = 0.002
     target_movement_type: TargetMovementType = TargetMovementType.PERCENTAGE
-    allow_partial_fills: bool = True
     anchor_repricing_policy: Optional[Mapping[str, Any]] = None
     enable_hotpoint_replication: bool = False
 
@@ -359,7 +357,6 @@ class ExecutionCore:
             max_order_replacements=request.max_order_replacements,
             target_movement=request.target_movement,
             target_movement_type=request.target_movement_type.value,
-            allow_partial_fills=request.allow_partial_fills,
             anchor_repricing_policy=(
                 deepcopy(dict(request.anchor_repricing_policy))
                 if request.anchor_repricing_policy is not None

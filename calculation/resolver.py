@@ -175,7 +175,7 @@ def resolve_cumulative_filled(order: Dict[str, Any]) -> float:
 
     This function is intentionally separate from ``resolve_order_size`` because
     that function prioritises ``leaves_quantity`` (remaining), which is incorrect
-    for computing partial-fill progress watermarks.
+    for computing factual cumulative-fill progress watermarks.
 
     Args:
         order: Order dictionary from a Coinbase WebSocket OPEN or UPDATE event.
@@ -232,37 +232,6 @@ def resolve_remaining_size(order: Dict[str, Any]) -> float:
         return safe_float(leaves_raw, default=0.0)
 
     return safe_float(order.get("base_size") or order.get("size"), default=0.0)
-
-
-def resolve_partial_fill_delta(
-    current_cumulative: float,
-    last_watermark: float,
-) -> float:
-    """Compute the new fill quantity since the last recorded watermark.
-
-    Enforces monotonicity: returns 0.0 if ``current_cumulative`` has not
-    advanced beyond ``last_watermark``, guarding against out-of-order or
-    duplicate WebSocket events.
-
-    Args:
-        current_cumulative: Latest ``cumulative_quantity`` from the exchange.
-        last_watermark:     The last ``cumulative_quantity`` that was acted on,
-                            stored in ``_partial_fill_state`` / DB.
-
-    Returns:
-        The non-negative delta (new fill since last watermark), or 0.0 if no
-        advancement.
-
-    Examples:
-        >>> resolve_partial_fill_delta(1.5, 1.0)
-        0.5
-        >>> resolve_partial_fill_delta(1.0, 1.0)
-        0.0
-        >>> resolve_partial_fill_delta(0.9, 1.0)   # out-of-order / duplicate
-        0.0
-    """
-    delta = current_cumulative - last_watermark
-    return delta if delta > 0.0 else 0.0
 
 
 def extract_order_price(order: Dict[str, Any]) -> Optional[float]:

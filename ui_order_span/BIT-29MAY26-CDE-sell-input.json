@@ -24,7 +24,6 @@
       "max_order_replacements": 10,
       "target_movement": 0.0014,
       "target_movement_type": "P",
-      "allow_partial_fills": true,
       "anchor_repricing_policy": {
         "enabled": true,
         "reference_price_source": "top_of_book",

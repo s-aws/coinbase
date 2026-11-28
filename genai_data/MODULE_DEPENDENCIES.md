@@ -103,8 +103,9 @@ helpers with its explicit client. Existing SQL, locks, transaction scopes,
 call ordering, memory-publication ordering, and failure policies are unchanged.
 The invalid adoption paths, dead dynamic duplicate probe, phantom
 `order_child` diagnostics, and their unsupported tools are removed rather than
-converted into a second hierarchy or persistence path. Partial-fill and
-hotpoint persistence remain assigned to stages 5.4C.4 and 5.4C.5.
+converted into a second hierarchy or persistence path. Factual execution-
+progress persistence requires a reviewed redesign before stage 5.4C.4;
+hotpoint persistence remains assigned to stage 5.4C.5.
 The frozen totals are 10 reverse imports, zero runtime import cycles, 29 broad
 constructor capabilities, and seven reflection signatures.
 

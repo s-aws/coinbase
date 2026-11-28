@@ -120,7 +120,6 @@ _EXPORT_FIELDS = (
     "max_order_replacements",
     "target_movement",
     "target_movement_type",
-    "allow_partial_fills",
     "anchor_repricing_policy_json",  # → anchor_repricing_policy
     "enable_hotpoint_replication",
 )
@@ -589,7 +588,6 @@ def _create_stealth_order_request(
         max_order_replacements=order.get("max_order_replacements"),
         target_movement=float(order.get("target_movement", 0.002)),
         target_movement_type=TargetMovementType(target_type),
-        allow_partial_fills=bool(order.get("allow_partial_fills", True)),
         anchor_repricing_policy=order.get("anchor_repricing_policy"),
         enable_hotpoint_replication=bool(
             order.get("enable_hotpoint_replication", False)
@@ -944,10 +942,6 @@ async def _rpc_stealth_export(
             if parent_row.get("max_order_replacement") is not None:
                 serialized["max_order_replacements"] = int(
                     parent_row["max_order_replacement"]
-                )
-            if parent_row.get("allow_partial_fills") is not None:
-                serialized["allow_partial_fills"] = bool(
-                    parent_row["allow_partial_fills"]
                 )
             if parent_row.get("enable_hotpoint_replication") is not None:
                 serialized["enable_hotpoint_replication"] = bool(

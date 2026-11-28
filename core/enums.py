@@ -534,11 +534,6 @@ class EventStreamType(str, Enum):
     ORDER_SUBMITTED               = "order_submitted"
     STEALTH_REVEALED              = "stealth_revealed"
     STEALTH_FOLLOW_UP_CREATED     = "stealth_follow_up_created"
-    PARTIAL_FILL_DETECTED         = "partial_fill_detected"
-    PARTIAL_FILL_PROGRESS_UPDATED = "partial_fill_progress_updated"
-    PARTIAL_FILL_FOLLOW_UP_QUEUED = "partial_fill_follow_up_queued"
-    PARTIAL_FILL_BELOW_MIN        = "partial_fill_below_min_accumulated"
-    PARTIAL_FILL_FINALIZED        = "partial_fill_finalized"
 
 
 class ChannelType(str, Enum):

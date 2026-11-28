@@ -17,9 +17,7 @@ import pytest
 
 import dashboard_server
 from core.enums import OrderStatus, UserFeedPhase
-from tests.unit.test_partial_fill_followups import (
-    _build_engine_for_partial_fill_tests,
-)
+from tests.order_engine_support import build_order_engine_test_double
 
 
 pytestmark = pytest.mark.regression
@@ -357,7 +355,7 @@ def test_dashboard_retains_active_orders_and_bounds_terminal_history(monkeypatch
 def test_duplicate_delivery_of_100_cancellations_creates_one_follow_up_per_root():
     """Replay the historical three-socket cancellation fanout in one burst."""
 
-    engine = _build_engine_for_partial_fill_tests()
+    engine = build_order_engine_test_double()
     engine.logging_flags = {
         log_type: False for log_type in engine.logging_flags
     }
@@ -378,7 +376,6 @@ def test_duplicate_delivery_of_100_cancellations_creates_one_follow_up_per_root(
         }
         engine.orderbook.child_order_ids[placement] = root
         engine.orderbook.parent_order_ids[root] = {
-            "allow_partial_fills": False,
             "orders": [placement],
             "target_movement": {"movement": 0.001, "type": "P"},
             "max_order_replacement": 1,

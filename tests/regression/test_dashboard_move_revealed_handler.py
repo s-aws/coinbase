@@ -352,7 +352,6 @@ def _make_real_manager_with_revealed_order(stealth_order_id: str = "sid_smoke"):
         "anchor_repricing_policy_json": {"enabled": True},
         "revealed_orders": [{"reveal_number": 1, "placed_order_id": "old_placement"}],
         "max_order_replacements": 0,
-        "allow_partial_fills": False,
     }
     return mgr, order
 

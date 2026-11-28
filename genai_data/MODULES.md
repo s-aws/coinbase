@@ -136,7 +136,7 @@ Responsibilities:
 - atomic exact-placement plus durable execution-owner status projection, with
   lineage/self-ownership guards and accepted-index cross-checking; failed guards
   pause and suppress origination without suppressing factual fill/audit ingest
-- follow-up creation (filled/cancelled and partial-fill paths)
+- follow-up creation for filled/cancelled terminal paths
 - fill progress delta ingestion and persistence fan-out
 - ownership classification (`local`, `external`, `unknown`)
 - order/position/status/log/ticker/spread publication through an injected

@@ -315,12 +315,8 @@ def test_root_threshold_edit_updates_initial_and_derived_hidden_children():
 
 
 @pytest.mark.regression
-def test_full_and_partial_fill_paths_delegate_condition_derivation():
-    partial_source = inspect.getsource(
-        OrderEngine._create_partial_fill_follow_up
-    )
-    full_source = inspect.getsource(OrderEngine.handle_filled_order)
+def test_full_fill_path_delegates_condition_derivation():
+    source = inspect.getsource(OrderEngine.handle_filled_order)
 
-    for source in (partial_source, full_source):
-        assert "follow_up_reveal_condition" not in source
-        assert '"price_threshold"] = float(follow_up_price)' not in source
+    assert "follow_up_reveal_condition" not in source
+    assert '"price_threshold"] = float(follow_up_price)' not in source

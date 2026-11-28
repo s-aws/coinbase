@@ -247,7 +247,6 @@ Many important behaviors are configured per order, not globally.
 - `target_movement`
 - `target_movement_type`
 - `max_order_replacement`
-- `allow_partial_fills`
 
 ### Stealth order config (`stealth_orders` row)
 - `reveal_condition_json`

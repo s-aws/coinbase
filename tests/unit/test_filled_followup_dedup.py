@@ -27,7 +27,6 @@ def _build_engine() -> OrderEngine:
         "target_movement_type": "P",
         "max_order_replacement": 11,
         "current_order_replacement": 0,
-        "allow_partial_fills": False,
     }
 
     subscription = Mock()

@@ -57,9 +57,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from core.enums import FollowUpKind, StealthOrderStatus
-from tests.unit.test_partial_fill_followups import (
-    _build_engine_for_partial_fill_tests,
-)
+from tests.order_engine_support import build_order_engine_test_double
 
 
 # ---------------------------------------------------------------------------
@@ -72,10 +70,9 @@ def test_register_child_order_rejects_none_child_without_burning_slot():
     """Passing ``None`` must not consume a replacement slot, must not
     pollute ``orders``/``child_order_ids``, and must not call into the
     DB increment helper."""
-    engine = _build_engine_for_partial_fill_tests()
+    engine = build_order_engine_test_double()
     parent_id = "p-guard"
     engine.orderbook.parent_order_ids[parent_id] = {
-        "allow_partial_fills": False,
         "orders": [],
         "target_movement": {"movement": 0.001, "type": "P"},
         "max_order_replacement": 1,
@@ -119,7 +116,6 @@ def _wire_cancel_path(
     # orderbook so _is_external_order returns False.
     engine.orderbook.child_order_ids[placement_uuid] = stealth_root_id
     engine.orderbook.parent_order_ids[stealth_root_id] = {
-        "allow_partial_fills": False,
         "orders": [placement_uuid],
         "target_movement": {"movement": 0.001, "type": "P"},
         "max_order_replacement": max_replacements,
@@ -165,7 +161,7 @@ def _wire_cancel_path(
 
 @pytest.mark.regression
 def test_pending_move_executes_only_for_the_cancelled_root():
-    engine = _build_engine_for_partial_fill_tests()
+    engine = build_order_engine_test_double()
     root_id = "a9d4090c-d5e2-4383-a0b8-80805d0210d6"
     engine.orderbook.parent_order_ids[root_id] = {
         "orders": [],
@@ -195,7 +191,7 @@ def test_pending_move_executes_only_for_the_cancelled_root():
 
 @pytest.mark.regression
 def test_child_cancellation_cannot_consume_the_roots_pending_move():
-    engine = _build_engine_for_partial_fill_tests()
+    engine = build_order_engine_test_double()
     root_id = "f20ea96c-77dc-41e8-99c9-083cecefe818"
     child_id = "d2519387-1365-4ff8-9a93-c0379e827bf4"
     engine.orderbook.parent_order_ids[root_id] = {
@@ -219,7 +215,7 @@ def test_cancel_followup_passes_stealth_order_id_not_placement_uuid():
     ``stealth_order_id``, never by the placement uuid that was just
     cancelled. Pre-fix, the placement uuid leaked through and caused
     silent ``None`` returns."""
-    engine = _build_engine_for_partial_fill_tests()
+    engine = build_order_engine_test_double()
     placement_uuid = "78f22189-eb33-4768-91c7-6da14cd3116b"
     stealth_root_id = "a853db8e-b3bc-43c4-8901-d0a80e0f7179"
 
@@ -274,7 +270,7 @@ def test_cancel_followup_none_return_does_not_register_phantom_child():
     cancel branch must NOT call ``register_child_order`` (which would
     burn a replacement slot on a phantom). The follow-up processing
     flag must be released so a retry path stays open."""
-    engine = _build_engine_for_partial_fill_tests()
+    engine = build_order_engine_test_double()
     placement_uuid = "placement-xyz"
     stealth_root_id = "root-xyz"
 
@@ -329,7 +325,7 @@ def test_cancel_followup_none_return_does_not_register_phantom_child():
 
 @pytest.mark.regression
 def test_cancel_followup_waits_for_terminal_execution_persistence():
-    engine = _build_engine_for_partial_fill_tests()
+    engine = build_order_engine_test_double()
     placement_uuid = "placement-persistence-failure"
     stealth_root_id = "root-persistence-failure"
 
@@ -372,7 +368,7 @@ def test_cancel_followup_waits_for_terminal_execution_persistence():
 
 @pytest.mark.regression
 def test_cancel_followup_exception_releases_replacement_slot():
-    engine = _build_engine_for_partial_fill_tests()
+    engine = build_order_engine_test_double()
     placement_uuid = "88f22189-eb33-4768-91c7-6da14cd3116b"
     stealth_root_id = "c853db8e-b3bc-43c4-8901-d0a80e0f7179"
 
@@ -424,7 +420,7 @@ def test_cancel_followup_exception_releases_replacement_slot():
 def test_cancel_followup_respects_exhausted_replacement_cap():
     """A confirmed cancellation records terminal stealth truth but cannot
     create another child after the root replacement budget is exhausted."""
-    engine = _build_engine_for_partial_fill_tests()
+    engine = build_order_engine_test_double()
     placement_uuid = "98f22189-eb33-4768-91c7-6da14cd3116b"
     stealth_root_id = "b853db8e-b3bc-43c4-8901-d0a80e0f7179"
 

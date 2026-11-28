@@ -26,7 +26,6 @@ an explicit user request.
 | [test_fill_ledger_append_derived.py](unit/test_fill_ledger_append_derived.py) | 5 | Unit tests for FillLedgerRepository.append_derived_fill. |
 | [test_fill_reconciler.py](unit/test_fill_reconciler.py) | 8 | Unit tests for FillReconciler — Step 5 of the WS-derived-fill design plan. |
 | [test_filled_followup_dedup.py](unit/test_filled_followup_dedup.py) | 1 | Unit test proving duplicate FILLED events do not create duplicate follow-up orders. |
-| [test_filled_followup_partial_size_adjustment.py](unit/test_filled_followup_partial_size_adjustment.py) | 2 | Unit tests for FILLED follow-up sizing when partial follow-ups already exist. |
 | [test_generate_order_ladder_random.py](unit/test_generate_order_ladder_random.py) | 15 | Unit tests for genai_tools.generate_order_ladder random expansion. |
 | [test_models.py](unit/test_models.py) | 19 | Unit tests for data models and state management. |
 | [test_order_calculator.py](unit/test_order_calculator.py) | 19 | Unit tests for OrderCalculator business logic. |
@@ -36,10 +35,10 @@ an explicit user request.
 | [test_order_id_and_followup_rules.py](unit/test_order_id_and_followup_rules.py) | 3 | Unit tests for order ID contracts and stealth follow-up invariants. |
 | [test_stealth_lifecycle_hooks.py](unit/test_stealth_lifecycle_hooks.py) | 6 | Contracts for the retained best-effort stealth lifecycle audit registry. |
 | [test_order_moves.py](unit/test_order_moves.py) | 25 | Tests for the order move mechanism. |
-| [test_order_progress_tracker.py](unit/test_order_progress_tracker.py) | 11 | Unit tests for business.order_progress.OrderProgressTracker. |
+| [test_order_progress_pipeline.py](unit/test_order_progress_pipeline.py) | 5 | Unit coverage for factual WebSocket-derived order progress accounting. |
+| [test_order_progress_tracker.py](unit/test_order_progress_tracker.py) | 9 | Unit tests for business.order_progress.OrderProgressTracker. |
 | [test_orderbook_v2.py](unit/test_orderbook_v2.py) | 56 | Unit tests for the v2 :mod:core.orderbook module. |
 | [test_parent_order_race_condition.py](unit/test_parent_order_race_condition.py) | 3 | Test for duplicate parent order insertion race condition fix. |
-| [test_partial_fill_followups.py](unit/test_partial_fill_followups.py) | 13 | Unit tests for the OrderEngine WS-derived progress pipeline. |
 | [test_placement_response.py](unit/test_placement_response.py) | 14 | Unit tests for the pure exchange-placement response classifier. |
 | [test_product_type_profitability_fix.py](unit/test_product_type_profitability_fix.py) | 8 | Regression tests for product-type-aware profitability validation (Option A). |
 | [test_profit_validator.py](unit/test_profit_validator.py) | 5 | Unit tests for ProfitValidator shared target-to-price helpers. |
@@ -111,13 +110,12 @@ an explicit user request.
 | [test_nonmanager_price_boundaries.py](regression/test_nonmanager_price_boundaries.py) | 4 | Regression coverage for exchange-bound prices outside the stealth manager. |
 | [test_operator_cancel_dashboard.py](regression/test_operator_cancel_dashboard.py) | 6 | Operator commands retain cancellation truth until exchange confirmation. |
 | [test_operator_cancel_deletion_guards.py](regression/test_operator_cancel_deletion_guards.py) | 2 | Destructive cleanup keeps durable cancellation and parent recovery evidence. |
-| [test_operator_cancel_followups.py](regression/test_operator_cancel_followups.py) | 9 | An accepted project cancel stops new automation, not exchange accounting. |
+| [test_operator_cancel_followups.py](regression/test_operator_cancel_followups.py) | 8 | An accepted project cancel stops new automation, not exchange accounting. |
 | [test_operator_cancel_lifecycle.py](regression/test_operator_cancel_lifecycle.py) | 15 | Intentional stealth cancellation stops automation without losing venue truth. |
 | [test_operator_protocol.py](regression/test_operator_protocol.py) | 25 | Complete operator JSON-RPC contracts, producer recovery, response-first bootstrap notification gating and catch-up, correlation, discriminants, formats, and backup versions. |
 | [test_order_id_regression.py](regression/test_order_id_regression.py) | 3 | Regression guards for critical order ID and hierarchy behavior. |
 | [test_parent_child_strategy_authority.py](regression/test_parent_child_strategy_authority.py) | 7 | Root-owned strategy definitions remain distinct from child execution ownership. |
 | [test_parent_row_before_ws_delta.py](regression/test_parent_row_before_ws_delta.py) | 6 | Regression: order_parent row must exist BEFORE _process_ws_order_delta. |
-| [test_partial_fill_follow_up_atomic_claim.py](regression/test_partial_fill_follow_up_atomic_claim.py) | 4 | Regression: 2026-04-29 duplicate-buy / over-buy incident. |
 | [test_per_side_mandatory_fee.py](regression/test_per_side_mandatory_fee.py) | 7 | Regression: Coinbase Derivatives per-side mandatory fee schedule. |
 | [test_place_limit_order_returns_dict.py](regression/test_place_limit_order_returns_dict.py) | 7 | Regression: CoinbaseClient.place_limit_order must return the SDK's |
 | [test_placement_response_truth.py](regression/test_placement_response_truth.py) | 2 | Regression guards for false-positive REST placement success. |
@@ -133,7 +131,7 @@ an explicit user request.
 | [test_quantize_to_increment.py](regression/test_quantize_to_increment.py) | 11 | Regression tests for the canonical quantize_to_increment. |
 | [test_reconciler_schema.py](regression/test_reconciler_schema.py) | 6 | Schema smoke test for runtime-reconciler SQL. |
 | [test_redundant_public_ticker_fanout.py](regression/test_redundant_public_ticker_fanout.py) | 1 | Regression guard for redundant public websocket ticker fan-out. |
-| [test_replacement_slot_atomic_claim.py](regression/test_replacement_slot_atomic_claim.py) | 7 | Regression: replacement-cap atomic claim + partial-fill bypass. |
+| [test_replacement_slot_atomic_claim.py](regression/test_replacement_slot_atomic_claim.py) | 6 | Regression coverage for replacement-cap atomic claims. |
 | [test_repricing_policy.py](regression/test_repricing_policy.py) | 14 | Regression: RepricingPolicy dataclass + static-source guard. |
 | [test_reveal_condition_price_tracking.py](regression/test_reveal_condition_price_tracking.py) | 13 | Repricing offsets follow operator edits and identify each composite field. |
 | [test_reveal_pricing_policy_post_only.py](regression/test_reveal_pricing_policy_post_only.py) | 7 | Regression: RevealPricingPolicy.implies_post_only is the single |

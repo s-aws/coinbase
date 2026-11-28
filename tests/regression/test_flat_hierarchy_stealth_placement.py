@@ -119,15 +119,14 @@ def test_order_engine_register_child_order_uses_resolver() -> None:
 
     src = inspect.getsource(OrderEngine)
 
-    # All three follow-up register sites must compute root via the resolver.
-    # Match both single-line and multi-line forms (the partial-fill site
-    # passes ``bypass_replacement_cap=True`` and is wrapped multi-line).
+    # Both terminal follow-up register sites must compute root via the resolver.
+    # Match both single-line and multi-line forms.
     follow_up_call_args = re.findall(
         r"register_child_order\(\s*stealth_follow_up_id\s*,\s*(\w+)\s*[,)]",
         src,
     )
-    assert len(follow_up_call_args) >= 3, (
-        f"Expected at least 3 register_child_order(stealth_follow_up_id, ...) "
+    assert len(follow_up_call_args) >= 2, (
+        f"Expected at least 2 register_child_order(stealth_follow_up_id, ...) "
         f"call sites, found {len(follow_up_call_args)}: {follow_up_call_args}"
     )
 
@@ -141,10 +140,11 @@ def test_order_engine_register_child_order_uses_resolver() -> None:
     )
 
     # And the resolver must actually be invoked in OrderEngine — at least
-    # once for each follow-up site plus once in _register_stealth_placement_under_root.
+    # once for each terminal follow-up site plus once in
+    # _register_stealth_placement_under_root.
     resolver_invocations = src.count("resolve_stealth_chain_root(")
-    assert resolver_invocations >= 4, (
+    assert resolver_invocations >= 3, (
         f"OrderEngine source invokes resolve_stealth_chain_root only "
-        f"{resolver_invocations} time(s). Expected at least 4 (3 follow-up "
+        f"{resolver_invocations} time(s). Expected at least 3 (2 follow-up "
         f"register sites + _register_stealth_placement_under_root)."
     )

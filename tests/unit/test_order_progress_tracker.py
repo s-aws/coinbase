@@ -6,8 +6,6 @@ Pure-logic tests — no DB. Persistence integration is covered in step 4.
 import threading
 from math import isclose
 
-import pytest
-
 from business.order_progress import OrderProgressTracker, OrderSnapshotDelta
 from core.enums import OrderStatus
 
@@ -160,35 +158,6 @@ def test_finalize_drops_state_and_lock():
 
 
 # ---------------------------------------------------------------------------
-# Carry math (partial-fill follow-ups)
-# ---------------------------------------------------------------------------
-
-
-def test_consume_carry_units_subtracts_min_order_size():
-    tracker = OrderProgressTracker(min_order_size_resolver=lambda _pid: 1.0)
-    tracker.ingest(_evt(cumulative_quantity="3.0", filled_value="234000",
-                        total_fees="0.6", number_of_fills=1, leaves_quantity="2"))
-    record_before = tracker.get_record("coid-1")
-    assert isclose(record_before.carry_remainder_qty, 3.0)
-    assert record_before.min_order_size == 1.0
-
-    tracker.consume_carry_units("coid-1", units=2)
-
-    record_after = tracker.get_record("coid-1")
-    assert isclose(record_after.carry_remainder_qty, 1.0)
-    assert record_after.partial_follow_ups_created == 2
-
-
-def test_consume_carry_units_clamps_at_zero():
-    tracker = OrderProgressTracker(min_order_size_resolver=lambda _pid: 1.0)
-    tracker.ingest(_evt(cumulative_quantity="1.0", filled_value="78000",
-                        total_fees="0.2", number_of_fills=1, leaves_quantity="4"))
-    tracker.consume_carry_units("coid-1", units=99)
-    record = tracker.get_record("coid-1")
-    assert record.carry_remainder_qty == 0.0
-
-
-# ---------------------------------------------------------------------------
 # Concurrency
 # ---------------------------------------------------------------------------
 
@@ -230,18 +199,14 @@ def test_hydrate_restores_records_for_active_orders():
         "product_id": "BTC-USDC",
         "side": "BUY",
         "original_order_size": "1.0",
-        "min_order_size": "0.01",
         "last_cumulative_qty_processed": "0.5",
-        "carry_remainder_qty": "0.0",
         "last_number_of_fills_seen": 3,
         "last_completion_pct_seen": "50",
-        "partial_follow_ups_created": 5,
     }]
     tracker.hydrate(rows)
     record = tracker.get_record("coid-X")
     assert record is not None
     assert isclose(record.last_cumulative_qty_processed, 0.5)
-    assert record.partial_follow_ups_created == 5
 
     # After hydration, an event at the same cumulative must be a no-op.
     assert tracker.ingest(_evt(
