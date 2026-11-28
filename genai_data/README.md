@@ -42,6 +42,8 @@ This is a multithreaded Coinbase trading engine with:
 - Instance-owned authenticated feed sequencing and bounded keyed dispatch
   (`core/user_feed_processor.py`).
 - Parent/child order lifecycle management under a strict flat hierarchy.
+- Restart-idempotent filled/cancelled follow-up decisions with atomic managed
+  child, lineage, and cancellation-budget persistence.
 - Stealth orders with condition-based reveal, anchor repricing/rearm, manual Rehide, intentional Cancel, and move-revealed flows.
 - Runtime lifecycle control (`STARTING`, `RUNNING`, transitional `PAUSING`, `PAUSED`, `DRAINING`, `STOPPED`) via `core/runtime_controller.py`.
 - Startup and periodic reconciliation against exchange truth (`core/startup_reconciler.py`, `core/periodic_reconciler.py`).
@@ -64,6 +66,8 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
 
 - Internal tracking uses `client_order_id`; `order_id` is exchange-facing only.
 - Child orders always link to the original parent (flat hierarchy).
+- Terminal follow-up identity is `(source placement client_order_id,
+  FollowUpKind)`; process-local claims are not durable completion evidence.
 - Children are independent execution units, not independent strategy
   definitions; editable strategy authority remains at the flat-chain root.
 - Stealth local state must match live exchange reality: hidden/pending/triggered orders have no active Coinbase placement; revealed orders may have one until cancellation, fill, move/reprice, or reconciliation accounts for it. Intentional local CANCELLED is an automation stop and may retain pending exchange exposure.
@@ -92,8 +96,9 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
   transport; it receives runtime dependencies from `main.py` and is not a
   standalone process entrypoint.
 - `core/order_engine.py` - event ingestion, order lifecycle, follow-up logic.
-- `core/execution_ports.py` - narrow projection and hook capabilities injected
-  by `main.py`, plus explicit no-op adapters for deliberately isolated use.
+- `core/execution_ports.py` - narrow persistence, projection, and hook
+  capabilities injected by `main.py`, plus explicit hook/projection no-ops for
+  deliberately isolated use.
 - `core/execution_core.py` - transport-neutral application shell. Its current
   stages expose typed runtime status/pause/resume, detached active stealth
   queries, and six atomic originating strategy commands used by the dashboard.
@@ -145,4 +150,4 @@ rebuilt using `codex_repo_graph/ENTRYPOINT.md`.
 
 ---
 
-Last reconciled with checkout: 2026-11-27
+Last reconciled with checkout: 2026-11-28

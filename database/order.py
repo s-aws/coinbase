@@ -12,13 +12,20 @@ from database.database import PostgresDB
 from typing import Dict, List, Any, Optional, Sequence
 from core.constants import DEFAULT_MAX_ORDER_REPLACEMENT, get_local_now
 from core.enums import (
+    FollowUpKind,
     FollowUpRevealDirection,
     ManualMoveCommitOutcome,
     StealthLifecycleEvent,
     StealthOrderStatus,
+    TerminalFollowUpDecision,
 )
 from core.exceptions import DatabaseConnectionError, OrderPersistenceError, DatabaseTransactionError
-from core.models import ManualMoveCommitResult
+from core.models import (
+    ManualMoveCommitResult,
+    TerminalFollowUpChildIntent,
+    TerminalFollowUpCommitResult,
+    TerminalFollowUpOrigin,
+)
 
 logger = get_logger("OrderDB")
 DB_CLIENT: PostgresDB = PostgresDB()
@@ -232,6 +239,110 @@ def create_stealth_orders_table(
         print("stealth_orders table done.")
 
 
+def create_terminal_follow_up_decisions_table(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> None:
+    """Create the durable first-decision ledger for terminal follow-ups."""
+
+    query = f"""
+    CREATE TABLE IF NOT EXISTS terminal_follow_up_decisions (
+        source_client_order_id VARCHAR(40) NOT NULL,
+        follow_up_kind VARCHAR(16) NOT NULL,
+        source_exchange_order_id VARCHAR(64),
+        source_stealth_order_id UUID,
+        root_client_order_id VARCHAR(40) NOT NULL,
+        decision VARCHAR(64) NOT NULL,
+        follow_up_client_order_id UUID UNIQUE,
+        root_replacement_count INTEGER,
+        decision_context JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (source_client_order_id, follow_up_kind),
+        CHECK (follow_up_kind IN (
+            '{FollowUpKind.FILLED.value}',
+            '{FollowUpKind.CANCELLED.value}'
+        )),
+        CHECK (decision IN (
+            '{TerminalFollowUpDecision.CHILD_CREATED.value}',
+            '{TerminalFollowUpDecision.POLICY_DISABLED.value}',
+            '{TerminalFollowUpDecision.OPERATOR_STOPPED.value}',
+            '{TerminalFollowUpDecision.EXTERNAL_ORDER.value}',
+            '{TerminalFollowUpDecision.UNPROFITABLE.value}',
+            '{TerminalFollowUpDecision.REPLACEMENT_CAP_EXHAUSTED.value}',
+            '{TerminalFollowUpDecision.ROOT_MOVED.value}'
+        )),
+        CHECK (
+            (decision = '{TerminalFollowUpDecision.CHILD_CREATED.value}'
+             AND follow_up_client_order_id IS NOT NULL)
+            OR
+            (decision <> '{TerminalFollowUpDecision.CHILD_CREATED.value}'
+             AND follow_up_client_order_id IS NULL)
+        )
+    );
+    """
+    client = db_client if db_client is not None else DB_CLIENT
+    with client.get_cursor() as cursor:
+        cursor.execute(query)
+        print("terminal_follow_up_decisions table done.")
+
+
+_INSERT_STEALTH_ORDER_SQL = """
+INSERT INTO stealth_orders
+   (stealth_order_id, product_id, side, total_size, remaining_size,
+    limit_price, status, reveal_condition_type, reveal_condition_json,
+    reveal_pricing_policy, follow_up_reveal_direction,
+    sizing_strategy_json, reason, notes, parent_order_id,
+    anchor_repricing_policy_json, anchor_repricing_state_json,
+    failure_reason)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+        %s, %s, %s, %s, %s)
+"""
+
+
+def _stealth_order_insert_params(
+    *,
+    stealth_order_id: str,
+    product_id: str,
+    side: str,
+    total_size: float,
+    remaining_size: float,
+    limit_price: float,
+    status: str,
+    reveal_condition_type: str,
+    reveal_condition_json: str,
+    reveal_pricing_policy: str,
+    follow_up_reveal_direction: str,
+    sizing_strategy_json: str,
+    reason: str,
+    notes: str,
+    parent_order_id: Optional[str],
+    anchor_repricing_policy_json: str,
+    anchor_repricing_state_json: str,
+    failure_reason: Optional[str],
+) -> tuple[Any, ...]:
+    return (
+        stealth_order_id,
+        product_id,
+        side,
+        total_size,
+        remaining_size,
+        limit_price,
+        status,
+        reveal_condition_type,
+        reveal_condition_json,
+        reveal_pricing_policy,
+        follow_up_reveal_direction,
+        sizing_strategy_json,
+        reason,
+        notes,
+        parent_order_id,
+        anchor_repricing_policy_json,
+        anchor_repricing_state_json,
+        failure_reason,
+    )
+
+
 def insert_stealth_order(
     *,
     stealth_order_id: str,
@@ -258,34 +369,26 @@ def insert_stealth_order(
 
     client = db_client if db_client is not None else DB_CLIENT
     rows_affected = client.execute_update(
-        """INSERT INTO stealth_orders
-           (stealth_order_id, product_id, side, total_size, remaining_size,
-            limit_price, status, reveal_condition_type, reveal_condition_json,
-            reveal_pricing_policy, follow_up_reveal_direction,
-            sizing_strategy_json, reason, notes, parent_order_id,
-            anchor_repricing_policy_json, anchor_repricing_state_json,
-            failure_reason)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                   %s, %s, %s, %s, %s)""",
-        (
-            stealth_order_id,
-            product_id,
-            side,
-            total_size,
-            remaining_size,
-            limit_price,
-            status,
-            reveal_condition_type,
-            reveal_condition_json,
-            reveal_pricing_policy,
-            follow_up_reveal_direction,
-            sizing_strategy_json,
-            reason,
-            notes,
-            parent_order_id,
-            anchor_repricing_policy_json,
-            anchor_repricing_state_json,
-            failure_reason,
+        _INSERT_STEALTH_ORDER_SQL,
+        _stealth_order_insert_params(
+            stealth_order_id=stealth_order_id,
+            product_id=product_id,
+            side=side,
+            total_size=total_size,
+            remaining_size=remaining_size,
+            limit_price=limit_price,
+            status=status,
+            reveal_condition_type=reveal_condition_type,
+            reveal_condition_json=reveal_condition_json,
+            reveal_pricing_policy=reveal_pricing_policy,
+            follow_up_reveal_direction=follow_up_reveal_direction,
+            sizing_strategy_json=sizing_strategy_json,
+            reason=reason,
+            notes=notes,
+            parent_order_id=parent_order_id,
+            anchor_repricing_policy_json=anchor_repricing_policy_json,
+            anchor_repricing_state_json=anchor_repricing_state_json,
+            failure_reason=failure_reason,
         ),
     )
     if isinstance(rows_affected, int):
@@ -945,6 +1048,66 @@ def create_stealth_order_lifecycle_history_table(
         print("stealth_order_lifecycle_history table done.")
 
 
+_INSERT_ORDER_PARENT_SQL = """
+INSERT INTO order_parent (
+    client_order_id,
+    product_id,
+    side,
+    size,
+    price,
+    status,
+    target_movement,
+    target_movement_type,
+    max_order_replacement,
+    current_order_replacement,
+    parent_order_id,
+    execution_owner_client_order_id,
+    enable_hotpoint_replication,
+    auto_placed_by_hotpoint,
+    externally_created
+)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+RETURNING id
+"""
+
+
+def _order_parent_insert_params(
+    *,
+    client_order_id: str,
+    product_id: str,
+    side: str,
+    size: float,
+    price: float,
+    status: str,
+    target_movement: float,
+    target_movement_type: str,
+    max_order_replacement: int,
+    current_order_replacement: int,
+    parent_order_id: Optional[str],
+    execution_owner_client_order_id: Optional[str],
+    enable_hotpoint_replication: bool,
+    auto_placed_by_hotpoint: bool,
+    externally_created: bool,
+) -> tuple[Any, ...]:
+    return (
+        client_order_id,
+        product_id,
+        side,
+        size,
+        price,
+        status,
+        target_movement,
+        target_movement_type,
+        int(max_order_replacement),
+        int(current_order_replacement),
+        parent_order_id,
+        execution_owner_client_order_id,
+        bool(enable_hotpoint_replication),
+        bool(auto_placed_by_hotpoint),
+        bool(externally_created),
+    )
+
+
 def insert_order_parent(
     client_order_id: str,
     product_id: str,
@@ -1013,47 +1176,26 @@ def insert_order_parent(
         logger.info(f"âœ“ Parent order already exists: {client_order_id} (DB ID: {existing_parent['id']})")
         return existing_parent['id']
     
-    query = """
-    INSERT INTO order_parent (
-        client_order_id,
-        product_id,
-        side,
-        size,
-        price,
-        status,
-        target_movement,
-        target_movement_type,
-        max_order_replacement,
-        current_order_replacement,
-        parent_order_id,
-        execution_owner_client_order_id,
-        enable_hotpoint_replication,
-        auto_placed_by_hotpoint,
-        externally_created
-    )
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-    RETURNING id
-    """
-    params = (
-        client_order_id,
-        product_id,
-        side,
-        size,
-        price,
-        status,
-        target_movement,
-        target_movement_type,
-        int(max_order_replacement),
-        int(current_order_replacement),
-        parent_order_id,
-        execution_owner_client_order_id,
-        bool(enable_hotpoint_replication),
-        bool(auto_placed_by_hotpoint),
-        bool(externally_created),
+    params = _order_parent_insert_params(
+        client_order_id=client_order_id,
+        product_id=product_id,
+        side=side,
+        size=size,
+        price=price,
+        status=status,
+        target_movement=target_movement,
+        target_movement_type=target_movement_type,
+        max_order_replacement=max_order_replacement,
+        current_order_replacement=current_order_replacement,
+        parent_order_id=parent_order_id,
+        execution_owner_client_order_id=execution_owner_client_order_id,
+        enable_hotpoint_replication=enable_hotpoint_replication,
+        auto_placed_by_hotpoint=auto_placed_by_hotpoint,
+        externally_created=externally_created,
     )
 
     try:
-        results = client.execute_query(query, params)
+        results = client.execute_query(_INSERT_ORDER_PARENT_SQL, params)
         if results:
             inserted_id = results[0]["id"]
             row_kind = "Child" if parent_order_id else "Root parent"
@@ -1639,6 +1781,505 @@ def increment_order_parent_replacement_count(
 
     logger.warning(f"No parent order found to increment replacement count: {client_order_id}")
     return None
+
+
+_TERMINAL_DECISION_COLUMNS = (
+    "source_client_order_id",
+    "follow_up_kind",
+    "source_exchange_order_id",
+    "source_stealth_order_id",
+    "root_client_order_id",
+    "decision",
+    "follow_up_client_order_id",
+    "root_replacement_count",
+)
+_TERMINAL_DECISION_SELECT = ", ".join(_TERMINAL_DECISION_COLUMNS)
+
+
+def _terminal_decision_row_from_cursor(cursor, row) -> Dict[str, Any]:
+    return dict(zip(_TERMINAL_DECISION_COLUMNS, row))
+
+
+def _terminal_decision_result(
+    row: Dict[str, Any],
+    *,
+    origin: TerminalFollowUpOrigin,
+    replayed: bool,
+) -> TerminalFollowUpCommitResult:
+    stored_exchange_id = row.get("source_exchange_order_id")
+    requested_exchange_id = origin.source_exchange_order_id
+    stored_stealth_id = row.get("source_stealth_order_id")
+    stored_stealth_id = (
+        str(stored_stealth_id) if stored_stealth_id is not None else None
+    )
+    stored_root_id = str(row["root_client_order_id"])
+    identity_conflict = (
+        stored_stealth_id != origin.source_stealth_order_id
+        or stored_root_id != origin.root_client_order_id
+        or (
+            stored_exchange_id is not None
+            and requested_exchange_id is not None
+            and str(stored_exchange_id) != str(requested_exchange_id)
+        )
+    )
+    follow_up_id = row.get("follow_up_client_order_id")
+    replacement_count = row.get("root_replacement_count")
+    return TerminalFollowUpCommitResult(
+        decision=TerminalFollowUpDecision(str(row["decision"])),
+        source_client_order_id=str(row["source_client_order_id"]),
+        follow_up_kind=FollowUpKind(str(row["follow_up_kind"])),
+        root_client_order_id=stored_root_id,
+        follow_up_client_order_id=(
+            str(follow_up_id) if follow_up_id is not None else None
+        ),
+        root_replacement_count=(
+            int(replacement_count) if replacement_count is not None else None
+        ),
+        replayed=replayed,
+        identity_conflict=identity_conflict,
+    )
+
+
+def _terminal_decision_context_json(context: Dict[str, Any]) -> str:
+    return json.dumps(
+        context,
+        default=_json_default_for_db,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
+def _insert_terminal_decision(
+    cursor,
+    *,
+    origin: TerminalFollowUpOrigin,
+    decision: TerminalFollowUpDecision,
+    follow_up_client_order_id: Optional[str],
+    root_replacement_count: Optional[int],
+    context: Dict[str, Any],
+) -> Dict[str, Any]:
+    cursor.execute(
+        f"""
+        INSERT INTO terminal_follow_up_decisions (
+            source_client_order_id,
+            follow_up_kind,
+            source_exchange_order_id,
+            source_stealth_order_id,
+            root_client_order_id,
+            decision,
+            follow_up_client_order_id,
+            root_replacement_count,
+            decision_context
+        )
+        VALUES (%s, %s, %s, %s::uuid, %s, %s, %s::uuid, %s, %s::jsonb)
+        RETURNING {_TERMINAL_DECISION_SELECT}
+        """,
+        (
+            origin.source_client_order_id,
+            origin.follow_up_kind.value,
+            origin.source_exchange_order_id,
+            origin.source_stealth_order_id,
+            origin.root_client_order_id,
+            decision.value,
+            follow_up_client_order_id,
+            root_replacement_count,
+            _terminal_decision_context_json(context),
+        ),
+    )
+    return _terminal_decision_row_from_cursor(cursor, cursor.fetchone())
+
+
+def get_terminal_follow_up_decision(
+    origin: TerminalFollowUpOrigin,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> Optional[TerminalFollowUpCommitResult]:
+    """Return the immutable decision for one exact terminal source, if any."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_query(
+        f"""
+        SELECT {_TERMINAL_DECISION_SELECT}
+          FROM terminal_follow_up_decisions
+         WHERE source_client_order_id = %s
+           AND follow_up_kind = %s
+        """,
+        (origin.source_client_order_id, origin.follow_up_kind.value),
+    )
+    if not rows:
+        return None
+    return _terminal_decision_result(
+        rows[0],
+        origin=origin,
+        replayed=True,
+    )
+
+
+def record_terminal_follow_up_decision(
+    origin: TerminalFollowUpOrigin,
+    decision: TerminalFollowUpDecision,
+    *,
+    context: Dict[str, Any],
+    db_client: Optional[PostgresDB] = None,
+) -> TerminalFollowUpCommitResult:
+    """Persist or replay one final no-child terminal decision."""
+
+    if decision is TerminalFollowUpDecision.CHILD_CREATED:
+        raise ValueError("CHILD_CREATED requires the atomic creation operation")
+
+    client = db_client if db_client is not None else DB_CLIENT
+    source_missing = False
+    try:
+        with client.get_cursor() as cursor:
+            # Every decision contender locks the source row first. This makes
+            # the primary key a durable mutex without holding process state.
+            cursor.execute(
+                """
+                SELECT client_order_id
+                  FROM order_parent
+                 WHERE client_order_id = %s
+                 FOR UPDATE
+                """,
+                (origin.source_client_order_id,),
+            )
+            source_missing = cursor.fetchone() is None
+            if not source_missing:
+                cursor.execute(
+                    f"""
+                    SELECT {_TERMINAL_DECISION_SELECT}
+                      FROM terminal_follow_up_decisions
+                     WHERE source_client_order_id = %s
+                       AND follow_up_kind = %s
+                    """,
+                    (
+                        origin.source_client_order_id,
+                        origin.follow_up_kind.value,
+                    ),
+                )
+                existing = cursor.fetchone()
+                if existing is not None:
+                    return _terminal_decision_result(
+                        _terminal_decision_row_from_cursor(cursor, existing),
+                        origin=origin,
+                        replayed=True,
+                    )
+
+                row = _insert_terminal_decision(
+                    cursor,
+                    origin=origin,
+                    decision=decision,
+                    follow_up_client_order_id=None,
+                    root_replacement_count=None,
+                    context=context,
+                )
+                return _terminal_decision_result(
+                    row,
+                    origin=origin,
+                    replayed=False,
+                )
+    except UniqueViolation:
+        existing = get_terminal_follow_up_decision(origin, db_client=client)
+        if existing is not None:
+            return existing
+        raise
+
+    if source_missing:
+        raise DatabaseTransactionError(
+            "Terminal follow-up source order_parent row was not found",
+            client_order_id=origin.source_client_order_id,
+        )
+    raise DatabaseTransactionError(
+        "Terminal follow-up decision transaction produced no result",
+        client_order_id=origin.source_client_order_id,
+    )
+
+
+def commit_terminal_follow_up_creation(
+    origin: TerminalFollowUpOrigin,
+    child: TerminalFollowUpChildIntent,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> TerminalFollowUpCommitResult:
+    """Atomically create or replay one terminal-originated hidden child."""
+
+    if origin.source_stealth_order_id is None:
+        raise ValueError("Managed terminal creation requires a source stealth ID")
+    if child.parent_order_id != origin.root_client_order_id:
+        raise ValueError("Terminal child must link directly to the source root")
+
+    client = db_client if db_client is not None else DB_CLIENT
+    validation_error: Optional[str] = None
+    try:
+        with client.get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT client_order_id, status, parent_order_id,
+                       execution_owner_client_order_id, externally_created
+                  FROM order_parent
+                 WHERE client_order_id = %s
+                 FOR UPDATE
+                """,
+                (origin.source_client_order_id,),
+            )
+            source_parent = cursor.fetchone()
+            if source_parent is None:
+                validation_error = "source order_parent row was not found"
+            else:
+                cursor.execute(
+                    f"""
+                    SELECT {_TERMINAL_DECISION_SELECT}
+                      FROM terminal_follow_up_decisions
+                     WHERE source_client_order_id = %s
+                       AND follow_up_kind = %s
+                    """,
+                    (
+                        origin.source_client_order_id,
+                        origin.follow_up_kind.value,
+                    ),
+                )
+                existing = cursor.fetchone()
+                if existing is not None:
+                    return _terminal_decision_result(
+                        _terminal_decision_row_from_cursor(cursor, existing),
+                        origin=origin,
+                        replayed=True,
+                    )
+
+            root_parent = None
+            source_stealth = None
+            if validation_error is None:
+                (
+                    persisted_source_id,
+                    source_status,
+                    source_parent_id,
+                    execution_owner_id,
+                    externally_created,
+                ) = source_parent
+                expected_status = origin.follow_up_kind.value.upper()
+                effective_source_root = source_parent_id or persisted_source_id
+                if str(source_status).upper() != expected_status:
+                    validation_error = (
+                        f"source status {source_status!r} does not match "
+                        f"terminal kind {expected_status!r}"
+                    )
+                elif bool(externally_created):
+                    validation_error = "external source cannot create a managed child"
+                elif str(execution_owner_id or "") != origin.source_stealth_order_id:
+                    validation_error = "source execution owner does not match stealth identity"
+                elif str(effective_source_root) != origin.root_client_order_id:
+                    validation_error = "source order does not belong to the requested root"
+
+            if validation_error is None:
+                if origin.root_client_order_id == origin.source_client_order_id:
+                    cursor.execute(
+                        """
+                        SELECT client_order_id, parent_order_id,
+                               max_order_replacement,
+                               current_order_replacement
+                          FROM order_parent
+                         WHERE client_order_id = %s
+                        """,
+                        (origin.root_client_order_id,),
+                    )
+                else:
+                    cursor.execute(
+                        """
+                        SELECT client_order_id, parent_order_id,
+                               max_order_replacement,
+                               current_order_replacement
+                          FROM order_parent
+                         WHERE client_order_id = %s
+                         FOR UPDATE
+                        """,
+                        (origin.root_client_order_id,),
+                    )
+                root_parent = cursor.fetchone()
+                if root_parent is None:
+                    validation_error = "strategy root order_parent row was not found"
+                elif root_parent[1] is not None:
+                    validation_error = "terminal follow-up root is itself linked as a child"
+
+            if validation_error is None:
+                cursor.execute(
+                    """
+                    SELECT stealth_order_id, parent_order_id,
+                           anchor_repricing_state_json
+                      FROM stealth_orders
+                     WHERE stealth_order_id = %s::uuid
+                     FOR UPDATE
+                    """,
+                    (origin.source_stealth_order_id,),
+                )
+                source_stealth = cursor.fetchone()
+                if source_stealth is None:
+                    validation_error = "source stealth order row was not found"
+                else:
+                    persisted_stealth_id, stealth_parent_id, _state = source_stealth
+                    effective_stealth_root = stealth_parent_id or persisted_stealth_id
+                    if str(effective_stealth_root) != origin.root_client_order_id:
+                        validation_error = "source stealth order belongs to another root"
+
+            if validation_error is None:
+                anchor_state = source_stealth[2] or {}
+                current_replacements = int(root_parent[3] or 0)
+                max_replacements = int(root_parent[2] or 0)
+
+                if anchor_state.get("operator_cancel_requested_at"):
+                    row = _insert_terminal_decision(
+                        cursor,
+                        origin=origin,
+                        decision=TerminalFollowUpDecision.OPERATOR_STOPPED,
+                        follow_up_client_order_id=None,
+                        root_replacement_count=None,
+                        context={"reason": "durable_operator_stop_marker"},
+                    )
+                    return _terminal_decision_result(
+                        row,
+                        origin=origin,
+                        replayed=False,
+                    )
+
+                if (
+                    origin.follow_up_kind is FollowUpKind.CANCELLED
+                    and current_replacements >= max_replacements
+                ):
+                    row = _insert_terminal_decision(
+                        cursor,
+                        origin=origin,
+                        decision=(
+                            TerminalFollowUpDecision.REPLACEMENT_CAP_EXHAUSTED
+                        ),
+                        follow_up_client_order_id=None,
+                        root_replacement_count=current_replacements,
+                        context={
+                            "current_order_replacement": current_replacements,
+                            "max_order_replacement": max_replacements,
+                        },
+                    )
+                    return _terminal_decision_result(
+                        row,
+                        origin=origin,
+                        replayed=False,
+                    )
+
+                cursor.execute(
+                    _INSERT_STEALTH_ORDER_SQL,
+                    _stealth_order_insert_params(
+                        stealth_order_id=child.child_client_order_id,
+                        product_id=child.product_id,
+                        side=child.side,
+                        total_size=child.total_size,
+                        remaining_size=child.remaining_size,
+                        limit_price=child.limit_price,
+                        status=StealthOrderStatus.HIDDEN.value,
+                        reveal_condition_type=child.reveal_condition_type,
+                        reveal_condition_json=child.reveal_condition_json,
+                        reveal_pricing_policy=child.reveal_pricing_policy,
+                        follow_up_reveal_direction=(
+                            child.follow_up_reveal_direction
+                        ),
+                        sizing_strategy_json=child.sizing_strategy_json,
+                        reason=child.reason,
+                        notes=child.notes,
+                        parent_order_id=child.parent_order_id,
+                        anchor_repricing_policy_json=(
+                            child.anchor_repricing_policy_json
+                        ),
+                        anchor_repricing_state_json=(
+                            child.anchor_repricing_state_json
+                        ),
+                        failure_reason=None,
+                    ),
+                )
+                cursor.execute(
+                    _INSERT_ORDER_PARENT_SQL,
+                    _order_parent_insert_params(
+                        client_order_id=child.child_client_order_id,
+                        product_id=child.product_id,
+                        side=child.side,
+                        size=child.total_size,
+                        price=child.limit_price,
+                        status=StealthOrderStatus.PENDING.value,
+                        target_movement=child.target_movement,
+                        target_movement_type=child.target_movement_type,
+                        max_order_replacement=0,
+                        current_order_replacement=0,
+                        parent_order_id=child.parent_order_id,
+                        execution_owner_client_order_id=(
+                            child.child_client_order_id
+                        ),
+                        enable_hotpoint_replication=False,
+                        auto_placed_by_hotpoint=False,
+                        externally_created=False,
+                    ),
+                )
+                if cursor.fetchone() is None:
+                    cursor.execute("ROLLBACK")
+                    validation_error = "child order_parent insert returned no row"
+                else:
+                    committed_replacement_count = None
+                    if origin.follow_up_kind is FollowUpKind.CANCELLED:
+                        cursor.execute(
+                            """
+                            UPDATE order_parent
+                               SET current_order_replacement =
+                                   current_order_replacement + 1
+                             WHERE client_order_id = %s
+                            RETURNING current_order_replacement
+                            """,
+                            (origin.root_client_order_id,),
+                        )
+                        count_row = cursor.fetchone()
+                        if count_row is None:
+                            cursor.execute("ROLLBACK")
+                            validation_error = (
+                                "strategy root replacement count update "
+                                "returned no row"
+                            )
+                        else:
+                            committed_replacement_count = int(count_row[0])
+
+                    if validation_error is None:
+                        row = _insert_terminal_decision(
+                            cursor,
+                            origin=origin,
+                            decision=TerminalFollowUpDecision.CHILD_CREATED,
+                            follow_up_client_order_id=(
+                                child.child_client_order_id
+                            ),
+                            root_replacement_count=(
+                                committed_replacement_count
+                            ),
+                            context={
+                                "product_id": child.product_id,
+                                "side": child.side,
+                                "total_size": child.total_size,
+                                "limit_price": child.limit_price,
+                            },
+                        )
+                        return _terminal_decision_result(
+                            row,
+                            origin=origin,
+                            replayed=False,
+                        )
+    except UniqueViolation:
+        existing = get_terminal_follow_up_decision(origin, db_client=client)
+        if existing is not None:
+            return existing
+        raise
+
+    if validation_error is not None:
+        raise DatabaseTransactionError(
+            f"Terminal follow-up creation rejected: {validation_error}",
+            client_order_id=origin.source_client_order_id,
+            stealth_order_id=origin.source_stealth_order_id,
+        )
+    raise DatabaseTransactionError(
+        "Terminal follow-up creation transaction produced no result",
+        client_order_id=origin.source_client_order_id,
+        stealth_order_id=origin.source_stealth_order_id,
+    )
 
 
 def update_order_parent_replacement_config(

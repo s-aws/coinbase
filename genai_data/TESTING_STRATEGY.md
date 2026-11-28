@@ -1,6 +1,6 @@
 # Testing Strategy
 
-Reconciled with the `prod` checkout on 2026-11-26. Current source and tests
+Reconciled with the `prod` checkout on 2026-11-28. Current source and tests
 remain the evidence for runtime behavior.
 
 This project uses pytest with one simple default gate: the complete local
@@ -24,11 +24,11 @@ Run the complete non-external suite sequentially. Tests frequently monkeypatch
 process globals and several tests touch shared files or the test database. This
 repository does not provide a parallel test runner.
 
-## Current Inventory (2026-11-22)
+## Current Inventory (2026-11-28)
 
-- `tests/unit/`: 37 test files
+- `tests/unit/`: 41 test files
 - `tests/integration/`: 7 test files
-- `tests/regression/`: 82 test files
+- `tests/regression/`: 83 test files
 - `tests/e2e/`: 2 test files
 - `tests/external/`: 1 test file
 - `tests/` root: 2 test files
@@ -58,7 +58,9 @@ Examples:
 High-risk bug prevention and invariants.
 Examples include:
 - ID discipline and flat hierarchy
-- follow-up claim and replacement-slot race prevention
+- durable terminal decision replay, independent filled/cancelled namespaces,
+  two-connection cancellation-cap serialization, filled cap bypass, atomic
+  rollback, and post-commit hydration recovery
 - confirmed revealed rearm, manual Rehide, and move/reprice placement safety
 - durable operator cancellation, stopped-source follow-up suppression, and
   guarded deletion of unresolved exposure
@@ -212,6 +214,16 @@ For cancellation/rearm changes, prove that:
 - unresolved exposure stays visible and protected from deletion;
 - bridge/dashboard handlers use the existing canonical lifecycle path.
 
+For ordinary terminal follow-up changes, also prove that:
+
+- the same `(source client_order_id, FollowUpKind)` replays its first decision;
+- filled and cancelled kinds for one source do not suppress each other;
+- concurrent cancelled sources cannot overrun one root replacement budget;
+- child, flat lineage, cancellation count, and decision roll back together;
+- external ownership is durable before the no-follow-up decision; and
+- an unpublishable committed child releases the process-local claim for retry;
+  a publishable decision discards that claim so memory stays bounded.
+
 ## Pre-Merge Checklist
 
 1. Relevant new/updated tests stay simple and outcome-oriented.
@@ -231,4 +243,4 @@ For cancellation/rearm changes, prove that:
 
 ---
 
-Last reconciled with checkout: 2026-11-26
+Last reconciled with checkout: 2026-11-28

@@ -39,7 +39,8 @@ class TestStealthManagerPassesOnlyProductId:
         persistence = inert_stealth_persistence()
         manager = StealthOrderManager(
             stealth_order_persistence=persistence,
-            stealth_parent_persistence=persistence,
+        stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
             profit_validator=Mock(),
         )
         manager.profit_validator.derive_follow_up_price_from_target = Mock(

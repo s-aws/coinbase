@@ -58,7 +58,7 @@ def fresh_runtime_schema(monkeypatch):
 
 
 def test_database_schema_bootstrap_is_complete_and_idempotent():
-    assert len(REQUIRED_TABLES) == 11
+    assert len(REQUIRED_TABLES) == 12
     assert "conditional_orders" not in REQUIRED_TABLES
 
     initialize_database_schema()
@@ -146,6 +146,91 @@ def test_database_schema_bootstrap_is_complete_and_idempotent():
     assert len(command_index) == 1
     assert "UNIQUE INDEX" in command_index[0]["indexdef"]
     assert "manual_move_command_id IS NOT NULL" in command_index[0]["indexdef"]
+
+    terminal_identity_columns = db.execute_query(
+        """
+        SELECT column_name, data_type, is_nullable
+          FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name = 'terminal_follow_up_decisions'
+           AND column_name = ANY(%s)
+         ORDER BY ordinal_position
+        """,
+        ([
+            "source_client_order_id",
+            "follow_up_kind",
+            "source_exchange_order_id",
+            "source_stealth_order_id",
+            "root_client_order_id",
+            "decision",
+            "follow_up_client_order_id",
+        ],),
+    )
+    assert terminal_identity_columns == [
+        {
+            "column_name": "source_client_order_id",
+            "data_type": "character varying",
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "follow_up_kind",
+            "data_type": "character varying",
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "source_exchange_order_id",
+            "data_type": "character varying",
+            "is_nullable": "YES",
+        },
+        {
+            "column_name": "source_stealth_order_id",
+            "data_type": "uuid",
+            "is_nullable": "YES",
+        },
+        {
+            "column_name": "root_client_order_id",
+            "data_type": "character varying",
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "decision",
+            "data_type": "character varying",
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "follow_up_client_order_id",
+            "data_type": "uuid",
+            "is_nullable": "YES",
+        },
+    ]
+    terminal_primary_key = db.execute_query(
+        """
+        SELECT string_agg(
+                   key_column.column_name,
+                   ',' ORDER BY key_column.ordinal_position
+               ) AS columns
+          FROM information_schema.table_constraints AS constraint_row
+          JOIN information_schema.key_column_usage AS key_column
+            ON key_column.constraint_schema = constraint_row.constraint_schema
+           AND key_column.constraint_name = constraint_row.constraint_name
+         WHERE constraint_row.table_schema = current_schema()
+           AND constraint_row.table_name = 'terminal_follow_up_decisions'
+           AND constraint_row.constraint_type = 'PRIMARY KEY'
+        """
+    )
+    assert terminal_primary_key == [{
+        "columns": "source_client_order_id,follow_up_kind",
+    }]
+    terminal_child_guard = db.execute_query(
+        """
+        SELECT indexdef
+          FROM pg_catalog.pg_indexes
+         WHERE schemaname = current_schema()
+           AND tablename = 'terminal_follow_up_decisions'
+           AND indexdef LIKE 'CREATE UNIQUE INDEX%%follow_up_client_order_id%%'
+        """
+    )
+    assert len(terminal_child_guard) == 1
 
 
 def test_schema_bootstrap_does_not_import_live_runtime_configuration():
@@ -246,7 +331,7 @@ def test_runtime_database_bootstrap_verifies_target_and_required_schema(
     assert f"Configured runtime database: {configured_target}" in result.stdout
     assert "Connected database identity:" in result.stdout
     assert "Fresh trading-state check:" in result.stdout
-    assert "11 required tables verified" in result.stdout
+    assert "12 required tables verified" in result.stdout
     assert (
         f"Runtime database schema bootstrap complete for {configured_target}."
         in result.stdout

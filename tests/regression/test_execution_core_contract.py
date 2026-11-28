@@ -351,6 +351,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
     manager_factory.assert_called_once_with(
         stealth_order_persistence=execution_persistence,
         stealth_parent_persistence=execution_persistence,
+        terminal_follow_up_persistence=execution_persistence,
         order_placement_hooks=placement_hooks,
         stealth_lifecycle_hooks=stealth_lifecycle_hooks,
         rest_client=rest_client,
@@ -374,6 +375,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
         "fill_ledger_persistence": execution_persistence,
         "event_stream_persistence": execution_persistence,
         "cancelled_move_persistence": execution_persistence,
+        "terminal_follow_up_persistence": execution_persistence,
         "subscription": subscription,
         "api_key": "test-key",
         "api_secret": "test-secret",

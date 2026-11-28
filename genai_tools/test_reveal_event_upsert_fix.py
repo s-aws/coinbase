@@ -26,6 +26,7 @@ def test_duplicate_reveal_event_recording():
         manager = StealthOrderManager(
             stealth_order_persistence=persistence,
             stealth_parent_persistence=persistence,
+            terminal_follow_up_persistence=persistence,
         )
 
         # Create a test stealth order

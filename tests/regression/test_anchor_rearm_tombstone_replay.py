@@ -75,6 +75,7 @@ def _manager_and_bridge(order: dict) -> tuple[StealthOrderManager, StealthOrderB
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
         log_callback=MagicMock(),
     )
     manager.in_memory_orders[order["stealth_order_id"]] = order

@@ -78,6 +78,7 @@ from core.constants import DEFAULT_MAX_ORDER_REPLACEMENT
 from core.enums import (
     Direction,
     FollowUpRevealDirection,
+    TerminalFollowUpDecision,
     OrderPlacementOutcome,
     OrderSide,
     OrderStatus,
@@ -105,9 +106,18 @@ from core.execution_ports import (
     StealthOrderPersistence,
     StealthParentPersistence,
     StealthLifecycleHooks,
+    TerminalFollowUpPersistence,
 )
 from business.stealth_condition_evaluator import get_evaluator
-from core.models import MarketData, PendingRearmState, RepricingPolicy, RepricingState
+from core.models import (
+    MarketData,
+    PendingRearmState,
+    RepricingPolicy,
+    RepricingState,
+    TerminalFollowUpChildIntent,
+    TerminalFollowUpCommitResult,
+    TerminalFollowUpOrigin,
+)
 from core.runtime_controller import INFLIGHT_REST_PLACE, get_runtime_controller
 from logging_service import get_logger
 
@@ -254,6 +264,7 @@ class StealthOrderManager:
         *,
         stealth_order_persistence: StealthOrderPersistence,
         stealth_parent_persistence: StealthParentPersistence,
+        terminal_follow_up_persistence: TerminalFollowUpPersistence,
         log_callback=None,
         order_placement_hooks: Optional[OrderPlacementHooks] = None,
         stealth_lifecycle_hooks: Optional[StealthLifecycleHooks] = None,
@@ -269,6 +280,7 @@ class StealthOrderManager:
         Args:
             stealth_order_persistence: Authoritative stealth-state and audit storage.
             stealth_parent_persistence: Flat parent/placement row storage.
+            terminal_follow_up_persistence: Atomic terminal-child persistence.
             log_callback: Optional logging callback (log_type, message). Defaults to proper logging_service.
             order_placement_hooks: Ordered pre/post submission hooks.
             stealth_lifecycle_hooks: Best-effort lifecycle audit hooks.
@@ -276,6 +288,7 @@ class StealthOrderManager:
         """
         self._stealth_order_persistence = stealth_order_persistence
         self._stealth_parent_persistence = stealth_parent_persistence
+        self._terminal_follow_up_persistence = terminal_follow_up_persistence
         self.logger = get_logger("StealthOrderManager")
         self.log_callback = log_callback or self._default_log
         self.in_memory_orders = {}  # For caching/quick access
@@ -4872,7 +4885,10 @@ class StealthOrderManager:
         reveal_pricing_policy: Optional[str] = None,
         anchor_repricing_policy: Optional[Dict[str, Any]] = None,
         enable_hotpoint_replication: bool = False,
-    ) -> str:
+        _terminal_follow_up_origin: Optional[
+            TerminalFollowUpOrigin
+        ] = None,
+    ) -> str | TerminalFollowUpCommitResult:
         """
         Create an order with automated reveal condition.
         
@@ -4905,9 +4921,12 @@ class StealthOrderManager:
             target_movement_type: Type of target ('P' for percentage, 'A' for absolute, default 'P')
             reveal_pricing_policy: Per-order reveal pricing policy (configured_limit, top_of_book, midpoint).
                                   If None, defaults to configured_limit.
+            _terminal_follow_up_origin: Internal durable source identity for
+                terminal-originated children. Ordinary callers must omit it.
             
         Returns:
-            order_id (UUID string) - Used as client_order_id for all internal tracking
+            A UUID string for ordinary creation, or a typed terminal commit
+            result for an internally originated terminal follow-up.
             
         Example:
             >>> # Immediate reveal (traditional order)
@@ -5083,6 +5102,110 @@ class StealthOrderManager:
             ),
             "reject_existing": True,
         }
+
+        if _terminal_follow_up_origin is not None:
+            if not parent_order_id:
+                raise OrderCreationError(
+                    "Terminal follow-up creation requires a flat root link",
+                    client_order_id=stealth_order_id,
+                )
+            self._require_canonical_persisted_price(order_data)
+            child_intent = TerminalFollowUpChildIntent(
+                child_client_order_id=stealth_order_id,
+                product_id=product_id,
+                side=side,
+                total_size=float(total_size),
+                remaining_size=float(total_size),
+                limit_price=float(limit_price),
+                reveal_condition_type=order_data[
+                    "reveal_condition_type"
+                ],
+                reveal_condition_json=json.dumps(
+                    order_data["reveal_condition_json"]
+                ),
+                reveal_pricing_policy=order_data[
+                    "reveal_pricing_policy"
+                ],
+                follow_up_reveal_direction=order_data[
+                    "follow_up_reveal_direction"
+                ],
+                sizing_strategy_json=json.dumps(
+                    order_data["sizing_strategy_json"]
+                ),
+                reason=reason,
+                notes=notes,
+                parent_order_id=parent_order_id,
+                anchor_repricing_policy_json=json.dumps(
+                    order_data["anchor_repricing_policy_json"]
+                ),
+                anchor_repricing_state_json=json.dumps(
+                    order_data["anchor_repricing_state_json"]
+                ),
+                target_movement=float(target_movement),
+                target_movement_type=target_movement_type,
+            )
+            with self._get_creation_lock():
+                commit_result = (
+                    self._terminal_follow_up_persistence
+                    .commit_terminal_follow_up_creation(
+                        _terminal_follow_up_origin,
+                        child_intent,
+                    )
+                )
+                if (
+                    commit_result.identity_conflict
+                    or commit_result.decision
+                    is not TerminalFollowUpDecision.CHILD_CREATED
+                ):
+                    return commit_result
+                committed_child_id = (
+                    commit_result.follow_up_client_order_id
+                )
+                if not committed_child_id:
+                    raise OrderCreationError(
+                        "Terminal child commit returned no child identity",
+                        client_order_id=stealth_order_id,
+                    )
+
+                if commit_result.replayed:
+                    committed_order = self._get_stealth_order(
+                        committed_child_id
+                    )
+                    if committed_order is None:
+                        raise OrderCreationError(
+                            "Committed terminal child could not be hydrated",
+                            client_order_id=committed_child_id,
+                        )
+                else:
+                    order_data["_persisted_limit_price"] = order_data[
+                        "limit_price"
+                    ]
+                    with self._get_orders_cache_lock():
+                        self.in_memory_orders[committed_child_id] = order_data
+
+            if not commit_result.replayed:
+                reveal_type = reveal_condition.get("type", "time_delay")
+                reveal_delay = (
+                    reveal_condition.get("delay_seconds", 0)
+                    if reveal_type == "time_delay"
+                    else "N/A"
+                )
+                self.log_callback(
+                    "info",
+                    f"[LOT-TRACK] Stealth order created: "
+                    f"{committed_child_id} ({side} {total_size} "
+                    f"{product_id} @ {limit_price}, "
+                    f"reveal_type={reveal_type}, "
+                    f"delay={reveal_delay}s)",
+                )
+                self._dispatch_lifecycle_event(
+                    stealth_order_id=committed_child_id,
+                    event=StealthLifecycleEvent.CREATED,
+                    order_data=order_data,
+                )
+                self._notify_schedule_invalidated(committed_child_id)
+            return commit_result
+
         with self._get_creation_lock():
             if stealth_order_id in self.in_memory_orders:
                 raise OrderCreationError(
@@ -7101,6 +7224,7 @@ class StealthOrderManager:
         side: str,
         total_size: float,
         limit_price: float,
+        terminal_follow_up_origin: TerminalFollowUpOrigin,
         reveal_condition: Optional[Dict[str, Any]] = None,
         follow_up_reveal_direction: Optional[str] = None,
         reveal_pricing_policy: Optional[str] = None,
@@ -7108,7 +7232,7 @@ class StealthOrderManager:
         target_movement: Optional[float] = None,
         target_movement_type: str = "P",
         follow_up_stealth_order_id: Optional[str] = None,
-    ) -> Optional[str]:
+    ) -> TerminalFollowUpCommitResult:
         """Serialize root-strategy resolution with follow-up persistence."""
 
         with self._get_creation_lock():
@@ -7117,6 +7241,7 @@ class StealthOrderManager:
                 side=side,
                 total_size=total_size,
                 limit_price=limit_price,
+                terminal_follow_up_origin=terminal_follow_up_origin,
                 reveal_condition=reveal_condition,
                 follow_up_reveal_direction=follow_up_reveal_direction,
                 reveal_pricing_policy=reveal_pricing_policy,
@@ -7132,6 +7257,7 @@ class StealthOrderManager:
         side: str,
         total_size: float,
         limit_price: float,
+        terminal_follow_up_origin: TerminalFollowUpOrigin,
         reveal_condition: Optional[Dict[str, Any]] = None,
         follow_up_reveal_direction: Optional[str] = None,
         reveal_pricing_policy: Optional[str] = None,
@@ -7139,7 +7265,7 @@ class StealthOrderManager:
         target_movement: Optional[float] = None,
         target_movement_type: str = "P",
         follow_up_stealth_order_id: Optional[str] = None,
-    ) -> Optional[str]:
+    ) -> TerminalFollowUpCommitResult:
         """Create a follow-up stealth order with same conditions as original.
         
         Used when a revealed stealth order fills and needs to be replaced on opposite side.
@@ -7162,11 +7288,23 @@ class StealthOrderManager:
                 used by the bridge to own the complete follow-up transaction.
             
         Returns:
-            New stealth_order_id if created, None if original not found
+            Typed durable creation, suppression, or replay result.
         """
         original_order = self._get_stealth_order(original_stealth_order_id)
-        if not original_order or self.is_operator_cancel_requested(original_order):
-            return None
+        if not original_order:
+            raise OrderCreationError(
+                "Terminal follow-up source stealth order was not found",
+                client_order_id=terminal_follow_up_origin.source_client_order_id,
+            )
+        if self.is_operator_cancel_requested(original_order):
+            return (
+                self._terminal_follow_up_persistence
+                .record_terminal_follow_up_decision(
+                    terminal_follow_up_origin,
+                    TerminalFollowUpDecision.OPERATOR_STOPPED,
+                    context={"reason": "durable_operator_stop_marker"},
+                )
+            )
 
         strategy_order = self._resolve_root_strategy_order(original_order)
         effective_direction = self._coerce_follow_up_direction(
@@ -7271,7 +7409,7 @@ class StealthOrderManager:
             if retreat_applied else ""
         )
 
-        follow_up_id = self.create_stealth_order(
+        commit_result = self.create_stealth_order(
             product_id=original_order["product_id"],
             side=side,
             total_size=total_size,
@@ -7287,11 +7425,23 @@ class StealthOrderManager:
             target_movement=follow_up_target_movement,
             target_movement_type=follow_up_target_movement_type,
             stealth_order_id=follow_up_stealth_order_id,
+            _terminal_follow_up_origin=terminal_follow_up_origin,
         )
+        if not isinstance(commit_result, TerminalFollowUpCommitResult):
+            raise OrderCreationError(
+                "Terminal follow-up creation returned an invalid result",
+                client_order_id=follow_up_stealth_order_id,
+            )
 
         # Mirror the target onto the in-memory stealth dict so cached lookups
         # match the canonical order_parent row written by create_stealth_order.
-        if follow_up_id:
+        follow_up_id = commit_result.follow_up_client_order_id
+        if (
+            follow_up_id
+            and commit_result.decision
+            is TerminalFollowUpDecision.CHILD_CREATED
+            and not commit_result.replayed
+        ):
             follow_up_order = self._get_stealth_order(follow_up_id)
             if follow_up_order:
                 follow_up_order["target_movement"] = follow_up_target_movement
@@ -7314,7 +7464,7 @@ class StealthOrderManager:
                 }
                 self._update_stealth_order(follow_up_order)
         
-        return follow_up_id
+        return commit_result
     
     # Database operations
 

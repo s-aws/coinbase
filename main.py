@@ -225,6 +225,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     stealth_manager = StealthOrderManager(
         stealth_order_persistence=execution_persistence,
         stealth_parent_persistence=execution_persistence,
+        terminal_follow_up_persistence=execution_persistence,
         order_placement_hooks=placement_hooks,
         stealth_lifecycle_hooks=stealth_lifecycle_hooks,
         rest_client=rest_client,
@@ -243,6 +244,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         fill_ledger_persistence=execution_persistence,
         event_stream_persistence=execution_persistence,
         cancelled_move_persistence=execution_persistence,
+        terminal_follow_up_persistence=execution_persistence,
         subscription=Subscription.from_products(settings.products),
         api_key=settings.api_key,
         api_secret=settings.api_secret,

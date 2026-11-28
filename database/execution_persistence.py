@@ -7,9 +7,15 @@ operation retains the helper's existing cursor-lock and commit/rollback scope.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
-from core.models import ManualMoveCommitResult
+from core.enums import TerminalFollowUpDecision
+from core.models import (
+    ManualMoveCommitResult,
+    TerminalFollowUpChildIntent,
+    TerminalFollowUpCommitResult,
+    TerminalFollowUpOrigin,
+)
 from database import order as order_db
 from database.database import PostgresDB
 
@@ -126,6 +132,40 @@ class DatabaseOrderPersistenceAdapter:
     ) -> Optional[int]:
         return order_db.increment_order_parent_replacement_count(
             client_order_id,
+            db_client=self._db_client,
+        )
+
+    def get_terminal_follow_up_decision(
+        self,
+        origin: TerminalFollowUpOrigin,
+    ) -> Optional[TerminalFollowUpCommitResult]:
+        return order_db.get_terminal_follow_up_decision(
+            origin,
+            db_client=self._db_client,
+        )
+
+    def record_terminal_follow_up_decision(
+        self,
+        origin: TerminalFollowUpOrigin,
+        decision: TerminalFollowUpDecision,
+        *,
+        context: Mapping[str, Any],
+    ) -> TerminalFollowUpCommitResult:
+        return order_db.record_terminal_follow_up_decision(
+            origin,
+            decision,
+            context=dict(context),
+            db_client=self._db_client,
+        )
+
+    def commit_terminal_follow_up_creation(
+        self,
+        origin: TerminalFollowUpOrigin,
+        child: TerminalFollowUpChildIntent,
+    ) -> TerminalFollowUpCommitResult:
+        return order_db.commit_terminal_follow_up_creation(
+            origin,
+            child,
             db_client=self._db_client,
         )
 

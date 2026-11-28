@@ -3,7 +3,11 @@
 from unittest.mock import Mock
 
 from core.stealth_order_manager import StealthOrderManager
-from tests.stealth_persistence_fakes import inert_stealth_persistence
+from tests.stealth_persistence_fakes import (
+    inert_stealth_persistence,
+    terminal_child_commit_from_create_kwargs,
+    terminal_follow_up_origin,
+)
 
 
 def _manager() -> StealthOrderManager:
@@ -11,6 +15,7 @@ def _manager() -> StealthOrderManager:
     return StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
     )
 
 
@@ -77,7 +82,9 @@ def test_create_follow_up_uses_root_parent_and_inherits_pricing_policy():
         "target_movement_type": "P",
     }
 
-    create_stealth_order_mock = Mock(return_value="990e8400-e29b-41d4-a716-446655440000")
+    create_stealth_order_mock = Mock(
+        side_effect=terminal_child_commit_from_create_kwargs
+    )
     manager.create_stealth_order = create_stealth_order_mock
 
     follow_up_id = manager.create_follow_up_stealth_order(
@@ -85,10 +92,17 @@ def test_create_follow_up_uses_root_parent_and_inherits_pricing_policy():
         side="BUY",
         total_size=1.0,
         limit_price=49800.0,
+        terminal_follow_up_origin=terminal_follow_up_origin(
+            source_stealth_order_id=original_stealth_order_id,
+            root_client_order_id=root_parent_id,
+        ),
     )
 
-    assert follow_up_id == "990e8400-e29b-41d4-a716-446655440000"
     create_stealth_order_mock.assert_called_once()
     call_kwargs = create_stealth_order_mock.call_args.kwargs
+    assert (
+        follow_up_id.follow_up_client_order_id
+        == call_kwargs["stealth_order_id"]
+    )
     assert call_kwargs["parent_order_id"] == root_parent_id
     assert call_kwargs["reveal_pricing_policy"] == "top_of_book"

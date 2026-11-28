@@ -28,6 +28,7 @@ def _manager_with_condition(
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
         log_callback=log_callback,
     )
     manager._dispatch_lifecycle_event = Mock()

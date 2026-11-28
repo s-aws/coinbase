@@ -16,7 +16,12 @@ from uuid import NAMESPACE_URL, uuid5
 import pytest
 
 import dashboard_server
-from core.enums import OrderStatus, UserFeedPhase
+from core.enums import (
+    OrderStatus,
+    TerminalFollowUpDecision,
+    UserFeedPhase,
+)
+from core.models import TerminalFollowUpCommitResult
 from tests.order_engine_support import build_order_engine_test_double
 
 
@@ -398,17 +403,46 @@ def test_duplicate_delivery_of_100_cancellations_creates_one_follow_up_per_root(
     )
 
     creation_counts = {}
+    durable_results = {}
     creation_lock = Lock()
 
     def create_follow_up_stealth_order(**kwargs):
         root = kwargs["original_stealth_order_id"]
+        origin = kwargs["terminal_follow_up_origin"]
+        child = str(uuid5(NAMESPACE_URL, f"cancel-follow-up-{root}"))
+        result = TerminalFollowUpCommitResult(
+            decision=TerminalFollowUpDecision.CHILD_CREATED,
+            source_client_order_id=origin.source_client_order_id,
+            follow_up_kind=origin.follow_up_kind,
+            root_client_order_id=origin.root_client_order_id,
+            follow_up_client_order_id=child,
+            root_replacement_count=1,
+        )
         with creation_lock:
             creation_counts[root] = creation_counts.get(root, 0) + 1
-        return str(uuid5(NAMESPACE_URL, f"cancel-follow-up-{root}"))
+            durable_results[
+                (origin.source_client_order_id, origin.follow_up_kind)
+            ] = result
+        return result
+
+    def get_terminal_follow_up_decision(origin):
+        with creation_lock:
+            return durable_results.get(
+                (origin.source_client_order_id, origin.follow_up_kind)
+            )
+
+    (
+        engine.terminal_follow_up_persistence
+        .get_terminal_follow_up_decision
+    ) = get_terminal_follow_up_decision
 
     manager = SimpleNamespace(
         find_stealth_order_by_placed_order_id=stealth_records.get,
+        _get_stealth_order=lambda stealth_order_id: {
+            "stealth_order_id": stealth_order_id
+        },
     )
+    engine._seed_parent_order_cache_from_db = Mock(return_value=True)
     engine.stealth_order_bridge = SimpleNamespace(
         stealth_manager=manager,
         update_execution=lambda **_kwargs: True,
@@ -442,7 +476,6 @@ def test_duplicate_delivery_of_100_cancellations_creates_one_follow_up_per_root(
 
     assert len(creation_counts) == 100
     assert set(creation_counts.values()) == {1}
-    assert engine._pending_replacement_claims == {}
     assert all(
         parent["current_order_replacement"] == 1
         for parent in engine.orderbook.parent_order_ids.values()

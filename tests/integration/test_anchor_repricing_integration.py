@@ -34,6 +34,7 @@ def _make_manager() -> StealthOrderManager:
     mgr = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
         product_metadata_reader=_product_metadata,
     )
     mgr._save_stealth_order_to_db = MagicMock()

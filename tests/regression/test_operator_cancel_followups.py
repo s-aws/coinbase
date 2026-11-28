@@ -9,7 +9,12 @@ import pytest
 
 import core.order_engine as engine_module
 from bridges.stealth_order_bridge import StealthOrderBridge
-from core.enums import FollowUpKind, StealthOrderStatus
+from core.enums import (
+    FollowUpKind,
+    StealthOrderStatus,
+    TerminalFollowUpDecision,
+)
+from core.models import TerminalFollowUpCommitResult, TerminalFollowUpOrigin
 from core.runtime_controller import RuntimeController
 from tests.regression.test_cancel_followup_stealth_id_passthrough import _wire_cancel_path
 from tests.order_engine_support import (
@@ -26,6 +31,33 @@ PLACEMENT = "a7a23c22-fbc3-454b-b6b0-507fe3c5e032"
 CHILD = "1a7c077b-ce8a-4710-a38c-870aee13f8a0"
 
 
+def _origin(
+    *,
+    source_stealth_order_id: str = SID,
+    root_client_order_id: str = SID,
+) -> TerminalFollowUpOrigin:
+    return TerminalFollowUpOrigin(
+        source_client_order_id=PLACEMENT,
+        follow_up_kind=FollowUpKind.CANCELLED,
+        source_exchange_order_id="exchange-placement",
+        source_stealth_order_id=source_stealth_order_id,
+        root_client_order_id=root_client_order_id,
+    )
+
+
+def _created_result(
+    origin: TerminalFollowUpOrigin,
+) -> TerminalFollowUpCommitResult:
+    return TerminalFollowUpCommitResult(
+        decision=TerminalFollowUpDecision.CHILD_CREATED,
+        source_client_order_id=origin.source_client_order_id,
+        follow_up_kind=origin.follow_up_kind,
+        root_client_order_id=origin.root_client_order_id,
+        follow_up_client_order_id=CHILD,
+        root_replacement_count=1,
+    )
+
+
 def _stop(order):
     order["status"] = StealthOrderStatus.CANCELLED.value
     order.setdefault("anchor_repricing_state_json", {})[
@@ -37,7 +69,11 @@ def _bridge(order):
     manager = SimpleNamespace(
         _get_stealth_order=Mock(side_effect=lambda sid: order if sid == SID else None),
         find_stealth_order_by_placed_order_id=Mock(return_value=order),
-        create_follow_up_stealth_order=Mock(return_value=CHILD),
+        create_follow_up_stealth_order=Mock(
+            side_effect=lambda **kwargs: _created_result(
+                kwargs["terminal_follow_up_origin"]
+            )
+        ),
         cancel_stealth_order=Mock(side_effect=lambda *_args, **_kwargs: _stop(order) or True),
     )
     bridge = StealthOrderBridge.__new__(StealthOrderBridge)
@@ -55,10 +91,12 @@ def test_followup_factory_honors_persisted_intent_not_cancelled_status(stopped):
     bridge = _bridge(json.loads(json.dumps(order)))
 
     result = bridge.create_follow_up_stealth_order(
-        original_stealth_order_id=SID, follow_up_stealth_order_id=CHILD
+        terminal_follow_up_origin=_origin(),
+        original_stealth_order_id=SID,
+        follow_up_stealth_order_id=CHILD,
     )
 
-    assert result == (None if stopped else CHILD)
+    assert result == (None if stopped else _created_result(_origin()))
     assert bridge.stealth_manager.create_follow_up_stealth_order.call_count == (0 if stopped else 1)
 
 
@@ -68,7 +106,9 @@ def test_missing_managed_source_does_not_admit_new_automation():
     with bridge.guard_follow_up_creation(SID) as allowed:
         assert allowed is False
     assert bridge.create_follow_up_stealth_order(
-        original_stealth_order_id=SID, follow_up_stealth_order_id=CHILD
+        terminal_follow_up_origin=_origin(),
+        original_stealth_order_id=SID,
+        follow_up_stealth_order_id=CHILD,
     ) is None
     bridge.stealth_manager.create_follow_up_stealth_order.assert_not_called()
 
@@ -85,7 +125,7 @@ def test_factory_and_cancel_have_one_source_sid_lock_winner(cancel_first):
             entered.set()
             assert release.wait(2)
         actions.append("created")
-        return CHILD
+        return _created_result(_kwargs["terminal_follow_up_origin"])
 
     def cancel(*_args, **_kwargs):
         if cancel_first:
@@ -106,7 +146,9 @@ def test_factory_and_cancel_have_one_source_sid_lock_winner(cancel_first):
                 bridge.cancel_stealth_order(SID)
             else:
                 results.append(bridge.create_follow_up_stealth_order(
-                    original_stealth_order_id=SID, follow_up_stealth_order_id=CHILD
+                    terminal_follow_up_origin=_origin(),
+                    original_stealth_order_id=SID,
+                    follow_up_stealth_order_id=CHILD,
                 ))
         except BaseException as error:
             errors.append(error)
@@ -131,7 +173,9 @@ def test_factory_and_cancel_have_one_source_sid_lock_winner(cancel_first):
     assert not first.is_alive() and not second.is_alive()
     assert errors == []
     assert actions == (["cancelled"] if cancel_first else ["created", "cancelled"])
-    assert results == ([None] if cancel_first else [CHILD])
+    assert results == (
+        [None] if cancel_first else [_created_result(_origin())]
+    )
 
 
 def test_source_stop_does_not_cascade_to_preexisting_child():
@@ -143,7 +187,14 @@ def test_source_stop_does_not_cascade_to_preexisting_child():
         SID: order, CHILD: child
     }.get
 
-    assert bridge.create_follow_up_stealth_order(original_stealth_order_id=CHILD) == CHILD
+    child_origin = _origin(
+        source_stealth_order_id=CHILD,
+        root_client_order_id=SID,
+    )
+    assert bridge.create_follow_up_stealth_order(
+        terminal_follow_up_origin=child_origin,
+        original_stealth_order_id=CHILD,
+    ) == _created_result(child_origin)
     assert "anchor_repricing_state_json" not in child
 
 
@@ -157,16 +208,20 @@ def test_exchange_cancel_replaces_but_project_cancel_suppresses(monkeypatch, sto
     order["status"] = StealthOrderStatus.CANCELLED.value
     if stopped:
         _stop(order)
-    bridge.create_follow_up_stealth_order.return_value = CHILD
+    bridge.create_follow_up_stealth_order.side_effect = (
+        lambda **kwargs: _created_result(
+            kwargs["terminal_follow_up_origin"]
+        )
+    )
     monkeypatch.setattr("database.order.get_parent_order", lambda *_args: {})
 
     engine.handle_cancelled_order({"client_order_id": PLACEMENT})
 
     assert bridge.create_follow_up_stealth_order.call_count == (0 if stopped else 1)
-    assert engine.register_child_order.call_count == (0 if stopped else 1)
+    engine.register_child_order.assert_not_called()
 
 
-def test_cancel_race_refunds_reserved_replacement_slot(monkeypatch):
+def test_cancel_race_records_operator_stop_without_a_phantom(monkeypatch):
     engine = build_order_engine_test_double()
     bridge, order = _wire_cancel_path(
         engine, placement_uuid=PLACEMENT, stealth_root_id=SID,
@@ -178,7 +233,6 @@ def test_cancel_race_refunds_reserved_replacement_slot(monkeypatch):
 
     engine.handle_cancelled_order({"client_order_id": PLACEMENT})
 
-    assert engine._pending_replacement_claims.get(SID, 0) == 0
     engine.register_child_order.assert_not_called()
     engine.complete_follow_up_processing.assert_called_once_with(FollowUpKind.CANCELLED, PLACEMENT)
 

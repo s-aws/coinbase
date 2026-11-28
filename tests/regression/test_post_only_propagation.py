@@ -108,6 +108,7 @@ def test_anchor_reprice_validator_matches_actual_state_transition(
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
         profit_validator=validator,
     )
     order = {

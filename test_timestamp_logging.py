@@ -32,6 +32,7 @@ try:
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
     )
     
     print("[TEST] Creating stealth order...\n")

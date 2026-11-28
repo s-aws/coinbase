@@ -135,7 +135,7 @@ constructor capability surfaces, and new reflection mechanisms that can hide
 those surfaces.
 
 The contract records 10 reverse-zone import edges, no strongly connected
-runtime import component, 29 broad constructor capability surfaces, and seven
+runtime import component, 28 broad constructor capability surfaces, and seven
 reflection/namespace escape signatures. Item 4 retired the configuration edges
 and former import cycle; the supported operator-surface cleanup retired six
 more import-debt edges and one reflection signature. Execution Core stage 5.3
@@ -170,8 +170,13 @@ The removed adoption paths were incompatible with the flat no-reparenting
 contract, and the removed duplicate probe had no surviving `order_child`
 implementation. The retired partial-fill strategy is no longer a future
 persistence boundary; factual execution-progress durability must be redesigned
-before that boundary moves. This stage does not move hotpoint persistence or
-solve durable follow-up-origination replay; those remain separately gated.
+before that boundary moves. This stage does not move hotpoint persistence.
+The separately approved terminal-origination checkpoint adds required
+`TerminalFollowUpPersistence` without authorizing factual-progress or hotpoint
+work. Ordinary terminal events use `(source placement client_order_id,
+FollowUpKind)` as a durable identity, and the concrete adapter delegates one
+atomic child/lineage/cancellation-count/decision transaction to the canonical
+database owner. Process-local claims remain a latency guard only.
 Later approved repairs replace both move-creation transaction gaps. Automatic
 move-on-cancel finalization and manual creation now serialize through a row lock
 on the original parent. Automatic finalization then claims one exact pending
@@ -512,6 +517,16 @@ pause either wins first or the already-admitted action drains as existing work.
 Stealth status is operational state, not display-only metadata:
 - Exchange `OrderStatus.CANCELLED` and logical `StealthOrderStatus.CANCELLED` are different facts. Rehide/reprice consumes a confirmed zero-fill cancellation into `HIDDEN`; an external cancellation keeps the configured replacement behavior. Intentional project cancellation instead persists the logical stop and `operator_cancel_requested_at` before requesting withdrawal, superseding any rehide with `pending_rearm.return_to_hidden=false`. It retains live identifiers until authenticated terminal truth, using the same restart/reconciliation path.
 - Follow-up admission is serialized with intentional cancellation under the source SID action lock, followed by the existing new-SID creation lock. The shared stop predicate also guards hotpoint origination; fill ledger/progress/execution recording continues. A fill can change the factual outcome to `EXECUTED` without removing the durable stop. Existing children are not retroactively cancelled. The first committed action wins the cancellation/creation race.
+- Ordinary `FILLED` and `CANCELLED` origination records one immutable final
+  decision per `(source placement client_order_id, FollowUpKind)` in
+  `terminal_follow_up_decisions`. Successful managed origination locks and
+  validates the source/root ownership, inserts the hidden stealth child and
+  flat pending `order_parent` child, consumes the cancellation replacement
+  budget when applicable, and records the decision in one transaction.
+  `FILLED` bypasses that cancellation cap. A transient persistence or hydration
+  failure records no substitute decision and releases the disposable local
+  claim for recovery. External terminal sources first receive a durable
+  `externally_created` parent row, then receive `EXTERNAL_ORDER`.
 - `HIDDEN`, `PENDING`, and `TRIGGERED` mean no live Coinbase placement should exist for that stealth order.
 - `REVEALED` means a placement was submitted and may still be resting on the exchange. The active placement is tracked in `anchor_repricing_state_json.active_placement_client_order_id` and `active_exchange_order_id` when known.
 - Every logical stealth `order_parent` row owns itself through
@@ -559,6 +574,7 @@ Missed-fill audit:
 
 Canonical required-table definitions live in `database/order.py`:
 - `order_parent`
+- `terminal_follow_up_decisions`
 - `stealth_orders`
 - `stealth_order_snapshots`
 - `stealth_order_reveal_history`
@@ -570,7 +586,7 @@ Canonical required-table definitions live in `database/order.py`:
 - `order_event_stream`
 - `partial_fill_progress`
 
-The canonical set contains 11 required tables. The retired parallel
+The canonical set contains 12 required tables. The retired parallel
 `ConditionalExecutionWrapper` and its exclusive `conditional_orders` table are
 not part of the managed stealth reveal-condition lifecycle.
 

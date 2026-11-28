@@ -286,16 +286,27 @@ class StealthSpanOrderResultStatus(str, Enum):
 
 
 class FollowUpKind(str, Enum):
-    """Terminal-event kind for follow-up processing claims.
+    """Independent namespace for one terminal follow-up cause.
 
-    The OrderEngine claims a per-order processing token before creating a
-    follow-up so concurrent threads observing the same WS terminal event do
-    not double-spawn. ``FILLED`` and ``CANCELLED`` use independent token
-    namespaces â€” a filled-side claim does not block a cancelled-side claim.
+    Combined with the source placement ``client_order_id``, this is the durable
+    decision identity. The same pair also names the disposable process-local
+    claim. ``FILLED`` and ``CANCELLED`` remain independent namespaces.
     """
 
     FILLED = "filled"
     CANCELLED = "cancelled"
+
+
+class TerminalFollowUpDecision(str, Enum):
+    """First durable origination decision for one terminal source event."""
+
+    CHILD_CREATED = "child_created"
+    POLICY_DISABLED = "policy_disabled"
+    OPERATOR_STOPPED = "operator_stopped"
+    EXTERNAL_ORDER = "external_order"
+    UNPROFITABLE = "unprofitable"
+    REPLACEMENT_CAP_EXHAUSTED = "replacement_cap_exhausted"
+    ROOT_MOVED = "root_moved"
 
 
 class StealthMutationKind(str, Enum):

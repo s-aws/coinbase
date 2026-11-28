@@ -106,7 +106,16 @@ The invalid adoption paths, dead dynamic duplicate probe, phantom
 converted into a second hierarchy or persistence path. Factual execution-
 progress persistence requires a reviewed redesign before stage 5.4C.4;
 hotpoint persistence remains assigned to stage 5.4C.5.
-The frozen totals are 10 reverse imports, zero runtime import cycles, 29 broad
+The separately approved terminal-follow-up checkpoint adds required
+`TerminalFollowUpPersistence` to `OrderEngine` and `StealthOrderManager`. The
+consumer-owned protocol and typed domain records stay in the execution/domain
+direction; the existing concrete adapter delegates to canonical
+`database.order` helpers using its explicit client. The adapter adds no SQL or
+transaction scope. The canonical helper owns the new atomic transaction, so no
+parallel repository or reverse import is introduced. This checkpoint changes
+neither the frozen reverse-import/cycle/reflection totals nor the separately
+gated factual-progress and hotpoint boundaries.
+The frozen totals are 10 reverse imports, zero runtime import cycles, 28 broad
 constructor capabilities, and seven reflection signatures.
 
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It

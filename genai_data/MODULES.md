@@ -136,7 +136,8 @@ Responsibilities:
 - atomic exact-placement plus durable execution-owner status projection, with
   lineage/self-ownership guards and accepted-index cross-checking; failed guards
   pause and suppress origination without suppressing factual fill/audit ingest
-- follow-up creation for filled/cancelled terminal paths
+- durable first-decision handling for filled/cancelled terminal paths, with
+  exact replay and post-commit cache hydration
 - fill progress delta ingestion and persistence fan-out
 - ownership classification (`local`, `external`, `unknown`)
 - order/position/status/log/ticker/spread publication through an injected
@@ -159,8 +160,10 @@ The engine no longer imports the dashboard or integration registry modules.
 
 ### `core/execution_ports.py`
 Consumer-owned structural protocols for execution persistence, the projection
-sink, and four hook capabilities. `StealthOrderPersistence` and
-`StealthParentPersistence` are required manager dependencies; the retained
+sink, and four hook capabilities. `StealthOrderPersistence`,
+`StealthParentPersistence`, and `TerminalFollowUpPersistence` are required
+manager dependencies; the terminal capability is also required by the engine.
+The retained
 stateless no-op implementations apply only to hooks/projections for headless
 tests or deliberately isolated embedding. These ports define only the member
 surface and do not change callback ordering, locking, transactions, or
@@ -187,6 +190,8 @@ Responsibilities:
 - anchor repricing policy/state normalization and application
 - same-order zero-fill rearm for revealed repricing and manual Rehide
 - durable operator stop and exchange withdrawal confirmation
+- root-strategy resolution and normalized child-intent construction for the
+  atomic terminal-follow-up persistence owner
 - move-revealed cancel-and-replace flow
 - lifecycle hook dispatch through an injected best-effort capability and audit
   writes owned by the existing subscriber
@@ -399,9 +404,11 @@ functions for core trading tables.
 
 ### `database/execution_persistence.py`
 Concrete structural adapter composed by `main.py`. Its span parent-row,
-fill-ledger, event-audit, cancelled-move, stealth-state, and stealth-parent
-methods delegate to canonical `database.order` functions with one explicit
-client and add no SQL, lock, or transaction scope. Event-stream storage
+fill-ledger, event-audit, cancelled-move, stealth-state, stealth-parent, and
+terminal-follow-up methods delegate to canonical `database.order` functions
+with one explicit client and add no SQL, lock, or transaction scope. The
+canonical terminal helper itself owns the atomic child/lineage/cancellation-
+count/decision transaction. Event-stream storage
 initialization retains its five existing helper calls and partial-failure
 behavior. Approved persistence ports extend this one adapter rather than
 introduce parallel implementations.
@@ -487,4 +494,4 @@ execution modules do not resolve the singletons themselves.
 
 ---
 
-Last reconciled with checkout: 2026-11-26
+Last reconciled with checkout: 2026-11-28

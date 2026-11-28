@@ -13,8 +13,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from database.database import PostgresDB
 from database.execution_persistence import DatabaseOrderPersistenceAdapter
+from core.enums import FollowUpKind, OrderStatus
+from core.models import TerminalFollowUpOrigin
 from core.stealth_order_manager import StealthOrderManager
-from database.order import get_stealth_order_by_id
+from database.order import get_stealth_order_by_id, update_order_parent_status
 
 def test_stealth_follow_up_with_target_movement():
     """Test that Child stealth orders inherit parent's target_movement."""
@@ -31,6 +33,7 @@ def test_stealth_follow_up_with_target_movement():
         manager = StealthOrderManager(
             stealth_order_persistence=persistence,
             stealth_parent_persistence=persistence,
+            terminal_follow_up_persistence=persistence,
         )
 
         # 1. Create Parent stealth order with target_movement
@@ -61,16 +64,29 @@ def test_stealth_follow_up_with_target_movement():
             print(f"   ✗ Parent target_movement not saved correctly!")
             return False
 
-        # 2. Create Child stealth order (follow-up)
+        # 2. Model a terminal source and create its durable Child follow-up.
         print("\n2. Creating Child stealth order via follow-up...")
+        update_order_parent_status(
+            parent_stealth_id,
+            OrderStatus.FILLED.value,
+            db_client=db,
+        )
         child_stealth_id = manager.create_follow_up_stealth_order(
             original_stealth_order_id=parent_stealth_id,
             side="SELL",
             total_size=1.0,
             limit_price=40050.0,
+            terminal_follow_up_origin=TerminalFollowUpOrigin(
+                source_client_order_id=parent_stealth_id,
+                follow_up_kind=FollowUpKind.FILLED,
+                source_exchange_order_id=None,
+                source_stealth_order_id=parent_stealth_id,
+                root_client_order_id=parent_stealth_id,
+            ),
             target_movement=0.005,
             target_movement_type="P"
-        )
+        ).follow_up_client_order_id
+        assert child_stealth_id is not None
         print(f"   ✓ Child created: {child_stealth_id[:8]}...")
 
         # Verify child has correct parent reference
@@ -96,23 +112,37 @@ def test_stealth_follow_up_with_target_movement():
             print(f"   ✗ Child target_movement not in DB!")
             return False
 
-        # 3. Create another Child (grandchild in the chain)
-        print("\n3. Creating another Child from the first Child...")
+        # 3. A terminal Child can originate another execution, but lineage is
+        # deliberately flat: every execution remains linked to the root.
+        print("\n3. Creating another flat Child from the first Child...")
+        update_order_parent_status(
+            child_stealth_id,
+            OrderStatus.FILLED.value,
+            db_client=db,
+        )
         grandchild_stealth_id = manager.create_follow_up_stealth_order(
             original_stealth_order_id=child_stealth_id,
             side="BUY",
             total_size=1.0,
-            limit_price=40100.0
+            limit_price=40100.0,
+            terminal_follow_up_origin=TerminalFollowUpOrigin(
+                source_client_order_id=child_stealth_id,
+                follow_up_kind=FollowUpKind.FILLED,
+                source_exchange_order_id=None,
+                source_stealth_order_id=child_stealth_id,
+                root_client_order_id=parent_stealth_id,
+            ),
             # Note: NOT explicitly passing target_movement - should inherit from child
-        )
+        ).follow_up_client_order_id
+        assert grandchild_stealth_id is not None
         print(f"   ✓ Grandchild created: {grandchild_stealth_id[:8]}...")
 
-        # Verify grandchild has correct parent (the child)
+        # Verify the later execution still has the original flat root.
         grandchild_order = manager._get_stealth_order(grandchild_stealth_id)
-        if grandchild_order and grandchild_order.get("parent_order_id") == child_stealth_id:
-            print(f"   ✓ Grandchild's parent_order_id correctly points to Child")
+        if grandchild_order and grandchild_order.get("parent_order_id") == parent_stealth_id:
+            print(f"   ✓ Later Child's parent_order_id correctly points to root")
         else:
-            print(f"   ✗ Grandchild parent_order_id incorrect!")
+            print(f"   ✗ Later Child parent_order_id is not flat!")
             return False
 
         # Verify grandchild inherited target_movement (transitively)
@@ -125,6 +155,15 @@ def test_stealth_follow_up_with_target_movement():
         # 4. Clean up
         print("\n4. Cleaning up test data...")
         with db.get_cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM terminal_follow_up_decisions "
+                "WHERE source_client_order_id IN (%s, %s)",
+                (parent_stealth_id, child_stealth_id),
+            )
+            cursor.execute(
+                "DELETE FROM order_parent WHERE client_order_id = %s",
+                (parent_stealth_id,),
+            )
             cursor.execute("DELETE FROM stealth_orders WHERE stealth_order_id IN (%s, %s, %s)",
                           (parent_stealth_id, child_stealth_id, grandchild_stealth_id))
         print("   ✓ Test data deleted")
@@ -150,7 +189,7 @@ def main():
         print("\nStealth order parent-child inheritance works correctly!")
         print("- Parent stealth orders can have target_movement")
         print("- Child stealth orders inherit parent's target_movement")
-        print("- Inheritance works transitively through the chain")
+        print("- Inheritance works across a flat execution chain")
         return 0
     else:
         print("❌ TEST FAILED")

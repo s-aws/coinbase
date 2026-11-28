@@ -42,6 +42,7 @@ def test_fill_recording_with_proper_size_resolution():
             fill_ledger_persistence=DatabaseOrderPersistenceAdapter(db),
             event_stream_persistence=DatabaseOrderPersistenceAdapter(db),
             cancelled_move_persistence=DatabaseOrderPersistenceAdapter(db),
+            terminal_follow_up_persistence=DatabaseOrderPersistenceAdapter(db),
             subscription=MockSubscription(),
             api_key="test_key",
             api_secret="test_secret",

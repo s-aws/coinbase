@@ -3,8 +3,10 @@
 from unittest.mock import Mock
 
 from core.orderbook import OrderBook
-from core.enums import OrderStatus
+from core.enums import OrderStatus, TerminalFollowUpDecision
+from core.models import TerminalFollowUpCommitResult
 from core.order_engine import OrderEngine
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 def _build_engine() -> OrderEngine:
@@ -38,6 +40,7 @@ def _build_engine() -> OrderEngine:
         fill_ledger_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
+        terminal_follow_up_persistence=inert_stealth_persistence(),
         subscription=subscription,
         api_key="test_key",
         api_secret="test_secret",
@@ -82,9 +85,17 @@ def test_duplicate_filled_event_creates_follow_up_once():
         "follow_up_reveal_direction": "opposite",
     }
     stealth_bridge = Mock(stealth_manager=stealth_manager)
-    stealth_bridge.create_follow_up_stealth_order.return_value = (
-        "stealth-child-1"
-    )
+    def create_follow_up(**kwargs):
+        origin = kwargs["terminal_follow_up_origin"]
+        return TerminalFollowUpCommitResult(
+            decision=TerminalFollowUpDecision.CHILD_CREATED,
+            source_client_order_id=origin.source_client_order_id,
+            follow_up_kind=origin.follow_up_kind,
+            root_client_order_id=origin.root_client_order_id,
+            follow_up_client_order_id="stealth-child-1",
+        )
+
+    stealth_bridge.create_follow_up_stealth_order.side_effect = create_follow_up
     engine.stealth_order_bridge = stealth_bridge
 
     filled_order = {

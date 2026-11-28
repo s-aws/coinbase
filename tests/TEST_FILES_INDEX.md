@@ -1,6 +1,6 @@
 # Test Files Index
 
-Generated from the current checkout on 2026-11-27. Module summaries
+Generated from the current checkout on 2026-11-28. Module summaries
 describe test intent, not measured coverage. Case counts vary with parametrization.
 Run the complete gate from [README.md](README.md); focused selections require
 an explicit user request.
@@ -12,7 +12,7 @@ an explicit user request.
 | [test_exceptions.py](test_exceptions.py) | 33 | Comprehensive tests for custom exception system. |
 | [test_lot_tracking_integration.py](test_lot_tracking_integration.py) | 9 | Integration tests for lot-based profit-aware execution system. |
 
-## tests/unit (37 files)
+## tests/unit (41 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -21,9 +21,11 @@ an explicit user request.
 | [test_coinbase_api.py](unit/test_coinbase_api.py) | 16 | Unit tests for Coinbase API integration. |
 | [test_condition_evaluators.py](unit/test_condition_evaluators.py) | 22 | Unit tests for condition evaluators. |
 | [test_cross_venue_aggregator.py](unit/test_cross_venue_aggregator.py) | 14 | Unit tests for market_intel.cross_venue_aggregator. |
+| [test_cancelled_order_move_persistence.py](unit/test_cancelled_order_move_persistence.py) | 4 | Contract tests for cancelled-parent move persistence composition. |
 | [test_database.py](unit/test_database.py) | 21 | Unit tests for database operations and repositories. |
 | [test_fee_regime_adaptation.py](unit/test_fee_regime_adaptation.py) | 7 | Unit tests for adaptive fee and target-movement regime integration. |
 | [test_fill_ledger_append_derived.py](unit/test_fill_ledger_append_derived.py) | 5 | Unit tests for FillLedgerRepository.append_derived_fill. |
+| [test_fill_ledger_persistence_adapter.py](unit/test_fill_ledger_persistence_adapter.py) | 4 | Contracts for the concrete fill-ledger persistence adapter. |
 | [test_fill_reconciler.py](unit/test_fill_reconciler.py) | 8 | Unit tests for FillReconciler — Step 5 of the WS-derived-fill design plan. |
 | [test_filled_followup_dedup.py](unit/test_filled_followup_dedup.py) | 1 | Unit test proving duplicate FILLED events do not create duplicate follow-up orders. |
 | [test_generate_order_ladder_random.py](unit/test_generate_order_ladder_random.py) | 15 | Unit tests for genai_tools.generate_order_ladder random expansion. |
@@ -31,6 +33,7 @@ an explicit user request.
 | [test_order_calculator.py](unit/test_order_calculator.py) | 19 | Unit tests for OrderCalculator business logic. |
 | [test_order_engine_ticker_ingress.py](unit/test_order_engine_ticker_ingress.py) | 8 | Focused contracts for OrderEngine's bounded ticker-ingress lane. |
 | [test_order_event_stream.py](unit/test_order_event_stream.py) | 8 | Focused tests for OrderEventStreamPublisher stealth lifecycle auditing. |
+| [test_order_event_stream_persistence_adapter.py](unit/test_order_event_stream_persistence_adapter.py) | 4 | Contracts for event-stream operations on the execution persistence adapter. |
 | [test_order_helpers.py](unit/test_order_helpers.py) | 21 | Test the resolve_order_size and resolve_order_side helper functions. |
 | [test_order_id_and_followup_rules.py](unit/test_order_id_and_followup_rules.py) | 3 | Unit tests for order ID contracts and stealth follow-up invariants. |
 | [test_stealth_lifecycle_hooks.py](unit/test_stealth_lifecycle_hooks.py) | 6 | Contracts for the retained best-effort stealth lifecycle audit registry. |
@@ -42,6 +45,7 @@ an explicit user request.
 | [test_placement_response.py](unit/test_placement_response.py) | 14 | Unit tests for the pure exchange-placement response classifier. |
 | [test_product_type_profitability_fix.py](unit/test_product_type_profitability_fix.py) | 8 | Regression tests for product-type-aware profitability validation (Option A). |
 | [test_profit_validator.py](unit/test_profit_validator.py) | 5 | Unit tests for ProfitValidator shared target-to-price helpers. |
+| [test_span_parent_order_persistence_adapter.py](unit/test_span_parent_order_persistence_adapter.py) | 5 | Contracts for deterministic span parent-row persistence access. |
 | [test_stealth_condition_deadline_helpers.py](unit/test_stealth_condition_deadline_helpers.py) | 17 | Deterministic tests for production stealth-condition schedule helpers. |
 | [test_stealth_condition_transition_persistence.py](unit/test_stealth_condition_transition_persistence.py) | 3 | Fail-closed persistence contracts for stealth condition transitions. |
 | [test_stealth_continuous_hold_semantics.py](unit/test_stealth_continuous_hold_semantics.py) | 17 | Behavioral contracts for continuous price/spread reveal holds. |
@@ -50,6 +54,7 @@ an explicit user request.
 | [test_stealth_order_bridge_scheduler_contract.py](unit/test_stealth_order_bridge_scheduler_contract.py) | 79 | Focused contract tests for the event-driven stealth-order bridge. |
 | [test_stealth_order_load_all_statuses.py](unit/test_stealth_order_load_all_statuses.py) | 4 | Test for verifying EXECUTED orders are loaded after engine restart. |
 | [test_stealth_order_manager.py](unit/test_stealth_order_manager.py) | 25 | Unit tests for StealthOrderManager. |
+| [test_stealth_order_persistence_adapter.py](unit/test_stealth_order_persistence_adapter.py) | 5 | Contracts for the stealth manager's typed persistence capabilities. |
 | [test_stealth_reveal_strategy.py](unit/test_stealth_reveal_strategy.py) | 20 | Unit tests for the RevealStrategy interface and concrete strategies. |
 | [test_stealth_target_movement_fix.py](unit/test_stealth_target_movement_fix.py) | 3 | Test to verify that stealth orders preserve their target_movement when revealed and filled. |
 
@@ -131,7 +136,7 @@ an explicit user request.
 | [test_quantize_to_increment.py](regression/test_quantize_to_increment.py) | 11 | Regression tests for the canonical quantize_to_increment. |
 | [test_reconciler_schema.py](regression/test_reconciler_schema.py) | 6 | Schema smoke test for runtime-reconciler SQL. |
 | [test_redundant_public_ticker_fanout.py](regression/test_redundant_public_ticker_fanout.py) | 1 | Regression guard for redundant public websocket ticker fan-out. |
-| [test_replacement_slot_atomic_claim.py](regression/test_replacement_slot_atomic_claim.py) | 6 | Regression coverage for replacement-cap atomic claims. |
+| [test_replacement_slot_atomic_claim.py](regression/test_replacement_slot_atomic_claim.py) | 6 | Durable terminal replay, atomic child rollback, and database-serialized cancellation-cap coverage. |
 | [test_repricing_policy.py](regression/test_repricing_policy.py) | 14 | Regression: RepricingPolicy dataclass + static-source guard. |
 | [test_reveal_condition_price_tracking.py](regression/test_reveal_condition_price_tracking.py) | 13 | Repricing offsets follow operator edits and identify each composite field. |
 | [test_reveal_pricing_policy_post_only.py](regression/test_reveal_pricing_policy_post_only.py) | 7 | Regression: RevealPricingPolicy.implies_post_only is the single |
@@ -148,6 +153,7 @@ an explicit user request.
 | [test_stealth_price_hold_ui.py](regression/test_stealth_price_hold_ui.py) | 2 | Regression contracts for configurable zero-second price-condition holds. |
 | [test_tranche_iceberg_pacing.py](regression/test_tranche_iceberg_pacing.py) | 9 | Regression: tranche stealth orders must not burst-post slices. |
 | [test_transaction_summary_param_mapping.py](regression/test_transaction_summary_param_mapping.py) | 4 | Regression coverage for Coinbase transaction-summary filter forwarding. |
+| [test_terminal_follow_up_recovery.py](regression/test_terminal_follow_up_recovery.py) | 4 | Durable-claim disposal, post-commit hydration retry, and external terminal ownership-before-decision ordering. |
 | [test_triggered_snapshot_commit.py](regression/test_triggered_snapshot_commit.py) | 5 | Regression: TRIGGERED stealth orders must commit on the next bridge tick. |
 | [test_two_sided_fee_accounting.py](regression/test_two_sided_fee_accounting.py) | 6 | Regression: percentage fees must be charged on BOTH sides. |
 | [test_user_channel_patch_dispatch.py](regression/test_user_channel_patch_dispatch.py) | 57 | Regression contracts for Coinbase authenticated user-channel dispatch. |

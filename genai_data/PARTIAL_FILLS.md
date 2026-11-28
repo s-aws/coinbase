@@ -30,8 +30,11 @@ The compatibility watermark does not yet persist every in-memory decomposition
 field (`last_filled_value`, `last_total_fees`, and `snapshot_seq`). A restart
 during a nonterminal execution can therefore lose enough context to make exact
 post-restart delta reconstruction unsafe. Do not repair this by restoring the
-retired strategy. The next approved work must design factual execution progress
-and terminal origination durability together.
+retired strategy. Ordinary full-terminal follow-up origination now has a
+durable source-decision contract keyed by `(source placement client_order_id,
+FollowUpKind)`, but that does not make nonterminal progress restart-safe. The
+next approved work must redesign factual execution progress and integrate with,
+not bypass, that terminal contract.
 
 ## Future partial-fill strategy
 
@@ -50,3 +53,5 @@ requires an approved design covering at least:
 Internal order lineage continues to use `client_order_id`; `order_id` remains
 an exchange-API identifier only. See `ORDER_ID_HANDLING.md`, `DATA_MODELS.md`,
 and the execution-core design specification for the surrounding contracts.
+The implemented terminal boundary is specified separately in
+`design_specs/TERMINAL_FOLLOW_UP_ORIGINATION.md`.

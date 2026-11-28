@@ -41,6 +41,7 @@ def _manager(*, rest_client=None, persistence=None):
     return StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
         rest_client=rest_client,
         product_metadata_reader=_PRODUCT_METADATA.get,
     )

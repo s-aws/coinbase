@@ -5,13 +5,14 @@
 | Status | `ACCEPTED` |
 | Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.3 approved 2026-11-28; stages 5.4C.4-5.6 require separate approval |
 | Checklist or objective | Modular-monolith boundary checklist item 5 |
-| Last evidence review | 2026-11-28, partial-fill strategy retirement implemented and validated from base `12f494fe` |
-| Implementation | Stages 5.1-5.4C.3 implemented and validated; the incomplete partial-fill strategy is retired as a 5.4C.4 prerequisite; stages 5.4C.4-5.6 not started |
+| Last evidence review | 2026-11-28, durable terminal-follow-up checkpoint implemented from base `5292e88`; closeout validation pending |
+| Implementation | Stages 5.1-5.4C.3 implemented and validated; incomplete partial-fill strategy retired; durable terminal-follow-up checkpoint implemented separately; stages 5.4C.4-5.6 not started |
 
 > This spec records the accepted item-5 design. Current behavior is established
 > only by the implementation mapping and tests below. Approval through 5.4C.3
-> does not authorize stages 5.4C.4-5.6 or the separately gated durable
-> follow-up-origination repair identified during 5.4C.3.
+> does not authorize stages 5.4C.4-5.6. The separately approved durable
+> follow-up-origination checkpoint is specified in
+> `TERMINAL_FOLLOW_UP_ORIGINATION.md`.
 
 ## Problem
 
@@ -51,7 +52,7 @@ rules.
   classified locally as originating work.
 - `module_boundaries.toml` now assigns two exact reverse imports to checklist
   item 5. The repository-wide frozen totals are 10 reverse imports, zero
-  cycles, 29 broad capabilities, and seven reflection signatures.
+  cycles, 28 broad capabilities, and seven reflection signatures.
 - Constructor changes are broad even when production wiring is small:
   `OrderEngine` construction appears in 22 Python files and
   `StealthOrderManager` construction appears in 31.
@@ -494,8 +495,10 @@ cumulative-delta tracker, fill-ledger write, match audit, and terminal progress
 cleanup remain. The `partial_fill_progress` name is retained temporarily for a
 reduced compatibility watermark and does not represent an active strategy.
 This prerequisite does not authorize stage 5.4C.4 or a replacement partial-fill
-feature. Stage 5.4C.4 must first resolve terminal origination durability and
-the documented missing progress decomposition fields through a reviewed design.
+feature. Terminal origination durability is now resolved by the separately
+approved `TERMINAL_FOLLOW_UP_ORIGINATION.md` design. Stage 5.4C.4 remains
+blocked on the documented factual-progress decomposition fields and its own
+reviewed design and approval.
 Validation passed Python compilation, `git diff --check`, and the complete local
 non-external gate with 1,918 passed, 17 skipped, and 11 external tests
 deselected. Repository-graph build/check passed at 454 files, 8,760 symbols,
@@ -503,15 +506,14 @@ deselected. Repository-graph build/check passed at 454 files, 8,760 symbols,
 errors, or mismatches. The executable boundary contract is now 10 reverse
 imports, zero cycles, 28 broad capabilities, and seven reflection signatures.
 
-Durability checkpoint discovered during 5.4C.3: terminal follow-up claims are
-process-local and generated follow-up IDs do not encode a durable source-event
-identity. A crash/restart or recovered-terminal replay can therefore reach a
-narrow duplicate-origination window. The deleted exact-value lookup was not a
-valid guard: it could suppress a legitimate later move or miss an equivalent
-duplicate, and its table-backed implementation had already been removed. Do
-not restore that lookup. Before stage 5.4C.4, perform a separately approved
-investigation of durable terminal-event identity, uniqueness, atomicity, and
-replay semantics across every follow-up origin.
+Durability checkpoint completed separately after 5.4C.3: ordinary terminal
+follow-ups now use `(source placement client_order_id, FollowUpKind)` as their
+durable identity. The first final decision is immutable, while managed child,
+flat lineage, cancellation replacement-count consumption, and the decision
+commit in one PostgreSQL transaction. `ClaimLedger` remains only a disposable
+same-process guard. See `TERMINAL_FOLLOW_UP_ORIGINATION.md` for the reviewed
+failure, replay, and non-goal contract. This checkpoint does not authorize or
+implement factual-progress stage 5.4C.4.
 
 ### 5.5 WebSocket factory
 

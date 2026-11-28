@@ -29,7 +29,7 @@ Used for:
 - lifecycle projection ownership
   (`order_parent.execution_owner_client_order_id`).
 - in-memory orderbook keys (`OrderBook._orders`, parent/child maps).
-- follow-up claims and replacement-slot accounting.
+- process-local follow-up claims and durable terminal-decision identity.
 - factual execution progress (`partial_fill_progress.client_order_id`, legacy name).
 - fill-ledger derived key lineage (`FillLedger.client_order_id`).
 - dashboard-level order references.
@@ -89,6 +89,13 @@ Reason:
   fresh placement `client_order_id` after `reveal_armed_at` is set.
 - Intentional Cancel uses that same pending intent with `return_to_hidden=false`
   and retains placement identifiers until exact terminal confirmation.
+- Ordinary terminal origination is keyed by `(source placement
+  client_order_id, FollowUpKind)`. The original root ID and source stealth ID
+  are ownership evidence, not substitutes for the source placement ID.
+  `FILLED` and `CANCELLED` are independent namespaces.
+- A created follow-up receives its own `client_order_id`. Coinbase `order_id`
+  is stored only as corroborating source evidence; a replay mismatch pauses
+  origination and never changes the durable key or creates a substitute child.
 - Stealth move/reprice/Rehide/withdrawal paths that call raw batch
   `cancel_orders(order_ids=[...])` use the tracked exchange identifier, usually
   `active_exchange_order_id`. Managed dashboard cancellation resolves the client ID to the logical stealth
@@ -136,6 +143,8 @@ That would break idempotency and reprocessing safety.
 - Using `order_id` as `order_parent.client_order_id`.
 - Looking up internal parent links by `order_id`.
 - Treating shared-account websocket `order_id` as proof of local ownership.
+- Using price, size, side, root ID, or a deterministic child ID as the terminal
+  event's replay identity.
 - Writing alternate helper paths that sometimes use `client_order_id` and sometimes `order_id` for the same behavior.
 - Inserting human-readable test IDs into production-like databases.
 - Treating `manual_move_command_id` or a JSON-RPC request ID as an order ID.
@@ -144,6 +153,10 @@ That would break idempotency and reprocessing safety.
 
 - Need internal lookup, cache key, parent linkage, follow-up tracking?
   - Use `client_order_id`.
+
+- Need to replay one filled/cancelled follow-up decision?
+  - Use the source placement `client_order_id` plus `FollowUpKind`; use its
+    exchange `order_id` only to corroborate the replay.
 
 - Need to call exchange endpoint, cancel, or inspect exchange-native payload?
   - Use `order_id` (or whichever exchange field is explicitly required). For
@@ -174,4 +187,4 @@ That would break idempotency and reprocessing safety.
 
 ---
 
-Last reconciled with checkout: 2026-11-26
+Last reconciled with checkout: 2026-11-28

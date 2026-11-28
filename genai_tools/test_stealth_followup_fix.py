@@ -37,6 +37,7 @@ def test_stealth_revealed_order_not_marked_external():
         fill_ledger_persistence=MagicMock(),
         event_stream_persistence=MagicMock(),
         cancelled_move_persistence=MagicMock(),
+        terminal_follow_up_persistence=mock_db_module,
         subscription=mock_subscription,
         api_key="test_key",
         api_secret="test_secret",

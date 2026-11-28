@@ -1,6 +1,6 @@
 # Enum Usage Guide
 
-Reconciled on 2026-11-27 from `core/enums.py`. Import directly from that module;
+Reconciled on 2026-11-28 from `core/enums.py`. Import directly from that module;
 `core/__init__.py` re-exports only a subset. Use enum members inside domain code
 and `.value` for persisted/wire values. UI JSON uses the same wire values.
 
@@ -36,6 +36,7 @@ expiry month strings.
 | `PriceRoundingPolicy` | `SIDE_CONSERVATIVE=side_conservative`, `NEAREST=nearest`, `UP=up`, `DOWN=down` |
 | `FollowUpRevealDirection` | `SAME=same`, `OPPOSITE=opposite` |
 | `FollowUpKind` | `FILLED=filled`, `CANCELLED=cancelled` |
+| `TerminalFollowUpDecision` | `CHILD_CREATED=child_created`, `POLICY_DISABLED=policy_disabled`, `OPERATOR_STOPPED=operator_stopped`, `EXTERNAL_ORDER=external_order`, `UNPROFITABLE=unprofitable`, `REPLACEMENT_CAP_EXHAUSTED=replacement_cap_exhausted`, `ROOT_MOVED=root_moved` |
 | `StealthMutationKind` | `MOVE=move`, `REPRICE=reprice`, `REHIDE=rehide` |
 | `StealthMoveReason` | `MANUAL_USER_MOVE=manual_user_move`, `OPERATOR_REPRICE=operator_reprice` |
 | `RevealPricingPolicy` | `CONFIGURED_LIMIT=configured_limit`, `TOP_OF_BOOK=top_of_book`, `MIDPOINT=midpoint` |

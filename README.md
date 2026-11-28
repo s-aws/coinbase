@@ -41,9 +41,10 @@ tracks the corresponding Coinbase placement.
 
 - Parent/child tracking keyed internally by `client_order_id`; Coinbase
   `order_id` values remain exchange-facing evidence.
-- Fill- and cancellation-driven follow-ups with atomic deduplication and
-  replacement-cap claims. Partial executions are recorded factually but do
-  not originate follow-up strategy orders.
+- Fill- and cancellation-driven follow-ups with durable source-event decisions;
+  managed child, flat lineage, and cancellation-cap consumption commit
+  atomically. Partial executions are recorded factually but do not originate
+  follow-up strategy orders.
 - A strict flat hierarchy: every child links to the original root parent, never
   to another child.
 - Per-order target movement, maximum replacement count, and optional hotpoint

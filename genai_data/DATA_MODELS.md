@@ -47,6 +47,17 @@ Typed persistence result for manual cancelled-parent creation. It carries a
 already exists or was created; callers do not infer replay/conflict from an
 integer or exception.
 
+### Terminal follow-up records
+
+- `TerminalFollowUpOrigin` identifies one terminal cause by source placement
+  `client_order_id` plus `FollowUpKind`; it also carries optional exchange-ID
+  corroboration, the source stealth owner, and the flat root.
+- `TerminalFollowUpChildIntent` is the fully normalized hidden-child payload
+  supplied to the atomic database owner.
+- `TerminalFollowUpCommitResult` reports the immutable durable decision,
+  optional child ID, committed cancellation replacement count, replay state,
+  and any identity conflict.
+
 ### `RepricingPolicy`
 Strongly-typed anchor repricing policy with normalization and helper methods.
 Serialized into `stealth_orders.anchor_repricing_policy_json`.
@@ -71,7 +82,8 @@ High-impact enums:
 - `ProductType`, `TargetMovementType`
 - `RevealPricingPolicy`, `RevealPriceSource`, `RevealConditionType`
 - `RepricingReferenceSource`, `RepricingDistanceType`, `RepricingUpdateMode`
-- `FollowUpKind`, `StealthMutationKind`, `StealthMoveReason`
+- `FollowUpKind`, `TerminalFollowUpDecision`, `StealthMutationKind`,
+  `StealthMoveReason`
 - `StealthLifecycleEvent`
 - `ManualMoveCommitOutcome`
 - `EventStreamType`, `EventSourceChannel`
@@ -127,7 +139,8 @@ Primary mutable structures:
 - parent map (`root_client_order_id -> parent entry`; roots only)
 - child-to-parent map (every linked row; disjoint from the parent map)
 - position map
-- follow-up claim ledger
+- follow-up claim ledger (a disposable same-process fast guard, never durable
+  completion or restart evidence)
 
 ### `OrderProgressTracker` (`business/order_progress.py`)
 Per-`client_order_id` watermark records for:
@@ -149,7 +162,7 @@ Per-`client_order_id` watermark records for:
 `database/order.py` owns the canonical table definitions and forward
 migrations. `database/schema.py` owns the single ordered additive bootstrap:
 `SCHEMA_INITIALIZERS` defines dependency order and `REQUIRED_TABLES` exposes
-the required trading-table set; `verify_database_schema()` confirms it exists,
+the 12-table required trading set; `verify_database_schema()` confirms it exists,
 and `verify_fresh_runtime_database()` rejects unknown public tables or existing
 trading rows. Foreground deployment enters through `scripts/deploy_runtime.sh`,
 which composes the database-only `scripts/bootstrap_runtime_database.sh`; test
@@ -188,6 +201,23 @@ exclusive. Missing, self, nested, or excluded-root links reject the complete
 snapshot so the last known-good maps remain installed. Hydration copies the
 root's persisted replacement counters and never derives replacement budget
 consumption from child count.
+
+### `terminal_follow_up_decisions`
+
+Durable first-decision ledger for ordinary terminal follow-up origination.
+Its composite primary key is `(source_client_order_id, follow_up_kind)`, so
+filled and cancelled causes remain independent. `source_exchange_order_id` is
+corroboration rather than identity; `source_stealth_order_id` and
+`root_client_order_id` preserve ownership evidence. `decision` is one
+`TerminalFollowUpDecision`, and `follow_up_client_order_id` is non-null and
+unique only for `CHILD_CREATED`.
+
+The first final row is immutable. Successful managed creation inserts this row
+in the same transaction as the hidden `stealth_orders` child, flat pending
+`order_parent` child, and—only for `CANCELLED`—the root replacement-count
+increment. A no-child final decision is durable by itself. Transient failures
+leave no row and remain retryable. Historical rows are not inferred or
+backfilled.
 
 ### Parent/child strategy authority
 
@@ -352,4 +382,4 @@ See `ORDER_ID_HANDLING.md` for strict usage rules.
 
 ---
 
-Last reconciled with checkout: 2026-11-26
+Last reconciled with checkout: 2026-11-28

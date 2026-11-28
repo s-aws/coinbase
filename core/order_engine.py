@@ -93,6 +93,7 @@ from core.enums import (
     StealthOrderStatus,
     TargetMovementType,
     TickerPublicationDisposition,
+    TerminalFollowUpDecision,
     UserFeedPhase,
     WebSocketEventType,
 )
@@ -133,7 +134,12 @@ from core.execution_ports import (
     OrderEventStreamPersistence,
     OrderPlacementHooks,
     StealthLifecycleHooks,
+    TerminalFollowUpPersistence,
     WebSocketHooks,
+)
+from core.models import (
+    TerminalFollowUpCommitResult,
+    TerminalFollowUpOrigin,
 )
 from core.user_feed_processor import (
     LIVE_USER_ORDER_REQUIRED_FIELDS as _LIVE_USER_ORDER_REQUIRED_FIELDS,
@@ -259,6 +265,7 @@ class OrderEngine:
         fill_ledger_persistence: FillLedgerPersistence,
         event_stream_persistence: OrderEventStreamPersistence,
         cancelled_move_persistence: CancelledOrderMovePersistence,
+        terminal_follow_up_persistence: TerminalFollowUpPersistence,
         subscription,
         api_key,
         api_secret,
@@ -285,6 +292,8 @@ class OrderEngine:
             fill_ledger_persistence: Narrow fill-ledger persistence capability.
             event_stream_persistence: Best-effort event audit persistence.
             cancelled_move_persistence: Required cancelled-parent move persistence.
+            terminal_follow_up_persistence: Durable terminal-decision and
+                atomic child-origination capability.
             subscription: Subscription config object.
             api_key: Coinbase API key.
             api_secret: Coinbase API secret.
@@ -304,6 +313,7 @@ class OrderEngine:
         self.orderbook = orderbook
         self.parent_persistence = parent_persistence
         self.cancelled_move_persistence = cancelled_move_persistence
+        self.terminal_follow_up_persistence = terminal_follow_up_persistence
         self.subscription = subscription
         self.api_key = api_key
         self.api_secret = api_secret
@@ -349,17 +359,6 @@ class OrderEngine:
         self.ticker = {}
         self.ticker_lock = threading.RLock()
         self.orderbook_lock = threading.RLock()
-
-        # Per-parent counter of replacement slots that have been atomically
-        # claimed by a follow-up creator but whose child has not yet been
-        # registered via ``register_child_order``. Together with the parent's
-        # in-memory ``current_order_replacement`` it forms the gating budget
-        # used by ``claim_replacement_slots``: ``current + pending < max``.
-        # Without this, multiple WS-event threads each observe the same
-        # stale ``current_order_replacement`` snapshot, all pass the gate
-        # check, and breach ``max_order_replacement``. All access is
-        # protected by ``orderbook_lock``.
-        self._pending_replacement_claims: Dict[str, int] = {}
 
         # Diagnostic throttle for the parent/child reconciler drift
         # diagnostic. Stores monotonic seconds of the last emit so we
@@ -1546,11 +1545,219 @@ class OrderEngine:
         """
         self.orderbook.complete_follow_up(processed_flag_name, client_order_id)
 
+    @staticmethod
+    def _terminal_follow_up_origin(
+        *,
+        order: dict,
+        kind: FollowUpKind,
+        original_stealth_order: Optional[dict],
+    ) -> TerminalFollowUpOrigin:
+        source_client_order_id = str(order["client_order_id"])
+        source_stealth_order_id = None
+        root_client_order_id = source_client_order_id
+        if original_stealth_order is not None:
+            source_stealth_order_id = str(
+                original_stealth_order["stealth_order_id"]
+            )
+            root_client_order_id = str(
+                resolve_stealth_chain_root(original_stealth_order)
+            )
+        exchange_order_id = order.get("order_id")
+        return TerminalFollowUpOrigin(
+            source_client_order_id=source_client_order_id,
+            follow_up_kind=kind,
+            source_exchange_order_id=(
+                str(exchange_order_id) if exchange_order_id else None
+            ),
+            source_stealth_order_id=source_stealth_order_id,
+            root_client_order_id=root_client_order_id,
+        )
+
+    def _apply_terminal_follow_up_result(
+        self,
+        result: TerminalFollowUpCommitResult,
+    ) -> bool:
+        """Publish one durable result to disposable memory, or pause."""
+
+        if result.identity_conflict:
+            get_runtime_controller().request_pause()
+            self.log_message(
+                "error",
+                self.build_event_log_payload(
+                    "terminal_follow_up_identity_conflict",
+                    client_order_id=result.source_client_order_id,
+                    parent_client_order_id=result.root_client_order_id,
+                    follow_up_kind=result.follow_up_kind.value,
+                    durable_decision=result.decision.value,
+                ),
+            )
+            return False
+
+        if result.decision is TerminalFollowUpDecision.CHILD_CREATED:
+            child_client_order_id = result.follow_up_client_order_id
+            if not child_client_order_id or not self.stealth_order_bridge:
+                get_runtime_controller().request_pause()
+                self.log_message(
+                    "error",
+                    self.build_event_log_payload(
+                        "terminal_follow_up_committed_child_unavailable",
+                        client_order_id=result.source_client_order_id,
+                        parent_client_order_id=result.root_client_order_id,
+                        child_client_order_id=child_client_order_id,
+                    ),
+                )
+                return False
+
+            committed_order = (
+                self.stealth_order_bridge.stealth_manager
+                ._get_stealth_order(child_client_order_id)
+            )
+            if committed_order is None or not self._seed_parent_order_cache_from_db(
+                child_client_order_id
+            ):
+                get_runtime_controller().request_pause()
+                self.log_message(
+                    "error",
+                    self.build_event_log_payload(
+                        "terminal_follow_up_committed_child_hydration_failed",
+                        client_order_id=result.source_client_order_id,
+                        parent_client_order_id=result.root_client_order_id,
+                        child_client_order_id=child_client_order_id,
+                    ),
+                )
+                return False
+
+            if result.root_replacement_count is not None:
+                with self.orderbook_lock:
+                    root_entry = self.orderbook.parent_order_ids.get(
+                        result.root_client_order_id
+                    )
+                    if root_entry is None:
+                        get_runtime_controller().request_pause()
+                        return False
+                    root_entry["current_order_replacement"] = max(
+                        int(root_entry.get("current_order_replacement", 0)),
+                        int(result.root_replacement_count),
+                    )
+
+        self.log_message(
+            "order",
+            self.build_event_log_payload(
+                "terminal_follow_up_decision_replayed"
+                if result.replayed
+                else "terminal_follow_up_decision_committed",
+                client_order_id=result.source_client_order_id,
+                parent_client_order_id=result.root_client_order_id,
+                child_client_order_id=result.follow_up_client_order_id,
+                follow_up_kind=result.follow_up_kind.value,
+                decision=result.decision.value,
+            ),
+        )
+        return True
+
+    def _replay_existing_terminal_follow_up(
+        self,
+        origin: TerminalFollowUpOrigin,
+    ) -> bool:
+        """Apply an existing decision and finish the process-local claim."""
+
+        try:
+            existing = (
+                self.terminal_follow_up_persistence
+                .get_terminal_follow_up_decision(origin)
+            )
+        except Exception as exc:
+            get_runtime_controller().request_pause()
+            self.release_follow_up_processing(
+                origin.follow_up_kind,
+                origin.source_client_order_id,
+            )
+            self.log_message(
+                "error",
+                self.build_event_log_payload(
+                    "terminal_follow_up_decision_lookup_failed",
+                    client_order_id=origin.source_client_order_id,
+                    follow_up_kind=origin.follow_up_kind.value,
+                    error=str(exc),
+                ),
+            )
+            return True
+        if existing is None:
+            return False
+        self._finish_terminal_follow_up_result(existing)
+        return True
+
+    def _finish_terminal_follow_up_result(
+        self,
+        result: TerminalFollowUpCommitResult,
+    ) -> bool:
+        """Close and discard the local claim after durable state is publishable.
+
+        The database decision owns replay safety.  ``ClaimLedger`` only fences
+        concurrent work in this process, so retaining a completed slot would
+        recreate an unbounded in-memory decision ledger.
+        """
+
+        if self._apply_terminal_follow_up_result(result):
+            self.complete_follow_up_processing(
+                result.follow_up_kind,
+                result.source_client_order_id,
+            )
+            self.orderbook.discard_completed_follow_up(
+                result.follow_up_kind,
+                result.source_client_order_id,
+            )
+            return True
+        self.release_follow_up_processing(
+            result.follow_up_kind,
+            result.source_client_order_id,
+        )
+        return False
+
+    def _record_final_terminal_follow_up(
+        self,
+        origin: TerminalFollowUpOrigin,
+        decision: TerminalFollowUpDecision,
+        *,
+        context: dict,
+    ) -> Optional[TerminalFollowUpCommitResult]:
+        """Persist one immutable final decision and close the local claim."""
+
+        try:
+            result = (
+                self.terminal_follow_up_persistence
+                .record_terminal_follow_up_decision(
+                    origin,
+                    decision,
+                    context=context,
+                )
+            )
+        except Exception as exc:
+            get_runtime_controller().request_pause()
+            self.release_follow_up_processing(
+                origin.follow_up_kind,
+                origin.source_client_order_id,
+            )
+            self.log_message(
+                "error",
+                self.build_event_log_payload(
+                    "terminal_follow_up_decision_persist_failed",
+                    client_order_id=origin.source_client_order_id,
+                    parent_client_order_id=origin.root_client_order_id,
+                    follow_up_kind=origin.follow_up_kind.value,
+                    attempted_decision=decision.value,
+                    error=str(exc),
+                ),
+            )
+            return None
+
+        self._finish_terminal_follow_up_result(result)
+        return result
+
     def register_child_order(
         self,
         child_client_order_id: str,
         parent_client_order_id: str,
-        bypass_replacement_cap: bool = False,
     ) -> None:
         """Register a child order under a parent in the orderbook.
         
@@ -1562,11 +1769,6 @@ class OrderEngine:
         Args:
             child_client_order_id: The child order to register.
             parent_client_order_id: The parent order to register under.
-            bypass_replacement_cap: When True, link the child to the parent
-                without consuming a replacement slot. Used for the post-fill
-                closing leg, which must not be starved by the pre-fill
-                cancellation/reprice budget.
-        
         Returns:
             None
         
@@ -1610,32 +1812,11 @@ class OrderEngine:
                 self.orderbook.parent_order_ids[parent_client_order_id]["orders"].append(child_client_order_id)
                 registered_now = True
 
-                if not bypass_replacement_cap:
-                    # Consume one pre-claimed pending slot if any. Pre-claim
-                    # already counted this slot toward the cap (via
-                    # claim_replacement_slots), so we still bump
-                    # current_order_replacement here but net out the pending
-                    # counter so the gate doesn't double-count. If the caller
-                    # didn't pre-claim, pending stays 0 and the bump alone
-                    # accounts for the new child (legacy un-pre-claimed sites
-                    # remain correct, just unprotected against the race).
-                    pending = int(
-                        self._pending_replacement_claims.get(parent_client_order_id, 0)
-                    )
-                    if pending > 0:
-                        new_pending = pending - 1
-                        if new_pending == 0:
-                            self._pending_replacement_claims.pop(
-                                parent_client_order_id, None
-                            )
-                        else:
-                            self._pending_replacement_claims[
-                                parent_client_order_id
-                            ] = new_pending
-
-                    # âœ… INCREMENT replacement count when adding a new child
-                    self.orderbook.parent_order_ids[parent_client_order_id]["current_order_replacement"] += 1
-                    is_new_child = True
+                # Generic placement discovery retains its existing durable
+                # increment. Terminal children bypass this method entirely:
+                # their lineage and budget are already one DB transaction.
+                self.orderbook.parent_order_ids[parent_client_order_id]["current_order_replacement"] += 1
+                is_new_child = True
             
             # Map child to parent
             self.orderbook.child_order_ids[child_client_order_id] = parent_client_order_id
@@ -1658,19 +1839,7 @@ class OrderEngine:
                 ),
             )
         else:
-            if registered_now:
-                # New post-fill child linked with the documented replacement-
-                # budget bypass. No DB replacement-count bump is expected.
-                self.log_message(
-                    "order",
-                    self.build_event_log_payload(
-                        "child_order_registered_cap_bypass",
-                        parent_client_order_id=parent_client_order_id,
-                        child_client_order_id=child_client_order_id,
-                        details={"reason": "post_fill_closing_leg"},
-                    ),
-                )
-            else:
+            if not registered_now:
                 # âš ï¸ REGRESSION DETECTOR: register_child_order() was called for a (child, parent) pair
                 # that was already registered. This is almost always a bug â€” most likely a duplicate
                 # call site in the event handling path. The DB increment is correctly skipped here,
@@ -3784,364 +3953,282 @@ class OrderEngine:
         }
         return current_order_replacement < max_order_replacement, details
 
-    def claim_replacement_slots(
-        self, parent_client_order_id: str, requested: int
-    ) -> int:
-        """Atomically reserve up to ``requested`` follow-up replacement slots.
-
-        Returns the number of slots actually granted (``0`` when the parent's
-        ``max_order_replacement`` cap is already met or when ``requested`` is
-        non-positive). The grant is recorded in ``_pending_replacement_claims``
-        and is released either by ``register_child_order`` (success path â€”
-        decrements pending and increments ``current_order_replacement`` so the
-        net is one consumed slot) or by ``release_replacement_slots`` (failure
-        path â€” decrements pending only).
-
-        This method is the **single gate** for replacement-cap enforcement.
-        Callers must NOT do their own ``can_create_follow_up_order`` +
-        compute-remaining-then-create pattern: that pattern lets concurrent
-        threads each observe the same stale snapshot and breach the cap.
-
-        Args:
-            parent_client_order_id: Parent order id (or child id; resolved).
-            requested: Maximum number of slots to claim.
-
-        Returns:
-            Number of slots actually granted in ``[0, requested]``.
-        """
-        if requested <= 0:
-            return 0
-        with self.orderbook_lock:
-            actual_parent_id = parent_client_order_id
-            if self._is_child_order_unlocked(parent_client_order_id):
-                actual_parent_id = self._get_parent_of_child_unlocked(
-                    parent_client_order_id
-                )
-            parent = self.orderbook.parent_order_ids.get(actual_parent_id, {})
-            max_repl = int(parent.get("max_order_replacement", 0))
-            current = int(parent.get("current_order_replacement", 0))
-            pending = int(self._pending_replacement_claims.get(actual_parent_id, 0))
-            available = max(0, max_repl - current - pending)
-            granted = min(requested, available)
-            if granted > 0:
-                self._pending_replacement_claims[actual_parent_id] = pending + granted
-            return granted
-
-    def release_replacement_slots(
-        self, parent_client_order_id: str, n: int
-    ) -> None:
-        """Release ``n`` replacement slots previously claimed via
-        ``claim_replacement_slots`` whose child was never registered (e.g.
-        follow-up creation failed). Safe to call with ``n <= 0``.
-        """
-        if n <= 0:
-            return
-        with self.orderbook_lock:
-            actual_parent_id = parent_client_order_id
-            if self._is_child_order_unlocked(parent_client_order_id):
-                actual_parent_id = self._get_parent_of_child_unlocked(
-                    parent_client_order_id
-                )
-            current_pending = int(
-                self._pending_replacement_claims.get(actual_parent_id, 0)
-            )
-            new_pending = max(0, current_pending - n)
-            if new_pending == 0:
-                self._pending_replacement_claims.pop(actual_parent_id, None)
-            else:
-                self._pending_replacement_claims[actual_parent_id] = new_pending
-
     def handle_cancelled_order(self, order: dict) -> None:
-        """Handle a cancelled order by potentially creating a follow-up.
-        
-        If the order is pre-marked for automatic move (move_on_cancel=True),
-        executes the pending move instead of creating a child order.
-        
-        NOTE: External orders (created in Coinbase UI, not by our engine) are
-        tracked for record-keeping but do NOT trigger follow-up orders.
-        
-        Args:
-            order: Cancelled order dict.
-        
-        Returns:
-            None
-        """
-        client_order_id = order["client_order_id"]
+        """Handle one cancelled source through a durable first decision."""
 
-        # CRITICAL: Claim follow-up processing FIRST to prevent race conditions
-        # Must happen BEFORE any other processing (including registration) to ensure
-        # atomicity and prevent duplicate follow-up creation in concurrent scenarios
-        if not self.claim_follow_up_processing("cancelled", client_order_id):
+        client_order_id = str(order["client_order_id"])
+        kind = FollowUpKind.CANCELLED
+        if not self.claim_follow_up_processing(kind, client_order_id):
             self.log_message(
                 "warning",
                 self.build_follow_up_log_payload(
                     "follow_up_already_claimed",
                     source_order=order,
-                    parent_client_order_id=None,
-                    details={"reason": "cancelled_order_follow_up_already_claimed"},
+                    details={
+                        "reason": "cancelled_order_follow_up_already_claimed"
+                    },
                 ),
             )
             return
 
-        # CRITICAL: Check for stealth order BEFORE marking as external
-        # Stealth-revealed slices won't be in orderbook yet, but they're not external orders
         original_stealth_order = None
         if self.stealth_order_bridge:
-            original_stealth_order = self.stealth_order_bridge.stealth_manager.find_stealth_order_by_placed_order_id(
-                client_order_id
+            original_stealth_order = (
+                self.stealth_order_bridge.stealth_manager
+                .find_stealth_order_by_placed_order_id(client_order_id)
+            )
+        if original_stealth_order:
+            self._register_stealth_placement_under_root(
+                client_order_id,
+                original_stealth_order,
             )
 
-        # If this is a stealth-revealed order, register the placement uuid under the
-        # stealth chain's root (flat hierarchy â€” see agent.md). No-op when the
-        # placement uuid equals stealth_order_id (same logical order).
-        if original_stealth_order:
-            self._register_stealth_placement_under_root(client_order_id, original_stealth_order)
-
-        if StealthOrderManager.is_operator_cancel_requested(original_stealth_order):
-            self.complete_follow_up_processing(FollowUpKind.CANCELLED, client_order_id)
-            return
-
-        # Check if this is an external order (not created by our engine)
-        # External orders are ones we didn't place, so we shouldn't create follow-ups
         is_external_order = self._is_external_order(client_order_id)
-
-        # For external orders, just track them but don't create follow-ups
-        if is_external_order:
+        origin = self._terminal_follow_up_origin(
+            order=order,
+            kind=kind,
+            original_stealth_order=original_stealth_order,
+        )
+        if is_external_order and original_stealth_order is None:
             self._handle_external_order_tracking(
                 client_order_id,
                 order,
                 "cancelled",
-                processed_flag_name="cancelled",
+                processed_flag_name=None,
             )
+            self._record_final_terminal_follow_up(
+                origin,
+                TerminalFollowUpDecision.EXTERNAL_ORDER,
+                context={"reason": "external_order_no_follow_up"},
+            )
+            return
+
+        if original_stealth_order is None:
+            get_runtime_controller().request_pause()
+            self.release_follow_up_processing(kind, client_order_id)
+            self.log_message(
+                "error",
+                self.build_follow_up_log_payload(
+                    "terminal_follow_up_missing_stealth_owner",
+                    source_order=order,
+                    details={
+                        "reason": "managed_cancel_has_no_stealth_owner"
+                    },
+                ),
+            )
+            return
+
+        if self._replay_existing_terminal_follow_up(origin):
+            return
+
+        if StealthOrderManager.is_operator_cancel_requested(
+            original_stealth_order
+        ):
+            self._record_final_terminal_follow_up(
+                origin,
+                TerminalFollowUpDecision.OPERATOR_STOPPED,
+                context={"reason": "durable_operator_stop_marker"},
+            )
+            return
+
+        execution_persisted = self.stealth_order_bridge.update_execution(
+            stealth_order_id=original_stealth_order["stealth_order_id"],
+            executed_size=0.0,
+            order_status=StealthOrderStatus.CANCELLED.value,
+            placement_client_order_id=client_order_id,
+        )
+        if execution_persisted is False:
+            self.release_follow_up_processing(kind, client_order_id)
             return
 
         with self.orderbook_lock:
-            should_replace_cancelled = self.orderbook.should_replace["CANCELLED"] is True
-
+            should_replace_cancelled = (
+                self.orderbook.should_replace[OrderStatus.CANCELLED.value]
+                is True
+            )
         if not should_replace_cancelled:
-            self.release_follow_up_processing("cancelled", client_order_id)
+            self._record_final_terminal_follow_up(
+                origin,
+                TerminalFollowUpDecision.POLICY_DISABLED,
+                context={
+                    "reason": "cancelled_replacement_policy_disabled"
+                },
+            )
             return
 
-        is_parent, parent_client_order_id = self.resolve_parent_client_order_id(
-            client_order_id
+        is_parent, parent_client_order_id = (
+            self.resolve_parent_client_order_id(client_order_id)
         )
-
-        # A pre-marked move belongs to the original root itself. A child or
-        # exchange-placement cancellation may resolve to that root for ordinary
-        # follow-up policy, but it must never consume the root's pending move.
-        if (
-            is_parent
-            and parent_client_order_id
-            and self.cancelled_move_persistence.has_pending_move(
+        if is_parent and parent_client_order_id:
+            completed_move = self.cancelled_move_persistence.get_order_move(
                 parent_client_order_id
             )
-        ):
-            try:
-                move_manager = self._new_move_manager()
-                move_result = move_manager.execute_pending_move_for_order(parent_client_order_id)
-                
-                if move_result["success"]:
-                    self.log_message(
-                        "order",
-                        {
-                            "event": "pending_move_auto_executed",
-                            "original_parent_client_order_id": parent_client_order_id,
-                            "new_parent_client_order_id": move_result["new_parent_client_order_id"],
-                            "trigger": "cancelled_order"
-                        }
+            if completed_move:
+                self._record_final_terminal_follow_up(
+                    origin,
+                    TerminalFollowUpDecision.ROOT_MOVED,
+                    context={
+                        "move_id": completed_move.get("id"),
+                        "new_parent_client_order_id": completed_move.get(
+                            "new_parent_client_order_id"
+                        ),
+                    },
+                )
+                return
+
+            if self.cancelled_move_persistence.has_pending_move(
+                parent_client_order_id
+            ):
+                try:
+                    move_result = (
+                        self._new_move_manager()
+                        .execute_pending_move_for_order(
+                            parent_client_order_id
+                        )
                     )
-                    # Successfully handled via pending move, don't do normal follow-up
-                    self.complete_follow_up_processing("cancelled", client_order_id)
+                except Exception as exc:
+                    self.release_follow_up_processing(
+                        kind,
+                        client_order_id,
+                    )
+                    self.log_message(
+                        "error",
+                        {
+                            "event": "pending_move_execution_exception",
+                            "original_parent_client_order_id": (
+                                parent_client_order_id
+                            ),
+                            "error": str(exc),
+                        },
+                    )
                     return
-                else:
+
+                if not move_result["success"]:
+                    self.release_follow_up_processing(
+                        kind,
+                        client_order_id,
+                    )
                     self.log_message(
                         "warning",
                         {
                             "event": "pending_move_execution_failed",
-                            "original_parent_client_order_id": parent_client_order_id,
+                            "original_parent_client_order_id": (
+                                parent_client_order_id
+                            ),
                             "error": move_result.get("error"),
-                            "message": move_result.get("message")
-                        }
-                    )
-                    # IMPORTANT: Don't fall through to normal follow-up
-                    # If a pending move failed, don't create a child order as fallback
-                    # Complete the processing to mark as handled
-                    self.complete_follow_up_processing("cancelled", client_order_id)
-                    return
-            except Exception as e:
-                self.log_message(
-                    "error",
-                    {
-                        "event": "pending_move_execution_exception",
-                        "original_parent_client_order_id": parent_client_order_id,
-                        "error": str(e)
-                    }
-                )
-                # IMPORTANT: Don't fall through to normal follow-up
-                # If a pending move exception occurs, don't create a child order as fallback
-                # Complete the processing to mark as handled
-                self.complete_follow_up_processing("cancelled", client_order_id)
-                return
-
-        try:
-            order_template = self.compute_order_template(client_order_id)
-            if not order_template:
-                self.log_message(
-                    "warning",
-                    self.build_follow_up_log_payload(
-                        "follow_up_template_compute_failed",
-                        source_order=order,
-                        parent_client_order_id=parent_client_order_id,
-                        details={"reason": "cancelled_order_follow_up_template_compute_failed"},
-                    ),
-                )
-                self.release_follow_up_processing("cancelled", client_order_id)
-                return
-
-            # All orders are stealth orders - create stealth follow-up on cancel
-            replacement_slot_claimed = False
-            root_parent_client_order_id = None
-            try:
-                # Pure-cancel of a non-stealth-tracked placement should not
-                # land here under current flow (all orders are stealth).
-                # Fail closed rather than feed `None` into the lookup, which
-                # would silently return None below and burn a replacement
-                # slot on a phantom child.
-                if not original_stealth_order:
-                    self.log_message(
-                        "warning",
-                        self.build_follow_up_log_payload(
-                            "stealth_follow_up_skipped_no_stealth_record",
-                            source_order=order,
-                            parent_client_order_id=parent_client_order_id,
-                            details={"reason": "no_stealth_order_for_cancelled_placement"},
-                        ),
-                    )
-                    self.complete_follow_up_processing("cancelled", client_order_id)
-                    return
-
-                # Update the original stealth order status to CANCELLED
-                execution_persisted = self.stealth_order_bridge.update_execution(
-                    stealth_order_id=original_stealth_order["stealth_order_id"],
-                    executed_size=0.0,
-                    order_status=StealthOrderStatus.CANCELLED.value,
-                    placement_client_order_id=client_order_id,
-                )
-                if execution_persisted is False:
-                    # The exact cancellation can replay. Do not originate a
-                    # follow-up until its terminal stealth truth is durable.
-                    self.release_follow_up_processing(
-                        FollowUpKind.CANCELLED,
-                        client_order_id,
-                    )
-                    return
-
-                follow_up_price = float(order_template["start_price"])
-                
-                # Build reveal condition for the follow-up (use same as filled orders)
-                reveal_condition = {
-                    "type": "time_delay",
-                    "delay_seconds": 0  # Immediate reveal on cancel follow-up
-                }
-                
-                # Cancellation follow-ups consume the root's replacement
-                # budget. Claim through the existing atomic gate immediately
-                # before creation so concurrent terminal events cannot exceed
-                # max_order_replacement.
-                root_parent_client_order_id = resolve_stealth_chain_root(
-                    original_stealth_order
-                )
-                if self.claim_replacement_slots(root_parent_client_order_id, 1) != 1:
-                    replacement_state = self.resolve_parent_replacement_state(
-                        root_parent_client_order_id
-                    )
-                    self.log_message(
-                        "order",
-                        self.build_follow_up_log_payload(
-                            "cancel_follow_up_replacement_cap_exhausted",
-                            source_order=order,
-                            parent_client_order_id=root_parent_client_order_id,
-                            details={
-                                **replacement_state,
-                                "reason": "cancelled_order_replacement_cap_exhausted",
-                            },
-                        ),
-                    )
-                    self.complete_follow_up_processing("cancelled", client_order_id)
-                    return
-                replacement_slot_claimed = True
-
-                stealth_follow_up_id = self.stealth_order_bridge.create_follow_up_stealth_order(
-                    original_stealth_order_id=original_stealth_order["stealth_order_id"],
-                    side=order_template["side"],
-                    total_size=order_template["order_base_size"],
-                    limit_price=follow_up_price,
-                    reveal_condition=reveal_condition,
-                    follow_up_reveal_direction=FollowUpRevealDirection.SAME.value,
-                    reveal_pricing_policy=None,  # Inherit from original
-                    notes=f"Auto follow-up from cancelled order",
-                )
-
-                # Defensive: if the follow-up creator returned None the
-                # follow-up was NOT persisted. Do NOT register a phantom
-                # child (would burn a replacement slot on `None` and
-                # strand exposure). Release the processing flag so a
-                # later retry path stays open.
-                if stealth_follow_up_id is None:
-                    self.release_replacement_slots(root_parent_client_order_id, 1)
-                    replacement_slot_claimed = False
-                    if StealthOrderManager.is_operator_cancel_requested(original_stealth_order):
-                        self.complete_follow_up_processing(FollowUpKind.CANCELLED, client_order_id)
-                        return
-                    self.log_message(
-                        "error",
-                        {
-                            "event": "stealth_follow_up_creation_returned_none_on_cancel",
-                            "parent_id": parent_client_order_id,
-                            "client_order_id": client_order_id,
-                            "original_stealth_order_id": original_stealth_order["stealth_order_id"],
+                            "message": move_result.get("message"),
                         },
                     )
-                    self.release_follow_up_processing("cancelled", client_order_id)
                     return
-
-                # Register stealth follow-up against the same root used for
-                # the atomic claim. Registration consumes the pending slot.
-                self.register_child_order(stealth_follow_up_id, root_parent_client_order_id)
-                replacement_slot_claimed = False
 
                 self.log_message(
                     "order",
                     {
-                        "event": "stealth_follow_up_created_on_cancel",
-                        "stealth_follow_up_id": stealth_follow_up_id,
-                        "parent_id": parent_client_order_id,
-                        "product_id": order_template["product_id"],
-                        "side": order_template["side"],
-                    }
+                        "event": "pending_move_auto_executed",
+                        "original_parent_client_order_id": (
+                            parent_client_order_id
+                        ),
+                        "new_parent_client_order_id": move_result[
+                            "new_parent_client_order_id"
+                        ],
+                        "trigger": "cancelled_order",
+                    },
                 )
-
-                self.complete_follow_up_processing("cancelled", client_order_id)
-                return
-            except Exception as e:
-                if replacement_slot_claimed and root_parent_client_order_id:
-                    self.release_replacement_slots(root_parent_client_order_id, 1)
-                self.log_message(
-                    "error",
-                    {
-                        "event": "stealth_follow_up_creation_failed_on_cancel",
-                        "error": str(e),
-                        "parent_id": parent_client_order_id,
-                        "client_order_id": client_order_id
-                    }
+                self._record_final_terminal_follow_up(
+                    origin,
+                    TerminalFollowUpDecision.ROOT_MOVED,
+                    context={
+                        "move_id": move_result.get("move_id"),
+                        "new_parent_client_order_id": move_result.get(
+                            "new_parent_client_order_id"
+                        ),
+                    },
                 )
-                # All orders are stealth orders - no fallback to regular orders
-                self.complete_follow_up_processing("cancelled", client_order_id)
                 return
 
-        except Exception:
-            self.release_follow_up_processing("cancelled", client_order_id)
-            raise
+        order_template = self.compute_order_template(client_order_id)
+        if not order_template:
+            self.log_message(
+                "warning",
+                self.build_follow_up_log_payload(
+                    "follow_up_template_compute_failed",
+                    source_order=order,
+                    parent_client_order_id=parent_client_order_id,
+                    details={
+                        "reason": (
+                            "cancelled_order_follow_up_template_compute_failed"
+                        )
+                    },
+                ),
+            )
+            self.release_follow_up_processing(kind, client_order_id)
+            return
+
+        try:
+            result = (
+                self.stealth_order_bridge
+                .create_follow_up_stealth_order(
+                    terminal_follow_up_origin=origin,
+                    original_stealth_order_id=original_stealth_order[
+                        "stealth_order_id"
+                    ],
+                    side=order_template["side"],
+                    total_size=order_template["order_base_size"],
+                    limit_price=float(order_template["start_price"]),
+                    reveal_condition={
+                        "type": "time_delay",
+                        "delay_seconds": 0,
+                    },
+                    follow_up_reveal_direction=(
+                        FollowUpRevealDirection.SAME.value
+                    ),
+                    reveal_pricing_policy=None,
+                    notes="Auto follow-up from cancelled order",
+                )
+            )
+        except Exception as exc:
+            get_runtime_controller().request_pause()
+            self.release_follow_up_processing(kind, client_order_id)
+            self.log_message(
+                "error",
+                {
+                    "event": (
+                        "stealth_follow_up_creation_failed_on_cancel"
+                    ),
+                    "error": str(exc),
+                    "parent_id": parent_client_order_id,
+                    "client_order_id": client_order_id,
+                },
+            )
+            return
+
+        if result is None:
+            self._record_final_terminal_follow_up(
+                origin,
+                TerminalFollowUpDecision.OPERATOR_STOPPED,
+                context={"reason": "operator_stop_won_source_lock"},
+            )
+            return
+
+        result_published = self._finish_terminal_follow_up_result(result)
+        if (
+            result_published
+            and result.decision is TerminalFollowUpDecision.CHILD_CREATED
+        ):
+            self.log_message(
+                "order",
+                {
+                    "event": "stealth_follow_up_created_on_cancel",
+                    "stealth_follow_up_id": (
+                        result.follow_up_client_order_id
+                    ),
+                    "parent_id": parent_client_order_id,
+                    "product_id": order_template["product_id"],
+                    "side": order_template["side"],
+                    "replayed": result.replayed,
+                },
+            )
+        return
 
     def _new_move_manager(self):
         """Build the cancelled-parent move workflow with required capabilities."""
@@ -4286,347 +4373,354 @@ class OrderEngine:
             self.fill_event_hooks.register_post_fill(default_post_fill_hook)
 
     def handle_filled_order(self, order: dict) -> None:
-        """Handle a filled order by creating a follow-up if allowed.
-        
-        NOTE: External orders (created in Coinbase UI, not by our engine) are
-        tracked for record-keeping but do NOT trigger follow-up orders.
-        
-        Args:
-            order: Filled order dict.
-        
-        Returns:
-            None
-        """
-        client_order_id = order["client_order_id"]
+        """Handle one filled source through a durable first decision."""
 
-        # CRITICAL: Claim follow-up processing FIRST to prevent race conditions
-        # Must happen BEFORE any other processing (including registration, fill recording) 
-        # to ensure atomicity and prevent duplicate follow-up creation in concurrent scenarios
-        #
-        # Note: We claim BEFORE fill recording (even though fill recording is idempotent
-        # via trade_id constraint), because we want to prevent concurrent threads from both
-        # creating follow-ups while fill recording can safely happen multiple times
-        if not self.claim_follow_up_processing("filled", client_order_id):
+        client_order_id = str(order["client_order_id"])
+        kind = FollowUpKind.FILLED
+        if not self.claim_follow_up_processing(kind, client_order_id):
             self.log_message(
                 "warning",
                 self.build_follow_up_log_payload(
                     "follow_up_already_claimed",
                     source_order=order,
-                    parent_client_order_id=None,
-                    details={"reason": "filled_order_follow_up_already_claimed"},
+                    details={
+                        "reason": "filled_order_follow_up_already_claimed"
+                    },
                 ),
             )
             return
 
-        # CRITICAL: Check for stealth order BEFORE marking as external
-        # Stealth-revealed slices won't be in orderbook yet, but they're not external orders
         original_stealth_order = None
         if self.stealth_order_bridge:
-            original_stealth_order = self.stealth_order_bridge.stealth_manager.find_stealth_order_by_placed_order_id(
-                client_order_id
+            original_stealth_order = (
+                self.stealth_order_bridge.stealth_manager
+                .find_stealth_order_by_placed_order_id(client_order_id)
             )
-
-        # If this is a stealth-revealed order, register the placement uuid under the
-        # stealth chain's root (flat hierarchy â€” see agent.md). No-op when the
-        # placement uuid equals stealth_order_id (same logical order).
         if original_stealth_order:
-            self._register_stealth_placement_under_root(client_order_id, original_stealth_order)
-            # Exchange truth is independent of whether a follow-up will be
-            # created. Record the fill before any replacement-policy, template,
-            # or profitability branch can return; this also makes a fill win
-            # over an in-flight anchor rearm.
+            self._register_stealth_placement_under_root(
+                client_order_id,
+                original_stealth_order,
+            )
             filled_size = resolve_cumulative_filled(order)
             if filled_size <= 0.0:
-                filled_size = safe_float(order.get("filled_size"), default=0.0)
+                filled_size = safe_float(
+                    order.get("filled_size"),
+                    default=0.0,
+                )
             execution_persisted = self.stealth_order_bridge.update_execution(
-                stealth_order_id=original_stealth_order["stealth_order_id"],
+                stealth_order_id=original_stealth_order[
+                    "stealth_order_id"
+                ],
                 executed_size=filled_size,
                 order_status=StealthOrderStatus.EXECUTED.value,
                 placement_client_order_id=client_order_id,
             )
             if execution_persisted is False:
-                # The exact fill will replay. Keep its follow-up claim
-                # retryable until terminal stealth truth is durable.
-                self.release_follow_up_processing(
-                    FollowUpKind.FILLED,
-                    client_order_id,
-                )
+                self.release_follow_up_processing(kind, client_order_id)
                 return
 
-        if StealthOrderManager.is_operator_cancel_requested(original_stealth_order):
-            # A fill remains exchange truth even if it raced with a local stop.
-            # update_execution above records it; only new origination is denied.
-            self.complete_follow_up_processing(FollowUpKind.FILLED, client_order_id)
-            return
-
-        # Check if this is an external order (not created by our engine)
-        # External orders are ones we didn't place, so we shouldn't create follow-ups
         is_external_order = self._is_external_order(client_order_id)
-
-        # NOTE: Per-match fill recording happens in process_user_order via
-        # _process_ws_order_delta, which derives one ledger row per real exchange
-        # match from cumulative-counter deltas. Do NOT add bulk single-row recording
-        # here â€” that collapsed N matches into 1 and corrupted lot accounting.
-
-        # External fills are accounting-only. Resolve and release their
-        # process-local tracking before replacement-policy branches so a
-        # disabled FILLED replacement policy cannot strand claims or parents.
-        if is_external_order and not original_stealth_order:
+        origin = self._terminal_follow_up_origin(
+            order=order,
+            kind=kind,
+            original_stealth_order=original_stealth_order,
+        )
+        if is_external_order and original_stealth_order is None:
             self._handle_external_order_tracking(
                 client_order_id,
                 order,
                 "filled",
-                processed_flag_name="filled",
+                processed_flag_name=None,
+            )
+            self._record_final_terminal_follow_up(
+                origin,
+                TerminalFollowUpDecision.EXTERNAL_ORDER,
+                context={"reason": "external_order_no_follow_up"},
+            )
+            return
+
+        if original_stealth_order is None:
+            get_runtime_controller().request_pause()
+            self.release_follow_up_processing(kind, client_order_id)
+            self.log_message(
+                "error",
+                self.build_follow_up_log_payload(
+                    "terminal_follow_up_missing_stealth_owner",
+                    source_order=order,
+                    details={
+                        "reason": "managed_fill_has_no_stealth_owner"
+                    },
+                ),
+            )
+            return
+
+        if self._replay_existing_terminal_follow_up(origin):
+            return
+
+        if StealthOrderManager.is_operator_cancel_requested(
+            original_stealth_order
+        ):
+            self._record_final_terminal_follow_up(
+                origin,
+                TerminalFollowUpDecision.OPERATOR_STOPPED,
+                context={"reason": "durable_operator_stop_marker"},
             )
             return
 
         with self.orderbook_lock:
-            should_replace_filled = self.orderbook.should_replace["FILLED"] is True
-
+            should_replace_filled = (
+                self.orderbook.should_replace[OrderStatus.FILLED.value]
+                is True
+            )
         if not should_replace_filled:
+            self._record_final_terminal_follow_up(
+                origin,
+                TerminalFollowUpDecision.POLICY_DISABLED,
+                context={"reason": "filled_replacement_policy_disabled"},
+            )
             return
 
-        # âœ… FIX: For stealth-revealed orders, get target_movement from the stealth order's entry
-        stealth_target_movement = None
-        if original_stealth_order:
-            # The stealth order's target_movement is stored in order_parent with client_order_id=stealth_order_id
-            parent_order_data = self.parent_persistence.get_parent_order(
-                original_stealth_order["stealth_order_id"]
-            )
-            if parent_order_data:
-                # âœ… Use safe_float to handle Decimal type from database (imported at module level)
-                target_mv = safe_float(parent_order_data.get("target_movement"))
-                stealth_target_movement = {
-                    "target_movement": target_mv if target_mv > 0 else None,
-                    "target_movement_type": parent_order_data.get("target_movement_type", "P")
-                }
+        parent_client_order_id = origin.root_client_order_id
+        self._seed_parent_order_cache_from_db(parent_client_order_id)
 
-            self._seed_parent_order_cache_from_db(client_order_id)
-
-        _, parent_client_order_id = self.resolve_parent_client_order_id(
-            client_order_id,
-            order=order,
-            create_parent=True,
-            status=OrderStatus.FILLED.value,
-            stealth_order=stealth_target_movement,
+        can_replace, replacement_details = (
+            self.can_create_follow_up_order(parent_client_order_id)
         )
-        
-        # ðŸ”§ CRITICAL FIX: If a new parent was created (order became its own parent),
-        # but this stealth order has an explicit parent_order_id, use that instead.
-        # This ensures stealth follow-ups use the correct parent's replacement count.
-        if original_stealth_order and parent_client_order_id == client_order_id:
-            explicit_parent = original_stealth_order.get("parent_order_id")
-            if explicit_parent and explicit_parent != client_order_id:
-                parent_client_order_id = explicit_parent
-                # NOTE: Child registration already happened at line 2528, so don't call again here
-                # Calling twice would cause duplicate replacement count increments
-
-        # Note: We already claimed processing at the start of handle_filled_order
-        # No need to claim again here
-        
-        try:
-            # Post-fill profit-taking follow-up bypasses ``max_order_replacement``.
-            # The cap is meant to gate pre-fill cancel/reprice (anchor track) cycles,
-            # not the closing leg that completes the round-trip after a fill.
-            # Conflating the two strands leaves filled exposure without its
-            # intended closing leg when earlier reprices exhausted the slot.
-            can_replace, replacement_details = self.can_create_follow_up_order(parent_client_order_id)
-            if not can_replace:
-                self.log_message(
-                    "order",
-                    self.build_follow_up_log_payload(
-                        "follow_up_replacement_cap_bypassed_post_fill",
-                        source_order=order,
-                        parent_client_order_id=parent_client_order_id,
-                        details={
-                            **replacement_details,
-                            "reason": "post_fill_profit_taking_bypasses_cap",
-                        },
-                    ),
-                )
-
-            target_movement = self.resolve_parent_target_movement(parent_client_order_id)
-            order_template = self.compute_order_template(
-                client_order_id,
-                target_movement=target_movement,
+        if not can_replace:
+            self.log_message(
+                "order",
+                self.build_follow_up_log_payload(
+                    "follow_up_replacement_cap_bypassed_post_fill",
+                    source_order=order,
+                    parent_client_order_id=parent_client_order_id,
+                    details={
+                        **replacement_details,
+                        "reason": "post_fill_profit_taking_bypasses_cap",
+                    },
+                ),
             )
-            if not order_template:
+
+        target_movement = self.resolve_parent_target_movement(
+            parent_client_order_id
+        )
+        order_template = self.compute_order_template(
+            client_order_id,
+            target_movement=target_movement,
+        )
+        if not order_template:
+            self.log_message(
+                "warning",
+                self.build_follow_up_log_payload(
+                    "follow_up_template_compute_failed",
+                    source_order=order,
+                    parent_client_order_id=parent_client_order_id,
+                    details={
+                        "reason": (
+                            "filled_order_follow_up_template_compute_failed"
+                        )
+                    },
+                ),
+            )
+            self.release_follow_up_processing(kind, client_order_id)
+            return
+
+        filled_price = float(
+            order.get("price", order.get("avg_price", 0))
+        )
+        follow_up_price = float(order_template["start_price"])
+        order_side = resolve_order_side(order) or OrderSide.BUY.value
+        order_size = float(order_template["order_base_size"])
+        product_id = order.get("product_id")
+        self.log_message(
+            "info",
+            {
+                "event": "profitability_check_debug",
+                "filled_price": filled_price,
+                "follow_up_price": follow_up_price,
+                "parent_side": order_side,
+                "product_id": product_id,
+            },
+        )
+
+        if self.profit_validator:
+            try:
+                will_be_post_only = (
+                    self.stealth_order_bridge.stealth_manager
+                    ._resolve_post_only_from_policy(
+                        reveal_pricing_policy=(
+                            original_stealth_order.get(
+                                "reveal_pricing_policy"
+                            )
+                        ),
+                        reveal_condition=original_stealth_order.get(
+                            "reveal_condition_json"
+                        ),
+                    )
+                )
+            except Exception:
+                will_be_post_only = False
+
+            profit_result = self.profit_validator.is_profitable(
+                filled_price=filled_price,
+                follow_up_price=follow_up_price,
+                side=order_side,
+                order_size=order_size,
+                product_id=product_id,
+                triggered_by_fill=True,
+                post_only=will_be_post_only,
+            )
+            if not profit_result["is_profitable"]:
                 self.log_message(
                     "warning",
-                    self.build_follow_up_log_payload(
-                        "follow_up_template_compute_failed",
-                        source_order=order,
-                        parent_client_order_id=parent_client_order_id,
-                        details={"reason": "filled_order_follow_up_template_compute_failed"},
-                    ),
+                    {
+                        "event": "follow_up_order_skipped_unprofitable",
+                        "parent_client_order_id": (
+                            parent_client_order_id
+                        ),
+                        "product_id": product_id,
+                        "filled_price": filled_price,
+                        "follow_up_price": follow_up_price,
+                        "gross_profit": profit_result.get(
+                            "gross_profit",
+                            0,
+                        ),
+                        "total_fees": profit_result.get(
+                            "total_fees",
+                            0,
+                        ),
+                        "net_profit": profit_result.get(
+                            "net_profit",
+                            0,
+                        ),
+                    },
                 )
-                self.release_follow_up_processing("filled", client_order_id)
+                self._record_final_terminal_follow_up(
+                    origin,
+                    TerminalFollowUpDecision.UNPROFITABLE,
+                    context={
+                        "filled_price": filled_price,
+                        "follow_up_price": follow_up_price,
+                        "gross_profit": profit_result.get(
+                            "gross_profit",
+                            0,
+                        ),
+                        "total_fees": profit_result.get(
+                            "total_fees",
+                            0,
+                        ),
+                        "net_profit": profit_result.get(
+                            "net_profit",
+                            0,
+                        ),
+                    },
+                )
                 return
 
-            # Use the stealth order already found at the start of this function
-            # If this is a stealth order follow-up, create a stealth order instead of a regular order
-            if original_stealth_order:
-                try:
-                    # Check profitability BEFORE creating follow-up order
-                    filled_price = float(order.get("price", order.get("avg_price", 0)))
-                    follow_up_price = float(order_template["start_price"])
-                    # âœ… FIX: Use helper to resolve order_side (checks "order_side" then "side")
-                    order_side = resolve_order_side(order) or "BUY"
-                    order_size = float(order_template["order_base_size"])
-                    product_id = order.get("product_id")
+        fill_price = float(order.get("price", follow_up_price))
+        self.stealth_order_bridge.stealth_manager.publish_market_data(
+            str(product_id),
+            {
+                "product_id": product_id,
+                "price": fill_price,
+                "bid": fill_price,
+                "ask": fill_price,
+                "volume_1m": 0,
+                "time": get_local_now(),
+                "source": "synthetic_follow_up_seed",
+            },
+        )
 
-                    # Debug: Log what we're about to validate (product context auto-resolved by validator)
-                    self.log_message(
-                        "info",
-                        {
-                            "event": "profitability_check_debug",
-                            "filled_price": filled_price,
-                            "follow_up_price": follow_up_price,
-                            "parent_side": order_side,
-                            "product_id": product_id,
-                        }
-                    )
-                    
-                    # Validate profitability â€” validator auto-resolves product_type,
-                    # contract_size, and position_side from product_id via injected orderbook.
-                    if self.profit_validator:
-                        # Derive post_only from the parent stealth order's reveal
-                        # pricing policy via the canonical helper. TOP_OF_BOOK /
-                        # MIDPOINT follow-ups rest as makers; without this the
-                        # check uses taker rate and over-rejects profitable
-                        # follow-ups (the production ROI killer on TOP_OF_BOOK).
-                        try:
-                            will_be_post_only = (
-                                self.stealth_order_bridge.stealth_manager
-                                ._resolve_post_only_from_policy(
-                                    reveal_pricing_policy=original_stealth_order.get(
-                                        "reveal_pricing_policy"
-                                    ),
-                                    reveal_condition=original_stealth_order.get(
-                                        "reveal_condition_json"
-                                    ),
-                                )
-                            )
-                        except Exception:
-                            will_be_post_only = False
-
-                        profit_result = self.profit_validator.is_profitable(
-                            filled_price=filled_price,
-                            follow_up_price=follow_up_price,
-                            side=order_side,
-                            order_size=order_size,
-                            product_id=product_id,
-                            triggered_by_fill=True,
-                            post_only=will_be_post_only,
+        try:
+            result = (
+                self.stealth_order_bridge
+                .create_follow_up_stealth_order(
+                    terminal_follow_up_origin=origin,
+                    original_stealth_order_id=original_stealth_order[
+                        "stealth_order_id"
+                    ],
+                    side=order_template["side"],
+                    total_size=order_size,
+                    limit_price=follow_up_price,
+                    reveal_pricing_policy=None,
+                    notes="Auto follow-up from stealth order reveal",
+                )
+            )
+        except Exception as exc:
+            get_runtime_controller().request_pause()
+            self.release_follow_up_processing(kind, client_order_id)
+            self.log_message(
+                "error",
+                {
+                    "event": "stealth_follow_up_creation_failed",
+                    "error": str(exc),
+                    "original_stealth_order_id": (
+                        original_stealth_order.get(
+                            "stealth_order_id"
                         )
-                        
-                        if not profit_result["is_profitable"]:
-                            self.log_message(
-                                "warning",
-                                {
-                                    "event": "follow_up_order_skipped_unprofitable",
-                                    "parent_client_order_id": parent_client_order_id,
-                                    "product_id": product_id,
-                                    "filled_price": filled_price,
-                                    "follow_up_price": follow_up_price,
-                                    "gross_profit": profit_result.get("gross_profit", 0),
-                                    "total_fees": profit_result.get("total_fees", 0),
-                                    "net_profit": profit_result.get("net_profit", 0),
-                                }
-                            )
-                            self.complete_follow_up_processing("filled", client_order_id)
-                            return
-                    
-                    # This is a stealth order fill - create a stealth follow-up instead of a regular order
-                    follow_up_price = float(order_template["start_price"])
-                    
-                    # Seed the market cache with the fill price
-                    product_id = order["product_id"]
-                    fill_price = float(order.get("price", follow_up_price))
-                    
-                    self.stealth_order_bridge.stealth_manager.publish_market_data(product_id, {
-                        "product_id": product_id,
-                        "price": fill_price,
-                        "bid": fill_price,
-                        "ask": fill_price,
-                        "volume_1m": 0,
-                        "time": get_local_now(),
-                        "source": "synthetic_follow_up_seed",
-                    })
-                    
-                    stealth_follow_up_id = self.stealth_order_bridge.create_follow_up_stealth_order(
-                        original_stealth_order_id=original_stealth_order["stealth_order_id"],
-                        side=order_template["side"],
-                        total_size=float(order_template["order_base_size"]),
-                        limit_price=follow_up_price,
-                        reveal_pricing_policy=None,  # Inherit from original
-                        notes=f"Auto follow-up from stealth order reveal",
-                    )
+                    ),
+                    "client_order_id": client_order_id,
+                },
+            )
+            return
 
-                    if stealth_follow_up_id is None:
-                        if StealthOrderManager.is_operator_cancel_requested(original_stealth_order):
-                            self.complete_follow_up_processing(FollowUpKind.FILLED, client_order_id)
-                        else:
-                            self.release_follow_up_processing(FollowUpKind.FILLED, client_order_id)
-                        return
-                    
-                    # Register stealth follow-up as child of the chain ROOT.
-                    # Single canonical resolver â€” see resolve_stealth_chain_root.
-                    # bypass_replacement_cap=True: matches the gate-bypass above.
-                    # The post-fill closing leg must not consume a replacement slot,
-                    # otherwise pre-fill anchor reprices can starve it.
-                    root_parent_client_order_id = resolve_stealth_chain_root(original_stealth_order)
-                    self.register_child_order(
-                        stealth_follow_up_id,
-                        root_parent_client_order_id,
-                        bypass_replacement_cap=True,
-                    )
-                    created_follow_up = (
-                        self.stealth_order_bridge.stealth_manager
-                        .in_memory_orders.get(stealth_follow_up_id, {})
-                    )
-                    
-                    self.log_message(
-                        "order",
+        if result is None:
+            self._record_final_terminal_follow_up(
+                origin,
+                TerminalFollowUpDecision.OPERATOR_STOPPED,
+                context={"reason": "operator_stop_won_source_lock"},
+            )
+            return
+
+        result_published = self._finish_terminal_follow_up_result(result)
+        if (
+            result_published
+            and result.decision is TerminalFollowUpDecision.CHILD_CREATED
+        ):
+            created_follow_up = (
+                self.stealth_order_bridge.stealth_manager
+                .in_memory_orders.get(
+                    result.follow_up_client_order_id,
+                    {},
+                )
+            )
+            self.log_message(
+                "order",
+                {
+                    "event": "stealth_follow_up_created",
+                    "stealth_follow_up_id": (
+                        result.follow_up_client_order_id
+                    ),
+                    "parent_stealth_id": original_stealth_order[
+                        "stealth_order_id"
+                    ],
+                    "parent_target_movement": (
                         {
-                            "event": "stealth_follow_up_created",
-                            "stealth_follow_up_id": stealth_follow_up_id,
-                            "parent_stealth_id": original_stealth_order["stealth_order_id"],
-                            "parent_target_movement": {
-                                "movement": created_follow_up.get("target_movement"),
-                                "type": created_follow_up.get("target_movement_type"),
-                            } if created_follow_up.get("target_movement") else None,
-                            "product_id": product_id,
-                            "side": order_template["side"],
-                            "follow_up_size": float(order_template["order_base_size"]),
-                            "reveal_condition": created_follow_up.get(
-                                "reveal_condition_json"
+                            "movement": created_follow_up.get(
+                                "target_movement"
                             ),
-                            "follow_up_reveal_direction": created_follow_up.get(
-                                "follow_up_reveal_direction"
+                            "type": created_follow_up.get(
+                                "target_movement_type"
                             ),
                         }
-                    )
-                    
-                    self.complete_follow_up_processing("filled", client_order_id)
-                    return
-                except Exception as e:
-                    self.log_message(
-                        "error",
-                        {
-                            "event": "stealth_follow_up_creation_failed",
-                            "error": str(e),
-                            "original_stealth_order_id": original_stealth_order.get("stealth_order_id"),
-                            "client_order_id": client_order_id
-                        }
-                    )
-                    # All orders are stealth orders - no fallback to regular orders
-                    self.complete_follow_up_processing("filled", client_order_id)
-                    return
+                        if created_follow_up.get("target_movement")
+                        else None
+                    ),
+                    "product_id": product_id,
+                    "side": order_template["side"],
+                    "follow_up_size": order_size,
+                    "reveal_condition": created_follow_up.get(
+                        "reveal_condition_json"
+                    ),
+                    "follow_up_reveal_direction": (
+                        created_follow_up.get(
+                            "follow_up_reveal_direction"
+                        )
+                    ),
+                    "replayed": result.replayed,
+                },
+            )
 
-        except Exception:
-            self.release_follow_up_processing("filled", client_order_id)
-            raise
+        return
 
     def build_parent_child_order_ids_snapshot(self) -> tuple:
         """Build a validated flat hierarchy from persisted order_parent rows.

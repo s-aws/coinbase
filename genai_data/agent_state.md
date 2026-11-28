@@ -91,33 +91,40 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed checklist item: retired the incomplete Python partial-fill
-  follow-up strategy and its public configuration while preserving factual
-  cumulative-fill accounting, fill-ledger insertion, and match auditing.
-- Approval: the operator approved this implementation boundary after the
-  focused durability review established that the feature is default-enabled,
-  mixes strategy allocation into the factual progress tracker, and cannot be
-  made restart-safe by the planned terminal-event guard.
-- Result: `allow_partial_fills` is absent from supported commands, UIs, span
-  plans, and fresh parent schema. Partial-child carry, creation, strategy
-  events, terminal-size adjustment, unused duplicate math, and feature-only
-  tests are removed. One cumulative-delta path and a reduced legacy-named
-  factual watermark remain temporarily.
-- Explicit non-goals: no replacement partial-fill strategy, no durable
-  terminal-follow-up origination guard, no execution-progress transaction
-  redesign, no hotpoint or WebSocket-factory boundary, no exchange activity,
-  and no deployment or destructive database action.
-- Known deferred risk: the retained factual progress watermark has incomplete
-  restart fields and memory-before-durability ordering. It will be replaced by
-  a separately reviewed execution-progress design rather than mechanically
-  ported as the former stage 5.4C.4.
-- Baseline: branch `prod` matches `origin/prod` at `12f494fe`; the worktree was
+- Completed objective: ordinary FILLED/CANCELLED terminal follow-up origination
+  is restart-idempotent, and successful managed-child creation, flat lineage,
+  applicable cancellation replacement-budget consumption, and the durable
+  source decision are one PostgreSQL transaction.
+- Approval: on 2026-11-28 the operator approved the focused eleven-category
+  plan and the recommendation that a terminal event's first final decision is
+  immutable. Transient inability to decide remains retryable.
+- Approved identity: `(source placement client_order_id, FollowUpKind)`.
+  FILLED and CANCELLED retain independent namespaces; exchange `order_id` is
+  corroborating evidence only.
+- Approved scope: a narrow terminal-follow-up persistence port and typed
+  results; a canonical decision table; atomic hidden-child/lineage/decision
+  commit; atomic cancellation-cap enforcement; exact durable replay; completed
+  root-move replay suppression; removal of the superseded process-local
+  replacement-slot reservation; composition, schema/bootstrap/reset tests,
+  documentation, and repository-graph updates.
+- Explicit non-goals: no replacement partial-fill strategy, no factual
+  execution-progress transaction redesign, no hotpoint durability change, no
+  lifecycle-audit outbox, no UI/API/CLI or exchange protocol change, no exact
+  economic-value duplicate matching, no deployment or destructive database
+  action, and no broad rewrite of ordinary stealth-order creation.
+- Accepted deployment consequence: historical terminal sources cannot be
+  backfilled safely from economic fields or flat child lineage. This change
+  follows the existing fresh-runtime-database deployment contract.
+- Baseline: branch `prod` matches `origin/prod` at `5292e88`; the worktree was
   clean and the repository-graph check passed before implementation.
-- Validation: Python compilation and `git diff --check` passed. The complete
-  local non-external gate passed 1,918 tests with 17 skipped and 11 external
-  tests deselected. Repository-graph build/check passed at 454 files, 8,760
-  symbols, 1,567 indexed tests, and 194 semantic records with no parse findings,
-  fatal errors, or mismatches.
+- Validation: the mandatory regression suite passed 1,141 tests with 17
+  skipped. The complete local non-external gate passed 1,924 tests with 17
+  skipped and 11 external tests deselected. Focused recovery and resource-bound
+  coverage passed 19 tests, including durable-claim disposal, duplicate
+  delivery, cancellation pipeline, and restart recovery. Changed-Python
+  compilation and `git diff --check` passed. Repository-graph build/check
+  reported 456 files, 8,840 symbols, 1,572 indexed tests, and 197 semantic
+  records with no parse findings, fatal errors, or mismatches.
 
 ## Completed Automation Checklist
 
@@ -145,11 +152,11 @@
 
 ## Modular Monolith Boundary Checklist
 
-Items 1 through 4 are complete. Item 5 stages 5.1-5.4C.3 are implemented and
-validated. The incomplete partial-fill strategy is retired as a prerequisite.
-The durable terminal-follow-up-origination checkpoint, factual execution-
-progress redesign/stage 5.4C.4, and later stages each require separate operator
-approval before code changes.
+Items 1 through 4 are complete. Item 5 stages 5.1-5.4C.3 and the durable
+terminal-follow-up-origination checkpoint are implemented and validated. The
+incomplete partial-fill strategy is retired as a prerequisite. Factual
+execution-progress redesign/stage 5.4C.4 and later stages each require separate
+operator approval before code changes.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
    complete and validated; canonical product-type coverage is retained.
@@ -219,9 +226,11 @@ approval before code changes.
    5.4C.3 injects required engine parent/flat-lineage persistence, reuses that
    adapter, and removes the invalid adoption and dead `order_child` probe/tool
    surfaces. The incomplete partial-fill strategy is now retired while factual
-   fill evidence remains. The durable terminal-follow-up-origination checkpoint,
-   factual progress redesign, hotpoint, and WebSocket-factory stages remain
-   separately gated.
+   fill evidence remains. The durable terminal-follow-up-origination checkpoint
+   adds the required typed persistence capability and immutable source-kind
+   decision, with atomic managed-child/flat-lineage/cancellation-cap commit and
+   disposable process claims. Factual progress redesign, hotpoint, and
+   WebSocket-factory stages remain separately gated.
 6. Extract public market-data ownership into an in-process component.
 7. Separate operator WebSocket transport from application commands and read
    projections. The approved console Stage 1 framing and Stage 2A complete
@@ -278,17 +287,29 @@ approval; completed items record their separately approved repairs:
 
 ### Terminal Follow-up Origination Durability Checkpoint
 
-- Pending and separately gated before stage 5.4C.4: inventory every live,
-  recovered, filled, and cancelled terminal origin; define a durable source-
-  event identity and replay contract; then evaluate the atomic database
-  boundary and uniqueness shape. The retired partial-fill strategy is not an
-  origin in this review. Existing process-local claims and random follow-up IDs
-  do not provide restart idempotency. Do not restore exact side/size/price
-  matching: it can miss equivalent retries and suppress a legitimate later
-  strategy move.
+- Complete: the immutable identity is `(source placement client_order_id,
+  FollowUpKind)`, with FILLED and CANCELLED in independent namespaces and
+  exchange `order_id` retained only as corroboration. The canonical decision
+  table and required persistence port own restart replay.
+- Complete: managed-child creation atomically validates terminal source and
+  flat-root ownership, inserts the HIDDEN stealth child and flat lineage,
+  consumes cancellation capacity only for CANCELLED, and records the first
+  decision. Rollback, concurrent-cap, FILLED cap-bypass, immutable no-child,
+  duplicate-delivery, restart, and hydration-retry behavior are covered.
+- Complete: process-local claims are discarded after a publishable durable
+  result and remain only a same-process concurrency fence. Exact economic-value
+  matching and historical backfill remain rejected. The retired partial-fill
+  strategy was not restored.
 
 ## Validation and Maintenance
 
+- Durable terminal follow-up origination uses one immutable decision per source
+  placement and kind, commits managed child/flat lineage/applicable cancellation
+  count atomically, and discards completed process claims after durable
+  publication. The complete local non-external gate passed 1,924 tests with 17
+  skipped and 11 external tests deselected; mandatory regression passed 1,141
+  tests with 17 skipped. Changed-Python compilation, `git diff --check`, and
+  repository-graph build/check all passed.
 - Partial-fill retirement removes the incomplete allocator/origination policy,
   its public and persisted configuration, strategy events, UI controls, and
   feature-only tests while retaining factual cumulative-fill, fill-ledger, and

@@ -1,6 +1,6 @@
 # Debugging Strategy
 
-Reconciled with the `prod` checkout on 2026-10-09. Current source and tests
+Reconciled with the `prod` checkout on 2026-11-28. Current source and tests
 remain the evidence for runtime behavior.
 
 This is the practical debugging workflow for the current engine.
@@ -20,7 +20,7 @@ This is the practical debugging workflow for the current engine.
 ### Step 1: Classify the incident
 
 Common buckets:
-- Parent/child linkage or replacement-slot drift
+- Parent/child linkage, terminal-decision replay, or cancellation-budget drift
 - Stealth reveal/reprice/move anomalies
 - Dashboard request/response mismatch
 - Fill reconciliation mismatch
@@ -33,6 +33,8 @@ Common buckets:
 - Stealth state: `stealth_orders` + lifecycle/reveal history tables
 - Fill truth: `fill_ledger` + REST historical fills
 - Ownership evidence: `order_event_stream` submission rows
+- Terminal follow-up outcome: `terminal_follow_up_decisions`, joined by source
+  placement `client_order_id` and `FollowUpKind`
 - Runtime state: `RuntimeController`
 
 Do not patch using duplicated side channels.
@@ -54,14 +56,16 @@ Check:
 - which lock guards each mutable structure
 - whether hook dispatch is inside or outside lock scope
 - whether per-COID serialization is required for the path
-- whether claim ledger state (`processing`/`done`) can block retries
+- whether disposable claim-ledger state (`processing`/`done`) can block a retry
+  after durable lookup or hydration failure
 
 Concurrency regressions often come from valid local code that violates global lock order.
 
 ### Step 5: Patch only the canonical path
 
 Examples:
-- Follow-up dedupe issue: patch claim/replacement logic in `OrderEngine`, not UI handler logic.
+- Terminal follow-up replay issue: preserve the engine/manager/persistence path;
+  do not add an economic-value lookup or UI-side duplicate filter.
 - Stealth move/reprice race: patch mutation claim/release flow in `StealthOrderManager`.
 - Missed-fill false positives: patch ownership partitioning in reconciler path, not ad hoc filters.
 
@@ -78,8 +82,8 @@ Run the complete local non-external suite. It includes the mandatory regression
 gate. Do not narrow the selection unless the user explicitly requests focused
 validation:
 
-```powershell
-pytest -c tests/pytest.ini tests -m "not external" -v --tb=short
+```bash
+./scripts/run_tests.sh
 ```
 
 ## High-Value Debug Anchors
@@ -112,9 +116,15 @@ pytest -c tests/pytest.ini tests -m "not external" -v --tb=short
 
 ### Symptom: duplicate follow-up children
 Check:
-- follow-up claim ledger usage
-- replacement slot claim/release balance
-- per-COID serialization in user order path
+- whether one row exists for the exact `(source_client_order_id,
+  follow_up_kind)` in `terminal_follow_up_decisions`
+- whether its `follow_up_client_order_id` identifies the observed durable child
+- source/root/execution-owner identity and exchange-ID corroboration conflicts
+- whether child, flat `order_parent` linkage, cancellation count, and decision
+  committed or rolled back together
+- why a process-local claim completed before durable hydration or remained
+  retained after a publishable decision; the claim ledger alone is never
+  restart evidence
 
 ### Symptom: stealth root appears as external parent
 Check:
@@ -148,4 +158,4 @@ Check:
 
 ---
 
-Last reconciled with checkout: 2026-10-09
+Last reconciled with checkout: 2026-11-28

@@ -56,7 +56,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from core.enums import FollowUpKind, StealthOrderStatus
+from core.enums import (
+    FollowUpKind,
+    StealthOrderStatus,
+    TerminalFollowUpDecision,
+)
+from core.models import TerminalFollowUpCommitResult
 from tests.order_engine_support import build_order_engine_test_double
 
 
@@ -134,6 +139,10 @@ def _wire_cancel_path(
     }
     stealth_manager = Mock()
     stealth_manager.find_stealth_order_by_placed_order_id.return_value = stealth_record
+    stealth_manager._get_stealth_order.side_effect = lambda stealth_id: {
+        "stealth_order_id": stealth_id,
+        "parent_order_id": stealth_root_id,
+    }
     stealth_manager.update_execution = Mock()
     stealth_bridge = Mock()
     stealth_bridge.stealth_manager = stealth_manager
@@ -150,6 +159,7 @@ def _wire_cancel_path(
         return_value=(False, stealth_root_id)
     )
     engine.register_child_order = Mock()
+    engine._seed_parent_order_cache_from_db = Mock(return_value=True)
 
     # DB lookups used in the branch.
     engine.parent_persistence.get_parent_order = Mock(
@@ -159,14 +169,47 @@ def _wire_cancel_path(
     return stealth_bridge, stealth_record
 
 
+def _terminal_result(
+    call_kwargs: dict,
+    *,
+    decision: TerminalFollowUpDecision = (
+        TerminalFollowUpDecision.CHILD_CREATED
+    ),
+    child_client_order_id: str | None = "new-follow-up-id",
+) -> TerminalFollowUpCommitResult:
+    origin = call_kwargs["terminal_follow_up_origin"]
+    return TerminalFollowUpCommitResult(
+        decision=decision,
+        source_client_order_id=origin.source_client_order_id,
+        follow_up_kind=origin.follow_up_kind,
+        root_client_order_id=origin.root_client_order_id,
+        follow_up_client_order_id=(
+            child_client_order_id
+            if decision is TerminalFollowUpDecision.CHILD_CREATED
+            else None
+        ),
+        root_replacement_count=(
+            1 if origin.follow_up_kind is FollowUpKind.CANCELLED else None
+        ),
+    )
+
+
 @pytest.mark.regression
 def test_pending_move_executes_only_for_the_cancelled_root():
     engine = build_order_engine_test_double()
     root_id = "a9d4090c-d5e2-4383-a0b8-80805d0210d6"
-    engine.orderbook.parent_order_ids[root_id] = {
-        "orders": [],
-        "externally_created": False,
-    }
+    _wire_cancel_path(
+        engine,
+        placement_uuid=root_id,
+        stealth_root_id=root_id,
+        parent_db_row={
+            "target_movement": 0.001,
+            "target_movement_type": "P",
+        },
+    )
+    engine.resolve_parent_client_order_id = Mock(
+        return_value=(True, root_id)
+    )
     engine.cancelled_move_persistence.has_pending_move.return_value = True
     move_manager = Mock()
     move_manager.execute_pending_move_for_order.return_value = {
@@ -230,7 +273,7 @@ def test_cancel_followup_passes_stealth_order_id_not_placement_uuid():
     )
     # Make the manager return a real follow-up id so the success branch runs.
     stealth_bridge.create_follow_up_stealth_order = Mock(
-        return_value="new-follow-up-id"
+        side_effect=lambda **kwargs: _terminal_result(kwargs)
     )
 
     with patch(
@@ -258,18 +301,14 @@ def test_cancel_followup_passes_stealth_order_id_not_placement_uuid():
         f"phantom-child bug regressing."
     )
 
-    # And the real follow-up id must be the child registered (not None).
-    engine.register_child_order.assert_called_once_with(
-        "new-follow-up-id", stealth_root_id
-    )
+    # The atomic persistence operation owns lineage and cap mutation. The
+    # generic discovery registrar must not double-register the child.
+    engine.register_child_order.assert_not_called()
 
 
 @pytest.mark.regression
-def test_cancel_followup_none_return_does_not_register_phantom_child():
-    """If ``create_follow_up_stealth_order`` returns ``None``, the
-    cancel branch must NOT call ``register_child_order`` (which would
-    burn a replacement slot on a phantom). The follow-up processing
-    flag must be released so a retry path stays open."""
+def test_cancel_followup_none_return_records_operator_stop_without_phantom():
+    """``None`` means the operator stop won the source action lock."""
     engine = build_order_engine_test_double()
     placement_uuid = "placement-xyz"
     stealth_root_id = "root-xyz"
@@ -309,12 +348,11 @@ def test_cancel_followup_none_return_does_not_register_phantom_child():
         })
 
     engine.register_child_order.assert_not_called()
-    # Flag released (not completed) so a future event can retry.
-    engine.release_follow_up_processing.assert_called_once_with(
-        "cancelled", placement_uuid
+    engine.release_follow_up_processing.assert_not_called()
+    engine.complete_follow_up_processing.assert_called_once_with(
+        FollowUpKind.CANCELLED,
+        placement_uuid,
     )
-    engine.complete_follow_up_processing.assert_not_called()
-    assert engine._pending_replacement_claims.get(stealth_root_id, 0) == 0
     assert (
         engine.orderbook.parent_order_ids[stealth_root_id][
             "current_order_replacement"
@@ -363,11 +401,10 @@ def test_cancel_followup_waits_for_terminal_execution_persistence():
     engine.complete_follow_up_processing.assert_not_called()
     stealth_bridge.create_follow_up_stealth_order.assert_not_called()
     engine.register_child_order.assert_not_called()
-    assert engine._pending_replacement_claims.get(stealth_root_id, 0) == 0
 
 
 @pytest.mark.regression
-def test_cancel_followup_exception_releases_replacement_slot():
+def test_cancel_followup_exception_releases_process_claim_for_retry():
     engine = build_order_engine_test_double()
     placement_uuid = "88f22189-eb33-4768-91c7-6da14cd3116b"
     stealth_root_id = "c853db8e-b3bc-43c4-8901-d0a80e0f7179"
@@ -387,6 +424,9 @@ def test_cancel_followup_exception_releases_replacement_slot():
     engine.complete_follow_up_processing = Mock(
         wraps=engine.complete_follow_up_processing
     )
+    engine.release_follow_up_processing = Mock(
+        wraps=engine.release_follow_up_processing
+    )
 
     with patch(
         "database.order.get_parent_order",
@@ -404,10 +444,11 @@ def test_cancel_followup_exception_releases_replacement_slot():
         })
 
     engine.register_child_order.assert_not_called()
-    engine.complete_follow_up_processing.assert_called_once_with(
-        "cancelled", placement_uuid
+    engine.complete_follow_up_processing.assert_not_called()
+    engine.release_follow_up_processing.assert_called_once_with(
+        FollowUpKind.CANCELLED,
+        placement_uuid,
     )
-    assert engine._pending_replacement_claims.get(stealth_root_id, 0) == 0
     assert (
         engine.orderbook.parent_order_ids[stealth_root_id][
             "current_order_replacement"
@@ -436,7 +477,13 @@ def test_cancel_followup_respects_exhausted_replacement_cap():
         current_replacements=1,
     )
     stealth_bridge.create_follow_up_stealth_order = Mock(
-        return_value="must-not-be-created"
+        side_effect=lambda **kwargs: _terminal_result(
+            kwargs,
+            decision=(
+                TerminalFollowUpDecision.REPLACEMENT_CAP_EXHAUSTED
+            ),
+            child_client_order_id=None,
+        )
     )
     engine.complete_follow_up_processing = Mock(
         wraps=engine.complete_follow_up_processing
@@ -463,7 +510,7 @@ def test_cancel_followup_respects_exhausted_replacement_cap():
         order_status=StealthOrderStatus.CANCELLED.value,
         placement_client_order_id=placement_uuid,
     )
-    stealth_bridge.create_follow_up_stealth_order.assert_not_called()
+    stealth_bridge.create_follow_up_stealth_order.assert_called_once()
     engine.register_child_order.assert_not_called()
     engine.complete_follow_up_processing.assert_called_once_with(
         "cancelled", placement_uuid
@@ -474,4 +521,3 @@ def test_cancel_followup_respects_exhausted_replacement_cap():
         ]
         == 1
     )
-    assert engine._pending_replacement_claims.get(stealth_root_id, 0) == 0

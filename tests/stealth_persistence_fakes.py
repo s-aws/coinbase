@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Dict, List, Mapping, Optional
+
+from core.enums import FollowUpKind, TerminalFollowUpDecision
+from core.models import (
+    TerminalFollowUpChildIntent,
+    TerminalFollowUpCommitResult,
+    TerminalFollowUpOrigin,
+)
 
 
 class InertStealthPersistence:
-    """Implement both required manager ports without external side effects."""
+    """Implement the manager's three persistence ports without side effects."""
+
+    def __init__(self) -> None:
+        self._terminal_decisions: Dict[
+            tuple[str, str], TerminalFollowUpCommitResult
+        ] = {}
 
     def ensure_stealth_order_storage(self) -> None:
         return None
@@ -84,8 +97,98 @@ class InertStealthPersistence:
             "execution_owner_updated": True,
         }
 
+    @staticmethod
+    def _terminal_key(
+        origin: TerminalFollowUpOrigin,
+    ) -> tuple[str, str]:
+        return (
+            origin.source_client_order_id,
+            origin.follow_up_kind.value,
+        )
+
+    def get_terminal_follow_up_decision(
+        self,
+        origin: TerminalFollowUpOrigin,
+    ) -> Optional[TerminalFollowUpCommitResult]:
+        result = self._terminal_decisions.get(self._terminal_key(origin))
+        return replace(result, replayed=True) if result is not None else None
+
+    def record_terminal_follow_up_decision(
+        self,
+        origin: TerminalFollowUpOrigin,
+        decision: TerminalFollowUpDecision,
+        *,
+        context: Mapping[str, Any],
+    ) -> TerminalFollowUpCommitResult:
+        del context
+        existing = self.get_terminal_follow_up_decision(origin)
+        if existing is not None:
+            return existing
+        result = TerminalFollowUpCommitResult(
+            decision=decision,
+            source_client_order_id=origin.source_client_order_id,
+            follow_up_kind=origin.follow_up_kind,
+            root_client_order_id=origin.root_client_order_id,
+        )
+        self._terminal_decisions[self._terminal_key(origin)] = result
+        return result
+
+    def commit_terminal_follow_up_creation(
+        self,
+        origin: TerminalFollowUpOrigin,
+        child: TerminalFollowUpChildIntent,
+    ) -> TerminalFollowUpCommitResult:
+        existing = self.get_terminal_follow_up_decision(origin)
+        if existing is not None:
+            return existing
+        result = TerminalFollowUpCommitResult(
+            decision=TerminalFollowUpDecision.CHILD_CREATED,
+            source_client_order_id=origin.source_client_order_id,
+            follow_up_kind=origin.follow_up_kind,
+            root_client_order_id=origin.root_client_order_id,
+            follow_up_client_order_id=child.child_client_order_id,
+        )
+        self._terminal_decisions[self._terminal_key(origin)] = result
+        return result
+
 
 def inert_stealth_persistence() -> InertStealthPersistence:
     """Return one object suitable for both manager persistence capabilities."""
 
     return InertStealthPersistence()
+
+
+def terminal_follow_up_origin(
+    *,
+    source_stealth_order_id: str,
+    root_client_order_id: str,
+    source_client_order_id: Optional[str] = None,
+    kind: FollowUpKind = FollowUpKind.FILLED,
+) -> TerminalFollowUpOrigin:
+    """Build a deterministic terminal source identity for isolated tests."""
+
+    return TerminalFollowUpOrigin(
+        source_client_order_id=(
+            source_client_order_id
+            or f"{source_stealth_order_id}-placement"
+        ),
+        follow_up_kind=kind,
+        source_exchange_order_id=None,
+        source_stealth_order_id=source_stealth_order_id,
+        root_client_order_id=root_client_order_id,
+    )
+
+
+def terminal_child_commit_from_create_kwargs(
+    **kwargs: Any,
+) -> TerminalFollowUpCommitResult:
+    """Return the typed result expected from a mocked creation boundary."""
+
+    origin = kwargs["_terminal_follow_up_origin"]
+    return TerminalFollowUpCommitResult(
+        decision=TerminalFollowUpDecision.CHILD_CREATED,
+        source_client_order_id=origin.source_client_order_id,
+        follow_up_kind=origin.follow_up_kind,
+        root_client_order_id=origin.root_client_order_id,
+        follow_up_client_order_id=kwargs["stealth_order_id"],
+    )

@@ -25,7 +25,6 @@ through it. These tests enforce that contract.
 from __future__ import annotations
 
 import inspect
-import re
 
 import pytest
 
@@ -105,46 +104,31 @@ def test_stealth_order_manager_routes_through_canonical_resolver() -> None:
         )
 
 
-def test_order_engine_register_child_order_uses_resolver() -> None:
-    """Every ``register_child_order(stealth_follow_up_id, ...)`` call in
-    OrderEngine must pass a value produced by ``resolve_stealth_chain_root``.
+def test_terminal_follow_up_transaction_enforces_flat_root_hierarchy() -> None:
+    """Terminal children bypass generic discovery registration.
 
-    The placement uuid (``parent_client_order_id``) is itself a child of the
-    root after the prior fix. Registering a follow-up under it would create
-    an in-memory grandchild AND bump the wrong DB replacement counter.
-
-    Production incident (2026-04-27): follow-up ``9363c96d`` was registered
-    under placement ``400a06bd`` instead of root ``fa457f47``.
+    Their root link is now validated and inserted inside the same database
+    transaction that owns child creation and replacement-cap mutation.
     """
 
-    src = inspect.getsource(OrderEngine)
+    from database.order import commit_terminal_follow_up_creation
 
-    # Both terminal follow-up register sites must compute root via the resolver.
-    # Match both single-line and multi-line forms.
-    follow_up_call_args = re.findall(
-        r"register_child_order\(\s*stealth_follow_up_id\s*,\s*(\w+)\s*[,)]",
-        src,
+    manager_source = inspect.getsource(
+        StealthOrderManager._create_follow_up_stealth_order_locked
     )
-    assert len(follow_up_call_args) >= 2, (
-        f"Expected at least 2 register_child_order(stealth_follow_up_id, ...) "
-        f"call sites, found {len(follow_up_call_args)}: {follow_up_call_args}"
+    transaction_source = inspect.getsource(
+        commit_terminal_follow_up_creation
     )
+    filled_source = inspect.getsource(OrderEngine.handle_filled_order)
+    cancelled_source = inspect.getsource(OrderEngine.handle_cancelled_order)
 
-    forbidden_arg = "parent_client_order_id"
-    bad = [arg for arg in follow_up_call_args if arg == forbidden_arg]
-    assert not bad, (
-        f"Found {len(bad)} register_child_order(stealth_follow_up_id, "
-        f"parent_client_order_id) call(s). `parent_client_order_id` is the "
-        f"placement uuid that just settled — it is itself a child. "
-        f"Use resolve_stealth_chain_root(original_stealth_order) and pass that."
+    assert "parent_order_id=resolve_stealth_chain_root(original_order)" in (
+        manager_source
     )
-
-    # And the resolver must actually be invoked in OrderEngine — at least
-    # once for each terminal follow-up site plus once in
-    # _register_stealth_placement_under_root.
-    resolver_invocations = src.count("resolve_stealth_chain_root(")
-    assert resolver_invocations >= 3, (
-        f"OrderEngine source invokes resolve_stealth_chain_root only "
-        f"{resolver_invocations} time(s). Expected at least 3 (2 follow-up "
-        f"register sites + _register_stealth_placement_under_root)."
+    assert (
+        "child.parent_order_id != origin.root_client_order_id"
+        in transaction_source
     )
+    assert "parent_order_id=child.parent_order_id" in transaction_source
+    assert "register_child_order(" not in filled_source
+    assert "register_child_order(" not in cancelled_source

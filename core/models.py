@@ -6,6 +6,7 @@ from typing import List, Optional, Dict, Any, Mapping, TypedDict
 from datetime import datetime
 
 from core.enums import (
+    FollowUpKind,
     ManualMoveCommitOutcome,
     OrderSide,
     OrderStatus,
@@ -13,6 +14,7 @@ from core.enums import (
     RepricingDistanceType,
     RepricingReferenceSource,
     RepricingUpdateMode,
+    TerminalFollowUpDecision,
 )
 
 
@@ -23,6 +25,55 @@ class ManualMoveCommitResult:
     outcome: ManualMoveCommitOutcome
     move_id: Optional[int] = None
     new_parent_client_order_id: Optional[str] = None
+
+
+@dataclass(frozen=True, slots=True)
+class TerminalFollowUpOrigin:
+    """Durable identity and corroborating ownership for one terminal event."""
+
+    source_client_order_id: str
+    follow_up_kind: FollowUpKind
+    source_exchange_order_id: Optional[str]
+    source_stealth_order_id: Optional[str]
+    root_client_order_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class TerminalFollowUpChildIntent:
+    """Normalized hidden child data committed by terminal origination."""
+
+    child_client_order_id: str
+    product_id: str
+    side: str
+    total_size: float
+    remaining_size: float
+    limit_price: float
+    reveal_condition_type: str
+    reveal_condition_json: str
+    reveal_pricing_policy: str
+    follow_up_reveal_direction: str
+    sizing_strategy_json: str
+    reason: str
+    notes: str
+    parent_order_id: str
+    anchor_repricing_policy_json: str
+    anchor_repricing_state_json: str
+    target_movement: float
+    target_movement_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class TerminalFollowUpCommitResult:
+    """Typed result of creating, suppressing, or replaying a terminal child."""
+
+    decision: TerminalFollowUpDecision
+    source_client_order_id: str
+    follow_up_kind: FollowUpKind
+    root_client_order_id: str
+    follow_up_client_order_id: Optional[str] = None
+    root_replacement_count: Optional[int] = None
+    replayed: bool = False
+    identity_conflict: bool = False
 
 
 class MarketData(TypedDict, total=False):

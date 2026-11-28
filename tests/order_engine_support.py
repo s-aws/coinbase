@@ -2,9 +2,15 @@
 
 from unittest.mock import Mock
 
-from core.enums import OrderStatus
+from core.enums import (
+    FollowUpKind,
+    OrderStatus,
+    TerminalFollowUpDecision,
+)
+from core.models import TerminalFollowUpCommitResult
 from core.order_engine import OrderEngine
-from core.orderbook import OrderBook
+from core.orderbook import ClaimLedger, OrderBook
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 def build_order_engine_test_double() -> OrderEngine:
@@ -25,6 +31,13 @@ def build_order_engine_test_double() -> OrderEngine:
     }
     orderbook.profit = {"SPOT": {"BUY": 0.001, "SELL": 0.001}}
     orderbook.mandatory_fee_per_contract = {}
+    follow_up_ledger = ClaimLedger(FollowUpKind)
+    orderbook.try_claim_follow_up.side_effect = follow_up_ledger.try_claim
+    orderbook.release_follow_up.side_effect = follow_up_ledger.release
+    orderbook.complete_follow_up.side_effect = follow_up_ledger.complete
+    orderbook.discard_completed_follow_up.side_effect = (
+        follow_up_ledger.discard_completed
+    )
 
     orderbook.diagnostic_snapshot.side_effect = lambda: {
         "order": orderbook.order,
@@ -52,13 +65,16 @@ def build_order_engine_test_double() -> OrderEngine:
     subscription.channels = []
     cancelled_move_persistence = Mock()
     cancelled_move_persistence.has_pending_move.return_value = False
+    cancelled_move_persistence.get_order_move.return_value = None
 
+    terminal_persistence = inert_stealth_persistence()
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=parent_persistence,
         fill_ledger_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=cancelled_move_persistence,
+        terminal_follow_up_persistence=terminal_persistence,
         subscription=subscription,
         api_key="test_key",
         api_secret="test_secret",
@@ -109,7 +125,17 @@ def attach_stealth_bridge(engine: OrderEngine) -> Mock:
         "follow_up_reveal_direction": "opposite",
     }
     stealth_bridge = Mock(stealth_manager=stealth_manager)
-    stealth_bridge.create_follow_up_stealth_order.return_value = "stealth-child-1"
+    def create_follow_up(**kwargs):
+        origin = kwargs["terminal_follow_up_origin"]
+        return TerminalFollowUpCommitResult(
+            decision=TerminalFollowUpDecision.CHILD_CREATED,
+            source_client_order_id=origin.source_client_order_id,
+            follow_up_kind=origin.follow_up_kind,
+            root_client_order_id=origin.root_client_order_id,
+            follow_up_client_order_id="stealth-child-1",
+        )
+
+    stealth_bridge.create_follow_up_stealth_order.side_effect = create_follow_up
     engine.stealth_order_bridge = stealth_bridge
     return stealth_bridge
 

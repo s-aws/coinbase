@@ -44,6 +44,7 @@ def test_order_engine_with_lot_tracking():
             fill_ledger_persistence=DatabaseOrderPersistenceAdapter(db),
             event_stream_persistence=DatabaseOrderPersistenceAdapter(db),
             cancelled_move_persistence=DatabaseOrderPersistenceAdapter(db),
+            terminal_follow_up_persistence=DatabaseOrderPersistenceAdapter(db),
             subscription=subscription,
             api_key=api_key,
             api_secret=api_secret,

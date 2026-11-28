@@ -10,7 +10,11 @@ from core.orderbook import OrderBook
 from core.enums import OrderStatus
 from core.order_engine import OrderEngine
 from core.stealth_order_manager import StealthOrderManager
-from tests.stealth_persistence_fakes import inert_stealth_persistence
+from tests.stealth_persistence_fakes import (
+    inert_stealth_persistence,
+    terminal_child_commit_from_create_kwargs,
+    terminal_follow_up_origin,
+)
 
 
 def _build_engine():
@@ -39,6 +43,7 @@ def _build_engine():
         fill_ledger_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
+        terminal_follow_up_persistence=Mock(),
         subscription=subscription,
         api_key="test_key",
         api_secret="test_secret",
@@ -98,6 +103,7 @@ def test_follow_up_stealth_order_keeps_flat_parent_hierarchy():
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
     )
 
     root_parent_id = "root-parent-aaa"
@@ -115,7 +121,9 @@ def test_follow_up_stealth_order_keeps_flat_parent_hierarchy():
         "parent_order_id": root_parent_id,
     }
 
-    create_stealth_order_mock = Mock(return_value="new-follow-up-ccc")
+    create_stealth_order_mock = Mock(
+        side_effect=terminal_child_commit_from_create_kwargs
+    )
     manager.create_stealth_order = create_stealth_order_mock
 
     manager.create_follow_up_stealth_order(
@@ -123,6 +131,10 @@ def test_follow_up_stealth_order_keeps_flat_parent_hierarchy():
         side="BUY",
         total_size=1.0,
         limit_price=49950.0,
+        terminal_follow_up_origin=terminal_follow_up_origin(
+            source_stealth_order_id=filled_child_id,
+            root_client_order_id=root_parent_id,
+        ),
     )
 
     create_stealth_order_mock.assert_called_once()

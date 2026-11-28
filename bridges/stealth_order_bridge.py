@@ -45,6 +45,8 @@ from core.models import (
     RepricingPolicy,
     StealthMovePlan,
     StealthMoveResult,
+    TerminalFollowUpCommitResult,
+    TerminalFollowUpOrigin,
 )
 from core.runtime_controller import (
     INFLIGHT_REST_PLACE,
@@ -2613,9 +2615,10 @@ class StealthOrderBridge:
 
     def create_follow_up_stealth_order(
         self,
+        terminal_follow_up_origin: TerminalFollowUpOrigin,
         follow_up_stealth_order_id: Optional[str] = None,
         **kwargs,
-    ) -> Optional[str]:
+    ) -> Optional[TerminalFollowUpCommitResult]:
         """Serialize follow-up creation with its source cancel and new SID."""
 
         order_id = (
@@ -2628,6 +2631,7 @@ class StealthOrderBridge:
                 return None
             with self._get_order_action_lock(order_id):
                 return self.stealth_manager.create_follow_up_stealth_order(
+                    terminal_follow_up_origin=terminal_follow_up_origin,
                     follow_up_stealth_order_id=order_id,
                     **kwargs,
                 )

@@ -10,7 +10,11 @@ import pytest
 from core.enums import StealthOrderStatus
 from core.order_engine import OrderEngine
 from core.stealth_order_manager import StealthOrderManager
-from tests.stealth_persistence_fakes import inert_stealth_persistence
+from tests.stealth_persistence_fakes import (
+    inert_stealth_persistence,
+    terminal_child_commit_from_create_kwargs,
+    terminal_follow_up_origin,
+)
 
 
 ROOT = "root-strategy"
@@ -35,6 +39,7 @@ def _manager() -> StealthOrderManager:
     return StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
         product_metadata_reader=_product_metadata,
     )
 
@@ -162,7 +167,9 @@ def test_follow_up_threshold_mirrors_child_relative_percentage():
         follow_up_direction="same",
     )
     manager.in_memory_orders.update({ROOT: root, CHILD: child})
-    create_order = Mock(return_value="follow-up")
+    create_order = Mock(
+        side_effect=terminal_child_commit_from_create_kwargs
+    )
     manager.create_stealth_order = create_order
 
     manager.create_follow_up_stealth_order(
@@ -172,6 +179,10 @@ def test_follow_up_threshold_mirrors_child_relative_percentage():
         limit_price=105.0,
         target_movement=0.02,
         target_movement_type="P",
+        terminal_follow_up_origin=terminal_follow_up_origin(
+            source_stealth_order_id=CHILD,
+            root_client_order_id=ROOT,
+        ),
     )
 
     created = create_order.call_args.kwargs
@@ -200,7 +211,9 @@ def test_buy_follow_up_mirrors_above_threshold_below_new_target():
         parent_order_id=ROOT,
     )
     manager.in_memory_orders.update({ROOT: root, CHILD: child})
-    create_order = Mock(return_value="follow-up")
+    create_order = Mock(
+        side_effect=terminal_child_commit_from_create_kwargs
+    )
     manager.create_stealth_order = create_order
 
     manager.create_follow_up_stealth_order(
@@ -210,6 +223,10 @@ def test_buy_follow_up_mirrors_above_threshold_below_new_target():
         limit_price=95.0,
         target_movement=0.02,
         target_movement_type="P",
+        terminal_follow_up_origin=terminal_follow_up_origin(
+            source_stealth_order_id=CHILD,
+            root_client_order_id=ROOT,
+        ),
     )
 
     condition = create_order.call_args.kwargs["reveal_condition"]
@@ -242,7 +259,9 @@ def test_follow_up_threshold_uses_final_retreated_target():
         },
     )
     manager.in_memory_orders.update({ROOT: root, CHILD: child})
-    create_order = Mock(return_value="follow-up")
+    create_order = Mock(
+        side_effect=terminal_child_commit_from_create_kwargs
+    )
     manager.create_stealth_order = create_order
 
     manager.create_follow_up_stealth_order(
@@ -252,6 +271,10 @@ def test_follow_up_threshold_uses_final_retreated_target():
         limit_price=105.0,
         target_movement=0.02,
         target_movement_type="P",
+        terminal_follow_up_origin=terminal_follow_up_origin(
+            source_stealth_order_id=CHILD,
+            root_client_order_id=ROOT,
+        ),
     )
 
     created = create_order.call_args.kwargs

@@ -11,8 +11,17 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol
 
-from core.enums import OrderStatus, StealthLifecycleEvent
-from core.models import ManualMoveCommitResult
+from core.enums import (
+    OrderStatus,
+    StealthLifecycleEvent,
+    TerminalFollowUpDecision,
+)
+from core.models import (
+    ManualMoveCommitResult,
+    TerminalFollowUpChildIntent,
+    TerminalFollowUpCommitResult,
+    TerminalFollowUpOrigin,
+)
 
 
 OrderPayload = Dict[str, Any]
@@ -78,6 +87,29 @@ class EngineParentPersistence(Protocol):
         logical_status: Optional[str] = None,
         expected_execution_owner_client_order_id: Optional[str] = None,
     ) -> Mapping[str, Any]: ...
+
+
+class TerminalFollowUpPersistence(Protocol):
+    """Durable source-decision and atomic child-origination capability."""
+
+    def get_terminal_follow_up_decision(
+        self,
+        origin: TerminalFollowUpOrigin,
+    ) -> Optional[TerminalFollowUpCommitResult]: ...
+
+    def record_terminal_follow_up_decision(
+        self,
+        origin: TerminalFollowUpOrigin,
+        decision: TerminalFollowUpDecision,
+        *,
+        context: Mapping[str, Any],
+    ) -> TerminalFollowUpCommitResult: ...
+
+    def commit_terminal_follow_up_creation(
+        self,
+        origin: TerminalFollowUpOrigin,
+        child: TerminalFollowUpChildIntent,
+    ) -> TerminalFollowUpCommitResult: ...
 
 
 class StealthOrderPersistence(Protocol):

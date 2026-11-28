@@ -186,6 +186,9 @@ def build_pipeline_engine(
         cancelled_move_persistence=DatabaseOrderPersistenceAdapter(
             order_database.DB_CLIENT
         ),
+        terminal_follow_up_persistence=DatabaseOrderPersistenceAdapter(
+            order_database.DB_CLIENT
+        ),
         subscription=subscription,
         api_key="offline",
         api_secret="offline",

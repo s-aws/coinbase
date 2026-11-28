@@ -31,12 +31,30 @@ from core.enums import (
     RevealConditionType,
     StealthOrderStatus,
     StealthWakePurpose,
+    TerminalFollowUpDecision,
     TickerPublicationDisposition,
 )
 from core.exceptions import StealthOrderPersistenceError
+from core.models import TerminalFollowUpCommitResult
 from core.runtime_controller import EngineNotAdmittingError, RuntimeController
 from core.stealth_order_manager import StealthOrderManager
-from tests.stealth_persistence_fakes import inert_stealth_persistence
+from tests.stealth_persistence_fakes import (
+    inert_stealth_persistence,
+    terminal_follow_up_origin,
+)
+
+
+def _terminal_created(
+    origin,
+    child_client_order_id: str,
+) -> TerminalFollowUpCommitResult:
+    return TerminalFollowUpCommitResult(
+        decision=TerminalFollowUpDecision.CHILD_CREATED,
+        source_client_order_id=origin.source_client_order_id,
+        follow_up_kind=origin.follow_up_kind,
+        root_client_order_id=origin.root_client_order_id,
+        follow_up_client_order_id=child_client_order_id,
+    )
 
 
 class _UnusedSpanParentOrderReader:
@@ -621,7 +639,10 @@ def test_follow_up_creation_lock_covers_post_create_fields() -> None:
         manager.actions.append(
             ("follow_up_postfields", follow_up_stealth_order_id)
         )
-        return follow_up_stealth_order_id
+        return _terminal_created(
+            _kwargs["terminal_follow_up_origin"],
+            follow_up_stealth_order_id,
+        )
 
     manager.create_follow_up_stealth_order = blocking_create_follow_up
     original_snapshot = manager.snapshot_active_stealth_orders
@@ -636,7 +657,11 @@ def test_follow_up_creation_lock_covers_post_create_fields() -> None:
     creation_thread = threading.Thread(
         target=lambda: creation_result.append(
             bridge.create_follow_up_stealth_order(
-                original_stealth_order_id="original-sid"
+                terminal_follow_up_origin=terminal_follow_up_origin(
+                    source_stealth_order_id="original-sid",
+                    root_client_order_id="original-sid",
+                ),
+                original_stealth_order_id="original-sid",
             )
         )
     )
@@ -673,7 +698,9 @@ def test_follow_up_creation_lock_covers_post_create_fields() -> None:
 
     assert not creation_thread.is_alive()
     assert not market_thread.is_alive()
-    assert creation_result == follow_up_ids
+    assert [
+        result.follow_up_client_order_id for result in creation_result
+    ] == follow_up_ids
     assert manager.evaluated_ids == follow_up_ids
     follow_up = manager.in_memory_orders[follow_up_ids[0]]
     assert follow_up["follow_up_audit"] == {"complete": True}
@@ -717,6 +744,11 @@ def test_explicit_creation_id_is_normalized_before_lock_ownership(
             "CONTRACT-A",
         )
         manager.schedule_change_callback(order_id)
+        if bridge_method == "create_follow_up_stealth_order":
+            return _terminal_created(
+                kwargs["terminal_follow_up_origin"],
+                order_id,
+            )
         return order_id
 
     setattr(manager, manager_method, create_with_schedule_callback)
@@ -727,13 +759,22 @@ def test_explicit_creation_id_is_normalized_before_lock_ownership(
         source_id = str(uuid.uuid4())
         manager.in_memory_orders[source_id] = _time_delay_order(source_id, "CONTRACT-A")
         creation_kwargs["original_stealth_order_id"] = source_id
+        creation_kwargs["terminal_follow_up_origin"] = (
+            terminal_follow_up_origin(
+                source_stealth_order_id=source_id,
+                root_client_order_id=source_id,
+            )
+        )
         expected_lock_ids.add(source_id)
 
     try:
         result = getattr(bridge, bridge_method)(**creation_kwargs)
 
         normalized_id = str(explicit_id)
-        assert result == normalized_id
+        if bridge_method == "create_follow_up_stealth_order":
+            assert result.follow_up_client_order_id == normalized_id
+        else:
+            assert result == normalized_id
         assert received_ids == [normalized_id]
         assert set(bridge._order_action_locks) == expected_lock_ids
     finally:
@@ -3948,6 +3989,7 @@ def test_due_time_persistence_failure_never_reveals_and_rebuilds_wake(
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
         log_callback=Mock(),
     )
     manager._validate_local_price_read_only = Mock(return_value=True)
@@ -4044,6 +4086,7 @@ def test_real_manager_continuous_hold_rebuilds_and_reveals_on_next_tick(
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
         log_callback=Mock(),
     )
     manager._validate_local_price_read_only = Mock(return_value=True)

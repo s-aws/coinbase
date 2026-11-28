@@ -25,6 +25,7 @@ def _make_manager(in_memory_orders=None):
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
         log_callback=MagicMock(),
     )
     manager._save_stealth_order_to_db = MagicMock()

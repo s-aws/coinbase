@@ -30,7 +30,11 @@ import pytest
 from core.enums import StealthOrderStatus
 from core.models import RepricingPolicy
 from core.stealth_order_manager import StealthOrderManager
-from tests.stealth_persistence_fakes import inert_stealth_persistence
+from tests.stealth_persistence_fakes import (
+    inert_stealth_persistence,
+    terminal_child_commit_from_create_kwargs,
+    terminal_follow_up_origin,
+)
 
 
 _PRODUCT_METADATA = {
@@ -49,6 +53,7 @@ def _manager(**kwargs) -> StealthOrderManager:
     return StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
         **kwargs,
     )
 
@@ -87,6 +92,16 @@ def _build_manager_with_filled_child(retreat_distance: float, retreat_jitter: fl
     return manager, filled_child_id
 
 
+def _origin(
+    source_stealth_order_id: str,
+    root_client_order_id: str,
+):
+    return terminal_follow_up_origin(
+        source_stealth_order_id=source_stealth_order_id,
+        root_client_order_id=root_client_order_id,
+    )
+
+
 @pytest.mark.regression
 def test_follow_up_creation_applies_retreat_from_inherited_policy():
     """Non-zero retreat MUST land at create_stealth_order, not be dropped."""
@@ -94,7 +109,9 @@ def test_follow_up_creation_applies_retreat_from_inherited_policy():
         retreat_distance=0.005,  # 50 bps
         retreat_jitter=0.0,      # deterministic for assertion
     )
-    create_mock = Mock(return_value="new-follow-up-ccc")
+    create_mock = Mock(
+        side_effect=terminal_child_commit_from_create_kwargs
+    )
     manager.create_stealth_order = create_mock
 
     manager.create_follow_up_stealth_order(
@@ -102,6 +119,10 @@ def test_follow_up_creation_applies_retreat_from_inherited_policy():
         side="BUY",
         total_size=1.0,
         limit_price=50_000.0,
+        terminal_follow_up_origin=_origin(
+            filled_child_id,
+            "root-parent-aaa",
+        ),
     )
 
     create_mock.assert_called_once()
@@ -124,7 +145,9 @@ def test_follow_up_creation_seeds_jitter_with_pregenerated_coid():
         retreat_distance=0.005,
         retreat_jitter=0.5,  # exercises jitter path
     )
-    create_mock = Mock(return_value="ignored")
+    create_mock = Mock(
+        side_effect=terminal_child_commit_from_create_kwargs
+    )
     manager.create_stealth_order = create_mock
 
     manager.create_follow_up_stealth_order(
@@ -132,6 +155,10 @@ def test_follow_up_creation_seeds_jitter_with_pregenerated_coid():
         side="BUY",
         total_size=1.0,
         limit_price=50_000.0,
+        terminal_follow_up_origin=_origin(
+            filled_child_id,
+            "root-parent-aaa",
+        ),
     )
 
     kwargs = create_mock.call_args.kwargs
@@ -161,7 +188,9 @@ def test_disabled_policy_skips_retreat_in_follow_up_creation():
         "parent_order_id": "root-aaa",
         "anchor_repricing_policy_json": {"enabled": False},
     }
-    create_mock = Mock(return_value="ignored")
+    create_mock = Mock(
+        side_effect=terminal_child_commit_from_create_kwargs
+    )
     manager.create_stealth_order = create_mock
 
     manager.create_follow_up_stealth_order(
@@ -169,6 +198,10 @@ def test_disabled_policy_skips_retreat_in_follow_up_creation():
         side="BUY",
         total_size=1.0,
         limit_price=50_000.0,
+        terminal_follow_up_origin=_origin(
+            "filled-child",
+            "root-aaa",
+        ),
     )
 
     kwargs = create_mock.call_args.kwargs
@@ -186,7 +219,9 @@ def test_follow_up_audit_trail_includes_retreat_values():
         retreat_distance=0.005,
         retreat_jitter=0.0,
     )
-    create_mock = Mock(return_value="new-follow-up")
+    create_mock = Mock(
+        side_effect=terminal_child_commit_from_create_kwargs
+    )
     manager.create_stealth_order = create_mock
 
     manager.create_follow_up_stealth_order(
@@ -195,6 +230,10 @@ def test_follow_up_audit_trail_includes_retreat_values():
         total_size=1.0,
         limit_price=50_000.0,
         notes="user-supplied-context",
+        terminal_follow_up_origin=_origin(
+            filled_child_id,
+            "root-parent-aaa",
+        ),
     )
 
     notes = create_mock.call_args.kwargs["notes"]
@@ -231,7 +270,7 @@ def test_follow_up_structured_audit_dict_populated_on_in_memory_order():
             "limit_price": kwargs["limit_price"],
             "status": StealthOrderStatus.HIDDEN.value,
         }
-        return new_id
+        return terminal_child_commit_from_create_kwargs(**kwargs)
 
     manager.create_stealth_order = fake_create
     manager.create_follow_up_stealth_order(
@@ -239,6 +278,10 @@ def test_follow_up_structured_audit_dict_populated_on_in_memory_order():
         side="BUY",
         total_size=1.0,
         limit_price=50_000.0,
+        terminal_follow_up_origin=_origin(
+            filled_child_id,
+            "root-parent-aaa",
+        ),
     )
 
     new_id = new_id_holder["id"]
@@ -284,7 +327,7 @@ def test_follow_up_audit_records_no_op_when_retreat_disabled():
             "limit_price": kwargs["limit_price"],
             "status": StealthOrderStatus.HIDDEN.value,
         }
-        return nid
+        return terminal_child_commit_from_create_kwargs(**kwargs)
     manager.create_stealth_order = fake_create
 
     manager.create_follow_up_stealth_order(
@@ -292,6 +335,10 @@ def test_follow_up_audit_records_no_op_when_retreat_disabled():
         side="BUY",
         total_size=1.0,
         limit_price=50_000.0,
+        terminal_follow_up_origin=_origin(
+            "filled-child",
+            "root-aaa",
+        ),
     )
 
     new_id = new_id_holder["id"]

@@ -53,6 +53,7 @@ def test_stealth_order_manager_init():
         manager = StealthOrderManager(
             stealth_order_persistence=persistence,
             stealth_parent_persistence=persistence,
+            terminal_follow_up_persistence=persistence,
         )
         print("✓ StealthOrderManager initialized successfully")
 

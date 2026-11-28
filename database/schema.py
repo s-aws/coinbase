@@ -23,12 +23,17 @@ from database.order import (
     create_stealth_order_reveal_history_table,
     create_stealth_order_snapshots_table,
     create_stealth_orders_table,
+    create_terminal_follow_up_decisions_table,
 )
 
 
 SCHEMA_INITIALIZERS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("order_parent", create_order_parent_table),
     ("stealth_orders", create_stealth_orders_table),
+    (
+        "terminal_follow_up_decisions",
+        create_terminal_follow_up_decisions_table,
+    ),
     ("stealth_order_lifecycle_history", create_stealth_order_lifecycle_history_table),
     ("stealth_order_snapshots", create_stealth_order_snapshots_table),
     ("stealth_order_reveal_history", create_stealth_order_reveal_history_table),

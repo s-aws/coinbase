@@ -2,7 +2,12 @@
 
 from unittest.mock import MagicMock, patch
 
-from core.enums import StealthOrderStatus
+from core.enums import (
+    FollowUpKind,
+    StealthOrderStatus,
+    TerminalFollowUpDecision,
+)
+from core.models import TerminalFollowUpChildIntent, TerminalFollowUpOrigin
 from database import order as order_db
 from database.execution_persistence import DatabaseOrderPersistenceAdapter
 
@@ -149,5 +154,62 @@ def test_adapter_routes_parent_mutations_to_the_same_explicit_client() -> None:
         "CANCELLED",
         logical_status="PENDING",
         expected_execution_owner_client_order_id="sid-1",
+        db_client=db_client,
+    )
+
+
+def test_adapter_routes_terminal_follow_up_operations_to_explicit_client() -> None:
+    db_client = MagicMock()
+    adapter = DatabaseOrderPersistenceAdapter(db_client)
+    origin = TerminalFollowUpOrigin(
+        source_client_order_id="placement-1",
+        follow_up_kind=FollowUpKind.CANCELLED,
+        source_exchange_order_id="exchange-1",
+        source_stealth_order_id="11111111-2222-4333-8444-555555555555",
+        root_client_order_id="11111111-2222-4333-8444-555555555555",
+    )
+    child = MagicMock(spec=TerminalFollowUpChildIntent)
+    existing_result = object()
+    final_result = object()
+    creation_result = object()
+
+    with (
+        patch.object(
+            order_db,
+            "get_terminal_follow_up_decision",
+            return_value=existing_result,
+        ) as get_decision,
+        patch.object(
+            order_db,
+            "record_terminal_follow_up_decision",
+            return_value=final_result,
+        ) as record_decision,
+        patch.object(
+            order_db,
+            "commit_terminal_follow_up_creation",
+            return_value=creation_result,
+        ) as commit_creation,
+    ):
+        assert adapter.get_terminal_follow_up_decision(origin) is existing_result
+        assert adapter.record_terminal_follow_up_decision(
+            origin,
+            TerminalFollowUpDecision.POLICY_DISABLED,
+            context={"reason": "test"},
+        ) is final_result
+        assert adapter.commit_terminal_follow_up_creation(
+            origin,
+            child,
+        ) is creation_result
+
+    get_decision.assert_called_once_with(origin, db_client=db_client)
+    record_decision.assert_called_once_with(
+        origin,
+        TerminalFollowUpDecision.POLICY_DISABLED,
+        context={"reason": "test"},
+        db_client=db_client,
+    )
+    commit_creation.assert_called_once_with(
+        origin,
+        child,
         db_client=db_client,
     )

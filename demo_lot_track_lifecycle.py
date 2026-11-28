@@ -42,6 +42,7 @@ def demo_stealth_order_lifecycle():
         stealth_manager = StealthOrderManager(
             stealth_order_persistence=persistence,
             stealth_parent_persistence=persistence,
+            terminal_follow_up_persistence=persistence,
         )
         fill_repo = initialize_fill_ledger(persistence)
         print()
