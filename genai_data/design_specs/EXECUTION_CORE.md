@@ -372,7 +372,9 @@ reinterpret active move behavior. A separately approved follow-up now gives
 automatic pending execution one exact-row atomic finalizer and routes the
 engine precheck through the injected capability. It does not change the stage's
 manual-move boundary: manual parent creation and move-audit writes remain
-separate, and their status/orphan risks remain separately gated.
+separate, so their orphan risk remains separately gated. A later focused review
+removed the stale claim that root status proves move eligibility: status belongs
+to the individual execution row, not the aggregate flat strategy chain.
 
 #### 5.4C Authoritative-owner persistence ports
 

@@ -71,28 +71,26 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed checklist item: cancelled-parent move follow-up items 1 and 2,
-  implemented as one coupled pending-move completion contract.
+- Completed checklist item: cancelled-parent move follow-up item 4, resolved as a
+  documentation-contract correction with no runtime behavior change.
 - Approval activating implementation: the operator's 2026-11-28 `approved`
-  immediately following the workflow closeout and its explicit pending-move
-  implementation gate.
-- Approved behavior: one guarded database operation claims the exact pending
-  row, creates one replacement root, and completes that same audit row; one
-  pending row is allowed per original root; the engine uses its injected move
-  persistence lookup and only cancellation of the root itself may trigger the
-  pending move.
-- Replacement boundary: the new root is persisted and added to the in-memory
-  orderbook only. No live managed Coinbase placement is created.
+  immediately following the explicit documentation-only item-4 plan.
+- Approved correction: `order_parent.status` belongs to one execution unit and
+  is not aggregate flat-chain state. `MoveManager.can_move_order` verifies only
+  persisted target existence and absence of a completed move; the calling
+  workflow owns trigger and lineage eligibility.
+- Preserved behavior: automatic pending moves remain root-cancellation-only,
+  atomically create one persisted/in-memory replacement root, and do not place
+  it on Coinbase.
+- Not approved: move status or lineage guards, child-triggered moves, manual
+  move atomicity, UI/API/CLI changes, deployment behavior, or automatic live
+  placement.
 - Validation: the complete local non-external gate passed 1,920 tests with 17
   skipped and 11 external tests deselected; Python compilation and
   `git diff --check` passed. Repository-graph build/check passed with 459 files,
   8,761 symbols, 1,566 indexed tests, and 190 semantic records.
-- Not approved: manual move atomicity, move-status eligibility, generic
-  cancellation/follow-up policy, UI/API/CLI changes, deployment behavior, and
-  automatic placement of the replacement.
-- Next recommended review: checklist item 4, which documents moveable statuses
-  but does not enforce them. Item 5 remains the separate manual orphan-risk
-  transaction review.
+- Next recommended review: checklist item 5, the remaining manual orphan-risk
+  transaction fault.
 
 ## Completed Automation Checklist
 
@@ -210,8 +208,10 @@ approval; completed items record their separately approved repairs:
 3. Complete: `database.order.create_pending_move` now logs only defined pending
    configuration fields when insertion fails, preserving the original database
    failure and its established fail-soft `None` result.
-4. `MoveManager.can_move_order` documents status eligibility but does not
-   enforce a moveable status.
+4. Complete as a documentation correction: root status is execution-unit
+   state, not aggregate chain state, so it cannot prove move eligibility.
+   `can_move_order` is a structural/idempotency preflight; the current automatic
+   caller separately enforces root-cancellation-only triggering.
 5. Replacement-parent creation and move-audit insertion remain separate
    transactions, so audit failure can leave an orphan replacement parent.
 
@@ -367,6 +367,14 @@ approval; completed items record their separately approved repairs:
   deselected. Python compilation and `git diff --check` passed. Repository-
   graph build/check reported 459 files, 8,761 symbols, 1,566 indexed tests, and
   190 semantic records with no parse findings, fatal errors, or mismatches.
+- Cancelled-parent move follow-up item 4 corrects only the documented contract:
+  root status is per execution unit rather than aggregate chain eligibility,
+  and `can_move_order` is a structural/idempotency preflight. Runtime behavior
+  is unchanged. The complete local non-external gate passed 1,920 tests with 17
+  skipped and 11 external tests deselected. Python compilation and
+  `git diff --check` passed. Repository-graph build/check reported 459 files,
+  8,761 symbols, 1,566 indexed tests, and 190 semantic records with no parse
+  findings, fatal errors, or mismatches.
 - Historical fresh-target proof at rollout time: all 12 then-required trading tables contained
   zero rows before bootstrap; only `market_candle_1m` and `market_tick` retained
   operator-created telemetry/backfill data.

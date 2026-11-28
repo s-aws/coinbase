@@ -14,6 +14,21 @@ A moved cancelled parent creates a new root with its own UUID client ID and an
 `order_moves` audit relationship. The original row remains for audit; existing
 children are not automatically moved or reparented.
 
+`order_parent.status` describes the exact execution row, not the aggregate
+state of the flat strategy chain. A root may remain `FILLED` while later child
+execution units are open or terminal. Every fill-originated follow-up remains
+linked directly to that same root, so the root aggregates lineage and strategy
+authority rather than the statuses of those execution units. Accordingly,
+`can_move_order` is only a structural/idempotency preflight: it checks that the
+supplied move target exists and has no completed move. It does not infer
+cancellation eligibility from the root row's status. The current automatic
+workflow establishes its trigger in
+`OrderEngine` and permits only cancellation of the root itself to consume the
+root's pending move. Any future child-triggered move needs an explicit source
+execution-unit ID, durable trigger audit, and defined sibling semantics. That
+sibling question is not span-specific: an ordinary root with size greater than
+one and partial fills enabled can also accumulate multiple children.
+
 Premarking records a pending move (`move_on_cancel=true`) before cancellation.
 The engine cancellation handler checks that pending move through its injected
 persistence capability before normal replacement logic, but only when the
@@ -36,8 +51,8 @@ replacement is added to the in-memory orderbook but is not placed on Coinbase;
 normal reviewed lifecycle commands would be required for any later placement.
 
 Manual `move_order` still creates the replacement parent and completed audit row
-through separate transactions. Its move-status eligibility and risk of an
-orphan after audit failure remain separate checklist work. A prior focused
+through separate transactions, so audit failure can leave an orphan replacement
+parent; that atomicity fault remains separate checklist work. A prior focused
 repair corrected pending-create exception logging so database failures retain
 the original fail-soft `None` result.
 

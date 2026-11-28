@@ -124,10 +124,14 @@ class MoveManager:
     def can_move_order(self, original_parent_client_order_id: str) -> Tuple[bool, str]:
         """Check if an order can be moved.
         
-        Prerequisites for moving an order:
-        - Order must exist in order_parent table
-        - Order must not already be moved
-        - Order must be in a moveable status (typically CANCELLED or FILLED)
+        This is a structural/idempotency preflight, not lifecycle proof:
+        - The supplied move target must exist in ``order_parent``.
+        - The supplied move target must not already have a completed move.
+
+        ``order_parent.status`` belongs to one execution unit; the original
+        root's status is not an aggregate status for its flat child chain.
+        Trigger and lineage eligibility must therefore be established by the
+        calling workflow rather than inferred here from the root row's status.
         
         Args:
             original_parent_client_order_id: The client_order_id of the parent to move.
