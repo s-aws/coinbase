@@ -134,7 +134,6 @@ class PipelineOrderBook(CoreOrderBook):
                 "FUTURE": {"BUY": 0.0012, "SELL": 0.0012},
             },
             should_replace={"FILLED": True, "CANCELLED": True},
-            db_module=order_database,
         )
         self.default_max_order_replacement = 0
 
@@ -157,15 +156,6 @@ class PipelineOrderBook(CoreOrderBook):
     @property
     def product(self):
         return self._products
-
-    @property
-    def db_module(self):
-        return self._db_module
-
-    @db_module.setter
-    def db_module(self, value):
-        self._db_module = value
-
 
 def build_pipeline_engine(
     *,

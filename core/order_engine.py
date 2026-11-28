@@ -556,8 +556,6 @@ class OrderEngine:
             },
         }
 
-        self.orderbook.db_module = self.db_module
-
     def _initialize_event_stream_integration(
         self,
         persistence: OrderEventStreamPersistence,

@@ -37,7 +37,7 @@ from __future__ import annotations
 import threading
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
-from types import MappingProxyType, ModuleType
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Iterator, Mapping
 
 from core.constants import DEFAULT_MAX_ORDER_REPLACEMENT
@@ -285,7 +285,6 @@ class OrderBook:
         should_replace: Mapping[str, bool] | None = None,
         positions: Mapping[str, Mapping[str, dict]] | None = None,
         ticker_to_trading: Mapping[str, str] | None = None,
-        db_module: "ModuleType | None" = None,
         read_only: bool = False,
     ) -> None:
         self._lock = threading.RLock()
@@ -302,7 +301,6 @@ class OrderBook:
             should_replace or {"FILLED": True, "CANCELLED": True}
         )
         self._ticker_to_trading: dict[str, str] = dict(ticker_to_trading or {})
-        self._db_module = db_module
         self.default_max_order_replacement = DEFAULT_MAX_ORDER_REPLACEMENT
 
         # Mutable runtime state â€” instance-scoped (NOT class-level).
@@ -762,14 +760,6 @@ class OrderBook:
     def should_replace(self, value: Mapping[str, bool]) -> None:
         self.set_should_replace(value)
 
-    @property
-    def db_module(self) -> "ModuleType | None":
-        return self._db_module
-
-    @db_module.setter
-    def db_module(self, value: "ModuleType | None") -> None:
-        self.set_db_module(value)
-
     def set_products(self, products: Mapping[str, dict]) -> None:
         self._check_writable("set_products")
         with self._lock:
@@ -816,11 +806,6 @@ class OrderBook:
         self._check_writable("set_should_replace")
         with self._lock:
             self._should_replace = dict(mapping)
-
-    def set_db_module(self, db_module: "ModuleType | None") -> None:
-        self._check_writable("set_db_module")
-        with self._lock:
-            self._db_module = db_module
 
     # ------------------------------------------------------------------
     # Diagnostic snapshot â€” replaces the ad-hoc deepcopy block in OrderEngine

@@ -216,7 +216,6 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         should_replace={"FILLED": True, "CANCELLED": True},
         positions={ProductType.FUTURE.value: positions},
         ticker_to_trading=settings.products.ticker_to_trading,
-        db_module=db_module,
     )
 
     websocket_hooks = get_global_hook_registry()

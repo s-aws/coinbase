@@ -3,14 +3,14 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTING` |
-| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 approved 2026-11-28; stages 5.4C-5.6 require separate approval |
+| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1 approved 2026-11-28; stages 5.4C.2-5.6 require separate approval |
 | Checklist or objective | Modular-monolith boundary checklist item 5 |
-| Last evidence review | 2026-11-28, Stage 5.4B.4 worktree based on `0ebaa003` |
-| Implementation | Stages 5.1-5.4B.4 implemented and validated; stages 5.4C-5.6 not started |
+| Last evidence review | 2026-11-28, Stage 5.4C.1 worktree based on `569ae7cd` |
+| Implementation | Stages 5.1-5.4C.1 implemented and validated; stages 5.4C.2-5.6 not started |
 
 > This spec records the accepted item-5 design. Current behavior is established
-> only by the implementation mapping and tests below. Approval through 5.4B.4
-> does not authorize stages 5.4C-5.6.
+> only by the implementation mapping and tests below. Approval through 5.4C.1
+> does not authorize stages 5.4C.2-5.6.
 
 ## Problem
 
@@ -390,18 +390,40 @@ structural guard; plural audit history still contains both row types.
 
 #### 5.4C Authoritative-owner persistence ports
 
-Status: reviewed but not approved for implementation.
+Status: stage 5.4C.1 implemented and validated; stages 5.4C.2-5.4C.5
+require separate operator approval.
 
 Define narrow manager and engine persistence protocols, move their raw SQL and
-module-shaped database access behind the retained database implementation, and
-remove the dead `OrderBook.db_module` capability. Preserve lock ownership,
-fail-closed creation ordering, atomic database guards, and best-effort audit
-policy.
+module-shaped database access behind the retained database implementation.
+Preserve lock ownership, fail-closed creation ordering, atomic database guards,
+and best-effort audit policy. A fresh review rejected one monolithic port and
+split the work by owner and failure policy:
 
-Primary blast radius: six execution owners, database adapter wiring, constructor
-fixtures, transaction/failure tests, the conditional module and schema helpers,
-bootstrap schema expectations, manual utilities, living documentation, and
-item-5 boundary debt.
+1. Remove the dead `OrderBook.db_module` capability.
+2. Move manager-owned stealth and parent persistence behind typed capabilities,
+   including the bridge reconciliation query that currently reaches through the
+   manager's raw client.
+3. Move engine parent/lineage persistence behind a typed capability after a
+   focused decision on the unused adoption path and ineffective dynamic child
+   duplicate probe.
+4. Move partial-fill progress and match-audit persistence behind a dedicated
+   capability without changing their current ordering or fail-soft behavior.
+5. Move optional hotpoint persistence behind its own capability and retire the
+   remaining engine-to-database import debt.
+
+Stage 5.4C.1 removes the database-module constructor argument, storage,
+property, and setter from `OrderBook`; removes the engine assignment and
+composition/stress-harness wiring; and deletes tests that asserted the dead
+surface. No SQL, schema, database call, transaction, lock, lifecycle ordering,
+or `OrderEngine.db_module` behavior changes. The frozen totals remain 11
+reverse imports, zero cycles, 31 broad capabilities, and seven reflection
+signatures; the order-book capability no longer lists `db_module`, and the
+engine database module no longer escapes through assignment.
+
+Stage 5.4C.1 validation: the complete local non-external gate passed 1,931
+tests with 17 skipped and 11 external tests deselected. Repository-graph
+build/check passed with 459 files, 8,786 symbols, 1,578 indexed tests, and 192
+semantic records.
 
 ### 5.5 WebSocket factory
 

@@ -6,8 +6,8 @@
 - Completed documentation objective: the reviewed change workflow is now a
   required repository contract for non-trivial investigation, planning,
   approval, implementation, validation, and closeout across sessions.
-- Implementation base for this stage: local `prod` was at `0ebaa003` and
-  `origin/prod` was at `b65a6475` when implementation began.
+- Implementation base for this stage: local `prod` and `origin/prod` were at
+  `569ae7cd` when implementation began.
 - Completed implementation objective: Execution Core stage 5.3. Typed
   projection and hook ports are injected into the engine and manager;
   `main.py` composes the existing dashboard publishers and registry
@@ -23,8 +23,13 @@
   explicit database client. That boundary stage initially preserved existing
   SQL, locks, multi-call transactions, return conventions, and failure
   behavior. Separately approved cancelled-parent follow-ups now own transaction
-  corrections within the same port. Stage 5.4C remains separately gated
-  persistence-port work.
+  corrections within the same port. Remaining Stage 5.4C persistence-port work
+  is separately gated.
+- Completed implementation objective: Execution Core stage 5.4C.1. The unread
+  `OrderBook.db_module` constructor, state, property, setter, engine assignment,
+  and composition/stress-harness wiring are removed. No persistence behavior or
+  frozen debt total changes; the two exact broad-capability records are
+  narrower.
 - Completed implementation objective: Operator Console stages 1 and 2A. The
   server, both retained HTML clients, and runtime healthcheck use one strict
   versioned JSON-RPC contract with explicit dispatch, correlation, named
@@ -72,30 +77,30 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed checklist item: cancelled-parent move follow-up item 7, durable
-  manual command identity and concurrent completion arbitration.
+- Completed checklist item: Execution Core stage 5.4C.1, removal of the dead
+  `OrderBook.db_module` capability.
 - Approval activating implementation: the operator's 2026-11-28 `approved`
-  immediately following the focused item-7 investigation, recommendation,
-  behavioral contract, and blast-radius plan.
-- Implemented behavior: require a canonical manual move command UUID, persist that
-  identity plus a normalized request fingerprint, replay the original result
-  for an identical command, reject key reuse with changed parameters, and
-  serialize manual and automatic completion through the original parent row.
-- Preserved behavior: one current logical completion wins per original root,
-  while the schema retains plural completed audit history and existing rows;
-  replacement rows remain new roots and no Coinbase placement occurs.
-- Explicit non-goals: no generic application-command ledger, JSON-RPC/UI/CLI
-  method, security/transport change, completed-row uniqueness by original root,
-  existing-data backfill, status or lineage policy, premark deletion, exchange
-  action, or deployment/reset workflow change.
+  immediately following the focused stage-5.4C review, revised staged plan,
+  behavioral contract, and blast-radius evaluation.
+- Implemented behavior: `OrderBook` no longer accepts, stores, exposes, or
+  mutates a database module; `OrderEngine`, `main.py`, and the cancel-pipeline
+  stress harness no longer write that dead surface.
+- Preserved behavior: every engine database read/write, SQL helper, schema
+  operation, transaction, lock, lifecycle transition, and constructor
+  capability remains unchanged.
+- Explicit non-goals: no manager or engine persistence port, no bridge
+  reconciliation change, no database/schema/deployment change, no resolution
+  of the dormant adoption, duplicate-check, or reveal-history stub paths, and
+  no WebSocket-factory or compatibility-path work.
 - Baseline: branch `prod` matched `origin/prod`, the worktree was clean, and the
   repository-graph check passed before implementation.
-- Validation: the complete local non-external gate passed 1,934 tests with 17
+- Validation: the complete local non-external gate passed 1,931 tests with 17
   skipped and 11 external tests deselected. Repository-graph build/check passed
-  with 459 files, 8,793 symbols, 1,580 indexed tests, and 192 semantic records.
-- Next recommended review: resume the separately gated modular-monolith
-  boundary work at Execution Core stage 5.4C. The seven-item cancelled-parent
-  move follow-up checklist is complete.
+  with 459 files, 8,786 symbols, 1,578 indexed tests, and 192 semantic records.
+- Next recommended review: Execution Core stage 5.4C.2, the manager-owned
+  stealth/parent persistence boundary and bridge raw-client reach-through. The
+  dormant engine adoption and duplicate-check paths remain deferred to the
+  later engine parent/lineage stage.
 
 ## Completed Automation Checklist
 
@@ -123,8 +128,8 @@
 
 ## Modular Monolith Boundary Checklist
 
-Items 1 through 4 are complete. Item 5 stages 5.1-5.4B.4 are implemented and
-validated; stages 5.4C onward still require separate operator approval before
+Items 1 through 4 are complete. Item 5 stages 5.1-5.4C.1 are implemented and
+validated; stages 5.4C.2 onward still require separate operator approval before
 code changes.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
@@ -141,8 +146,9 @@ code changes.
    seven reflection/namespace escape signatures. Stage 5.3 subsequently
    reduced those totals to 16/34/7, stage 5.4A reduced them to 15/33/7, and
    stage 5.4B.1 reduced them to 14/32/7, stage 5.4B.2 reduced them to 13/31/7,
-   stage 5.4B.3 reduced them to 12/31/7, and stage 5.4B.4 reduces them to
-   11/31/7.
+   stage 5.4B.3 reduced them to 12/31/7, and stage 5.4B.4 reduced them to
+   11/31/7. Stage 5.4C.1 keeps those totals while narrowing the exact
+   `OrderEngine.orderbook` and `OrderEngine.db_module` capability records.
    The contract explicitly does not claim to prove arbitrary runtime aliases or
    dynamic dispatch.
 5. Add an Execution Core command/query facade while retaining lifecycle and
@@ -180,8 +186,9 @@ code changes.
    5.4B.4 injects `CancelledOrderMovePersistence` into `MoveManager` and
    `OrderEngine`, removes the manager's reverse database import, and reuses the
    same concrete adapter. The manager's reachable multi-write behavior remains
-   unchanged. Authoritative manager/engine persistence and the WebSocket
-   factory remain separately gated.
+   unchanged. Stage 5.4C.1 removes the dead `OrderBook.db_module` capability
+   without changing persistence behavior. Authoritative manager/engine
+   persistence and the WebSocket factory remain separately gated.
 6. Extract public market-data ownership into an in-process component.
 7. Separate operator WebSocket transport from application commands and read
    projections. The approved console Stage 1 framing and Stage 2A complete

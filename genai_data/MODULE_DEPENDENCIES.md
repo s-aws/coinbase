@@ -54,7 +54,7 @@ contract therefore classifies modules, with exact overrides, into these zones:
 | domain | shared vocabulary and calculation/policy code | domain, logging |
 | logging | shared logging adapter | logging |
 
-Stages 5.1-5.4B.4 place `core.execution_core` and `core.execution_ports` in the
+Stages 5.1-5.4C.1 place `core.execution_core` and `core.execution_ports` in the
 execution zone. The facade depends on
 domain enums/models, the runtime admission contract, and consumer-owned stealth
 command/query protocols; `main.py` supplies the shared runtime controller and
@@ -84,7 +84,11 @@ one path. The same adapter delegates to canonical helpers with its explicit
 database client. Subsequent focused repairs preserve that boundary while giving
 automatic and manual replacement creation their own atomic database operations;
 the manual capability now combines root and audit creation before in-memory
-publication.
+publication. Stage 5.4C.1 removes the unread `OrderBook.db_module` constructor,
+state, property, setter, engine assignment, and composition/stress-harness
+wiring. It changes no persistence behavior or debt totals, but the frozen
+`OrderEngine.orderbook` surface no longer includes `db_module` and the engine's
+database module no longer has an assignment escape.
 The frozen totals are 11 reverse imports, zero runtime import cycles, 31 broad
 constructor capabilities, and seven reflection signatures.
 

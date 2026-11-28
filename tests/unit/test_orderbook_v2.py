@@ -421,16 +421,6 @@ class TestStaticReferences:
         assert ob.mandatory_fee_per_contract["X"]["mandatory_fee_per_contract"] == 2.0
         assert ob.should_replace["FILLED"] is False
 
-    def test_db_module_default_none(self):
-        assert OrderBook().db_module is None
-
-    def test_set_db_module(self):
-        sentinel = object()
-        ob = OrderBook()
-        ob.set_db_module(sentinel)
-        assert ob.db_module is sentinel
-
-
 # ---------------------------------------------------------------------------
 # Diagnostic snapshot
 # ---------------------------------------------------------------------------
@@ -568,7 +558,6 @@ class TestReadOnlyMode:
             ("set_profit", lambda ob: ob.set_profit({})),
             ("set_mandatory_fee_per_contract", lambda ob: ob.set_mandatory_fee_per_contract({})),
             ("set_should_replace", lambda ob: ob.set_should_replace({})),
-            ("set_db_module", lambda ob: ob.set_db_module(None)),
         ],
     )
     def test_every_mutator_raises_in_read_only(self, op_name, call):
