@@ -2540,8 +2540,12 @@ def get_order_move(
     *,
     db_client: Optional[PostgresDB] = None,
 ) -> Optional[Dict[str, Any]]:
-    """
-    Retrieve a move record by the original parent order ID.
+    """Retrieve the latest completed move for an original parent.
+
+    Pending intent has its own ``get_pending_move`` reader and is deliberately
+    excluded here. A non-null replacement ID is the durable completion fact;
+    ``moved_at`` remains audit metadata and may be absent on malformed legacy
+    rows without making another move safe.
     
     Args:
         original_parent_client_order_id: The client_order_id of the original (cancelled) parent order.
@@ -2549,7 +2553,7 @@ def get_order_move(
             the compatibility module client for existing callers.
     
     Returns:
-        Move record dict if found, None if not found.
+        Latest completed move record if found, otherwise ``None``.
         
     Example:
         >>> move = get_order_move("old_parent_uuid")
@@ -2559,7 +2563,8 @@ def get_order_move(
     query = """
     SELECT * FROM order_moves 
     WHERE original_parent_client_order_id = %s
-    ORDER BY moved_at DESC
+      AND new_parent_client_order_id IS NOT NULL
+    ORDER BY moved_at DESC NULLS LAST, id DESC
     LIMIT 1
     """
     client = db_client if db_client is not None else DB_CLIENT
@@ -2632,7 +2637,8 @@ def has_order_moved(client_order_id: str) -> bool:
         client_order_id: The client_order_id to check (could be original or new parent).
     
     Returns:
-        True if the order was involved in a move (either as original or new parent), False otherwise.
+        True if the order was involved in a completed move, either as the
+        original or replacement parent. Pending intent alone returns False.
         
     Example:
         >>> if has_order_moved("parent_uuid"):
@@ -2640,8 +2646,11 @@ def has_order_moved(client_order_id: str) -> bool:
     """
     query = """
     SELECT 1 FROM order_moves 
-    WHERE original_parent_client_order_id = %s 
-       OR new_parent_client_order_id = %s
+    WHERE new_parent_client_order_id IS NOT NULL
+      AND (
+          original_parent_client_order_id = %s
+          OR new_parent_client_order_id = %s
+      )
     LIMIT 1
     """
     results = DB_CLIENT.execute_query(query, (client_order_id, client_order_id))

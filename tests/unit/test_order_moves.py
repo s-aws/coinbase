@@ -351,6 +351,45 @@ class TestMoveDatabase:
         assert move["new_parent_client_order_id"] == new_id
         assert move["reason"] == "test_get"
 
+    def test_get_order_move_ignores_pending_intent(self, parent_orders):
+        """Pending intent is not completed movement or move history."""
+        original_id, _ = parent_orders
+
+        pending_id = insert_order_move(
+            original_parent_client_order_id=original_id,
+            reason="pending_only",
+            move_on_cancel=True,
+        )
+
+        assert pending_id is not None
+        assert get_order_move(original_id) is None
+        assert has_order_moved(original_id) is False
+
+    def test_get_order_move_returns_completed_when_pending_also_exists(
+        self,
+        parent_orders,
+    ):
+        """A later pending row must not mask completed history."""
+        original_id, new_id = parent_orders
+        completed_id = insert_order_move(
+            original_parent_client_order_id=original_id,
+            new_parent_client_order_id=new_id,
+            reason="completed_first",
+        )
+        pending_id = insert_order_move(
+            original_parent_client_order_id=original_id,
+            reason="pending_later",
+            move_on_cancel=True,
+        )
+
+        move = get_order_move(original_id)
+
+        assert completed_id is not None
+        assert pending_id is not None
+        assert move is not None
+        assert move["id"] == completed_id
+        assert move["new_parent_client_order_id"] == new_id
+
     def test_get_order_moves_by_original_parent(self, parent_orders):
         """Test retrieving all moves by original parent."""
         original_id, new_id = parent_orders
@@ -610,6 +649,58 @@ class TestPendingMoves:
         assert result2["success"] is False
         assert "already has a pending move" in result2["error"].lower()
 
+    def test_pre_mark_rejects_parent_with_completed_move(
+        self,
+        move_manager,
+        parent_order,
+    ):
+        replacement_id = str(uuid.uuid4())
+        insert_order_parent(
+            client_order_id=replacement_id,
+            product_id="BTC-USDC",
+            side="SELL",
+            size=0.5,
+            price=43000.0,
+            target_movement=0.01,
+            status=OrderStatus.PENDING.value,
+        )
+        insert_order_move(parent_order, replacement_id)
+
+        result = move_manager.pre_mark_for_move(
+            original_parent_client_order_id=parent_order,
+            new_order_details={
+                "product_id": "BTC-USDC",
+                "side": "SELL",
+                "size": 0.5,
+                "price": 43000.0,
+                "target_movement": 0.01,
+            },
+        )
+
+        assert result["success"] is False
+        assert "already moved" in result["error"].lower()
+        assert order_db.get_pending_move(parent_order) is None
+
+    def test_pending_intent_is_not_reported_as_completed_history(
+        self,
+        move_manager,
+        parent_order,
+    ):
+        result = move_manager.pre_mark_for_move(
+            original_parent_client_order_id=parent_order,
+            new_order_details={
+                "product_id": "BTC-USDC",
+                "side": "SELL",
+                "size": 0.5,
+                "price": 43000.0,
+                "target_movement": 0.01,
+            },
+        )
+
+        assert result["success"] is True
+        history = move_manager.get_move_history(parent_order)
+        assert history["has_moved"] is False
+
     def test_execute_pending_move_for_order(self, move_manager, parent_order):
         """Test executing a pending move when order cancels."""
         # Pre-mark the order
@@ -688,6 +779,46 @@ class TestPendingMoves:
         assert pending is not None
         assert pending["id"] == pre_result["move_id"]
 
+    def test_legacy_completed_plus_pending_state_cannot_move_again(
+        self,
+        move_manager,
+        parent_order,
+    ):
+        replacement_id = str(uuid.uuid4())
+        insert_order_parent(
+            client_order_id=replacement_id,
+            product_id="BTC-USDC",
+            side="SELL",
+            size=0.5,
+            price=43000.0,
+            target_movement=0.01,
+            status=OrderStatus.PENDING.value,
+        )
+        completed_id = insert_order_move(parent_order, replacement_id)
+        pending_id = order_db.create_pending_move(
+            parent_order,
+            {
+                "product_id": "BTC-USDC",
+                "side": "SELL",
+                "size": 0.5,
+                "price": 43000.0,
+                "target_movement": 0.01,
+            },
+        )
+
+        result = move_manager.execute_pending_move_for_order(parent_order)
+
+        assert completed_id is not None
+        assert pending_id is not None
+        assert result["success"] is False
+        assert result["new_parent_client_order_id"] is None
+        assert "already moved" in result["error"].lower()
+        moves = get_order_moves_by_original_parent(parent_order)
+        assert {move["id"] for move in moves} == {completed_id, pending_id}
+        pending = order_db.get_pending_move(parent_order)
+        assert pending is not None
+        assert pending["id"] == pending_id
+
     def test_pending_move_unique_guard_allows_one_row_per_root(
         self,
         parent_order,
@@ -721,7 +852,7 @@ class TestPendingMoves:
         persistence = MagicMock()
         persistence.get_pending_move.return_value = pending_move
         persistence.get_parent_order.return_value = {"id": 1}
-        persistence.get_order_move.return_value = pending_move
+        persistence.get_order_move.return_value = None
         persistence.finalize_pending_move.return_value = None
         orderbook = _orderbook()
         manager = MoveManager(orderbook=orderbook, persistence=persistence)

@@ -30,6 +30,8 @@ sibling question is not span-specific: an ordinary root with size greater than
 one and partial fills enabled can also accumulate multiple children.
 
 Premarking records a pending move (`move_on_cancel=true`) before cancellation.
+Sequential premarking reuses `can_move_order`, so a root with completed move
+history cannot acquire a new pending intent through `MoveManager`.
 The engine cancellation handler checks that pending move through its injected
 persistence capability before normal replacement logic, but only when the
 cancelled `client_order_id` is the original root itself; cancellation of a
@@ -59,11 +61,18 @@ uniqueness constraint: the schema retains one-to-many historical audit rows per
 original root. It also does not make the manager's read-before-write eligibility
 preflight concurrent-command safe.
 
-Two separately approved follow-up investigations remain. `get_order_move` must
-distinguish completed history from pending rows explicitly because descending
-PostgreSQL ordering places a NULL `moved_at` first by default. Manual command
-concurrency/idempotency also needs a stable command or event identity before a
-future CLI/API surface is added; it must not be solved by imposing one completed
+`get_order_move` is the completed-only point reader: it requires a non-null
+replacement ID and deterministically returns the latest linked row. Pending
+intent is available only through the dedicated pending reader and remains in
+the plural audit history. `has_order_moved` likewise excludes pending-only
+intent. A legacy or concurrently produced completed-plus-pending state cannot
+create another replacement, but its pending evidence is retained and the
+automatic cancellation handler reports failure without falling through to a
+normal child.
+
+The remaining follow-up investigation is manual command
+concurrency/idempotency. It needs a stable command or event identity before a
+future CLI/API surface is added and must not be solved by imposing one completed
 move per root. A prior focused repair corrected pending-create exception logging
 so database failures retain the original fail-soft `None` result.
 

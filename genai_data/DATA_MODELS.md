@@ -273,7 +273,9 @@ root in one guarded database statement; it does not create a second completed
 audit row or a live exchange placement. A manual move inserts its replacement
 root and completed audit row in one statement, then publishes the committed root
 to memory. Completed audit rows remain one-to-many per original root; only an
-unfinished automatic row is constrained unique.
+unfinished automatic row is constrained unique. The singular move reader and
+`has_order_moved` consider only rows with a linked replacement; pending intent
+uses the dedicated pending reader and remains visible in plural audit history.
 
 ### `stealth_order_moves`
 Move-revealed audit table for stealth orders.

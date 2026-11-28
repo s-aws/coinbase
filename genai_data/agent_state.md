@@ -72,31 +72,29 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed checklist item: cancelled-parent move follow-up item 5, the manual
-  replacement-root / completed-audit transaction boundary.
-- Approval activating implementation: the operator's 2026-11-28 statement
-  `All in this list is approved` immediately following the focused item-5 plan
-  and blast-radius review.
-- Approved behavior: replace the manual workflow's separately committed parent
-  and audit writes with one atomic persistence capability. Publish the new root
-  to the in-memory orderbook only after that transaction commits; a failed
-  transaction leaves neither row.
-- Preserved behavior: replacement rows remain new roots, existing children stay
-  directly linked to their original root, completed `order_moves` history
-  remains one-to-many at the schema level, and no Coinbase placement occurs.
-- Explicit non-goals: no move eligibility, status, lineage, multiplicity,
-  concurrency/idempotency, UI/API/CLI, deployment, bootstrap, reset, or live
-  placement changes. Existing rows are not repaired or deleted.
-- Approved follow-up investigations, not bundled behavior changes: explicitly
-  resolve pending-versus-completed `get_order_move` ordering and define manual
-  command concurrency/idempotency without imposing one completed move per root.
-- Validation: the complete local non-external gate passed 1,922 tests with 17
-  skipped and 11 external tests deselected. Focused move coverage passed 39
-  tests. Python compilation and `git diff --check` passed. Repository-graph
-  build/check passed with 459 files, 8,762 symbols, 1,568 indexed tests, and 192
-  semantic records.
-- Next recommended review: checklist item 6, pending rows masking completed move
-  history during structural eligibility preflight.
+- Completed checklist item: cancelled-parent move follow-up item 6. Completed
+  point reads no longer let pending intent mask or impersonate completed move
+  history, and sequential premarking rejects prior completion.
+- Approval activating implementation: the operator's 2026-11-28 `approved`
+  immediately following the focused item-6 findings, plan, and blast-radius
+  review.
+- Implemented behavior: `get_order_move` is a completed-only latest-row reader,
+  `has_order_moved` ignores pending intent, and sequential premarking routes
+  through the existing completed-move eligibility check.
+- Preserved behavior: completed `order_moves` history remains one-to-many, the
+  plural history query retains pending and completed audit rows, stale pending
+  evidence is not deleted, and root/child lineage is unchanged.
+- Explicit non-goals: no completed-row uniqueness constraint, concurrent command
+  guard or idempotency identity, existing-data rewrite, UI/API/CLI, schema,
+  deployment, bootstrap, reset, exchange placement, or status-policy changes.
+- Baseline: branch `prod` matched `origin/prod`, the worktree was clean, and the
+  repository-graph check passed before implementation.
+- Validation: the complete local non-external gate passed 1,927 tests with 17
+  skipped and 11 external tests deselected. Repository-graph build/check passed
+  with 459 files, 8,767 symbols, 1,573 indexed tests, and 192 semantic records.
+- Next recommended review: item 7, stable manual command/event identity and
+  concurrent retry semantics. It remains pending and is not authorized by this
+  completed item.
 
 ## Completed Automation Checklist
 
@@ -224,15 +222,29 @@ approval; completed items record their separately approved repairs:
    rows. The complete gate passed 1,922 tests with 17 skipped and 11 external
    tests deselected; repository-graph build/check passed with 192 semantic
    records.
-6. Pending follow-up investigation: `get_order_move` sorts nullable `moved_at`
-   descending without an explicit NULL policy, so an unfinished row can mask
-   completed history during eligibility preflight.
+6. Complete: completed-only point reads ignore pending intent, deterministic
+   ordering selects the latest completed replacement, and sequential premarking
+   rejects prior completion. The plural audit reader and stale pending evidence
+   remain unchanged. The complete gate passed 1,927 tests with 17 skipped and
+   11 external tests deselected; repository-graph build/check passed with 192
+   semantic records.
 7. Pending follow-up investigation: define stable manual command/event identity
    and concurrent retry semantics without adding a one-completed-move-per-root
    constraint that would erase the retained one-to-many analytical history.
 
 ## Validation and Maintenance
 
+- Cancelled-parent move follow-up item 6 separates completed point state from
+  pending intent without deleting either audit shape. Coverage proves pending-
+  only rows are not reported as moves, later pending intent cannot mask a
+  completed replacement, sequential premarking fails after completion, and a
+  legacy completed-plus-pending state retains evidence without becoming
+  eligible again. The complete local non-external gate passed 1,927 tests with
+  17 skipped and 11 external tests deselected. Python compilation and
+  `git diff --check` passed. Repository-graph build/check reported 459 files,
+  8,767 symbols, 1,573 indexed tests, and 192 semantic records with no parse
+  findings, fatal errors, or mismatches. Concurrent command identity remains
+  checklist item 7.
 - Cancelled-parent move follow-up item 5 replaces the manual workflow's two
   independently committed writes with one atomic root-plus-audit helper. The
   failure proof confirms a rejected audit foreign key leaves no replacement

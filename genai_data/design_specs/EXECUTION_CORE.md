@@ -377,7 +377,9 @@ individual execution row, not the aggregate flat strategy chain. The approved
 manual follow-up then replaces the two independently committed writes with one
 statement that inserts the new root and completed audit together. It publishes
 to memory only after commit, preserves plural completed history, and adds no
-exchange placement, status guard, or concurrent-command deduplication.
+exchange placement, status guard, or concurrent-command deduplication. The
+completed-history point reader now excludes pending rows, and premarking reuses
+that structural guard; plural audit history still contains both row types.
 
 #### 5.4C Authoritative-owner persistence ports
 

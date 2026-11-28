@@ -60,6 +60,7 @@ def test_pending_move_configuration_is_normalized_before_db_write():
     }
     manager._persistence = MagicMock()
     manager._persistence.get_parent_order.return_value = {"id": 1}
+    manager._persistence.get_order_move.return_value = None
     manager._persistence.has_pending_move.return_value = False
     create_pending = MagicMock(return_value=12)
     manager._persistence.create_pending_move = create_pending

@@ -156,8 +156,7 @@ class MoveManager:
         existing_move = self._persistence.get_order_move(
             original_parent_client_order_id
         )
-        if existing_move and existing_move.get('new_parent_client_order_id'):
-            # Only reject if the move is completed (has a new parent)
+        if existing_move:
             return (
                 False,
                 f"Order already moved to {existing_move['new_parent_client_order_id']} "
@@ -440,18 +439,18 @@ class MoveManager:
             >>> if result["success"]:
             ...     print(f"Pre-marked for move: {result['move_id']}")
         """
-        # Validate the order exists
-        parent = self._persistence.get_parent_order(
+        # Reuse the completed-move structural guard before creating intent.
+        can_move, validation_reason = self.can_move_order(
             original_parent_client_order_id
         )
-        if not parent:
+        if not can_move:
             return {
                 "success": False,
-                "message": f"Parent order not found: {original_parent_client_order_id}",
+                "message": validation_reason,
                 "move_id": None,
                 "original_parent_client_order_id": original_parent_client_order_id,
                 "reason": reason,
-                "error": f"Parent order not found: {original_parent_client_order_id}"
+                "error": validation_reason,
             }
 
         # Check if already pending move
