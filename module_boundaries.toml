@@ -48,7 +48,6 @@ broad_capability_debt = [
     "core.exceptions:StateInconsistencyError.expected<-expected|members=-|call=false|dynamic=false|passes=-",
     "core.order_engine:OrderEngine.api_key<-api_key|members=-|call=false|dynamic=false|passes=dict",
     "core.order_engine:OrderEngine.api_secret<-api_secret|members=-|call=false|dynamic=false|passes=dict",
-    "core.order_engine:OrderEngine.db_module<-db_module|members=adopt_child_to_parent,child_order_exists,get_parent_order,get_parent_orders,insert_order_parent,update_order_parent_execution_statuses|call=false|dynamic=false|passes=-",
     "core.order_engine:OrderEngine.max_rotate_seen_events_bucket_seconds<-max_rotate_seen_events_bucket_seconds|members=-|call=false|dynamic=false|passes=EventBridge,self._shutdown_event.wait",
     "core.order_engine:OrderEngine.max_seen_event_buckets<-max_seen_event_buckets|members=-|call=false|dynamic=false|passes=EventBridge",
     "core.order_engine:OrderEngine.order_post_only<-order_post_only|members=-|call=false|dynamic=false|passes=-",

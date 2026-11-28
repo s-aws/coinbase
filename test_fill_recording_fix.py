@@ -38,7 +38,7 @@ def test_fill_recording_with_proper_size_resolution():
         print("[SETUP] Initializing OrderEngine with lot tracking...\n")
         engine = OrderEngine(
             orderbook=orderbook,
-            db_module=db,
+            parent_persistence=DatabaseOrderPersistenceAdapter(db),
             fill_ledger_persistence=DatabaseOrderPersistenceAdapter(db),
             event_stream_persistence=DatabaseOrderPersistenceAdapter(db),
             cancelled_move_persistence=DatabaseOrderPersistenceAdapter(db),

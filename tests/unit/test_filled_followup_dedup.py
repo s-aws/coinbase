@@ -35,7 +35,7 @@ def _build_engine() -> OrderEngine:
 
     engine = OrderEngine(
         orderbook=orderbook,
-        db_module=db_module,
+        parent_persistence=db_module,
         fill_ledger_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
@@ -71,7 +71,6 @@ def test_duplicate_filled_event_creates_follow_up_once():
             "product_id": "BTC-USDC",
         }
     )
-    engine.child_order_already_exists = Mock(return_value=False)
     engine.normalize_product_type = Mock(return_value="SPOT")
     engine.register_child_order = Mock()
 

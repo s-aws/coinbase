@@ -34,7 +34,7 @@ stage.
 
 | Spec | Status | Scope | Read when |
 |---|---|---|---|
-| [Execution Core](EXECUTION_CORE.md) | `ACCEPTED` | Modular-monolith checklist item 5; stages 5.1-5.4C.2 implemented and validated; no later stage is active | Reviewing commands, queries, execution ownership, dependency inversion, or future dashboard/CLI command paths |
+| [Execution Core](EXECUTION_CORE.md) | `ACCEPTED` | Modular-monolith checklist item 5; stages 5.1-5.4C.3 implemented and validated; durable follow-up origination is the next separately gated review and no later stage is active | Reviewing commands, queries, execution ownership, dependency inversion, or future dashboard/CLI command paths |
 | [Operator Console](OPERATOR_CONSOLE.md) | `ACCEPTED` | Stage 1 JSON-RPC and Stage 2A complete bidirectional schema implemented; no remaining stage is active | Reviewing operator UI, protocol, frontend tooling, static delivery, or deployment prerequisites |
 | [Operator Protocol](OPERATOR_PROTOCOL.md) | `IMPLEMENTED` | Stage 1 framing plus Stage 2A method-result/notification contracts and producer validation | Reviewing operator wire framing, method dispatch, identifiers, errors, results, notifications, or backup versions |
 

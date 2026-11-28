@@ -251,7 +251,7 @@ def test_concurrent_create_partial_fill_follow_up_does_not_overspawn():
     stealth_bridge = Mock(stealth_manager=stealth_manager)
     stealth_bridge.create_follow_up_stealth_order.side_effect = _create_fu
     engine.stealth_order_bridge = stealth_bridge
-    engine.db_module.get_parent_order.return_value = {
+    engine.parent_persistence.get_parent_order.return_value = {
         "target_movement": 0.001,
         "target_movement_type": "P",
     }

@@ -34,6 +34,53 @@ class SpanParentOrderReader(Protocol):
     ) -> Optional[Mapping[str, Any]]: ...
 
 
+class EngineParentPersistence(Protocol):
+    """Parent-row and flat-lineage persistence consumed by ``OrderEngine``."""
+
+    def get_parent_order(
+        self,
+        client_order_id: str,
+    ) -> Optional[Mapping[str, Any]]: ...
+
+    def get_parent_orders(self) -> List[Dict[str, Any]]: ...
+
+    def insert_order_parent(
+        self,
+        *,
+        client_order_id: str,
+        product_id: str,
+        side: str,
+        size: float,
+        price: float,
+        target_movement: float,
+        target_movement_type: str = "P",
+        max_order_replacement: int = 0,
+        current_order_replacement: int = 0,
+        status: str,
+        parent_order_id: Optional[str] = None,
+        execution_owner_client_order_id: Optional[str] = None,
+        allow_partial_fills: bool = False,
+        enable_hotpoint_replication: bool = False,
+        auto_placed_by_hotpoint: bool = False,
+        reject_existing: bool = False,
+        externally_created: bool = False,
+    ) -> Optional[int]: ...
+
+    def increment_order_parent_replacement_count(
+        self,
+        client_order_id: str,
+    ) -> Optional[int]: ...
+
+    def update_order_parent_execution_statuses(
+        self,
+        placement_client_order_id: str,
+        placement_status: str,
+        *,
+        logical_status: Optional[str] = None,
+        expected_execution_owner_client_order_id: Optional[str] = None,
+    ) -> Mapping[str, Any]: ...
+
+
 class StealthOrderPersistence(Protocol):
     """Persistence capability consumed by the stealth lifecycle owner."""
 

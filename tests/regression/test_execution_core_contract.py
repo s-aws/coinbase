@@ -3,6 +3,7 @@
 from dataclasses import FrozenInstanceError
 from datetime import datetime
 from contextlib import contextmanager
+import inspect
 import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -83,6 +84,15 @@ class _RuntimeLifecycleStub:
 
             raise EngineNotAdmittingError(self.state, _category)
         yield
+
+
+def test_order_engine_parent_persistence_surface_is_explicit_and_flat() -> None:
+    signature = inspect.signature(OrderEngine)
+
+    assert "parent_persistence" in signature.parameters
+    assert "db_module" not in signature.parameters
+    assert not hasattr(OrderEngine, "child_order_already_exists")
+    assert not hasattr(OrderEngine, "adopt_child_to_new_parent")
 
 
 def _manager_with_nested_orders() -> StealthOrderManager:
@@ -360,7 +370,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
     )
     assert engine_arguments == {
         "orderbook": orderbook,
-        "db_module": main.order_db,
+        "parent_persistence": execution_persistence,
         "fill_ledger_persistence": execution_persistence,
         "event_stream_persistence": execution_persistence,
         "cancelled_move_persistence": execution_persistence,
@@ -474,7 +484,7 @@ def test_event_stream_fill_subscriber_keeps_default_hook_order(
         Publisher,
     )
     engine = object.__new__(OrderEngine)
-    engine.db_module = object()
+    engine.parent_persistence = object()
     engine.fee_manager = SimpleNamespace(get_fee_info=lambda: {})
     engine.websocket_hooks = NO_OP_WEBSOCKET_HOOKS
     engine.fill_event_hooks = FillEventHookRegistry()

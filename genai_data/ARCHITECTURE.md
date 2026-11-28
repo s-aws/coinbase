@@ -135,7 +135,7 @@ constructor capability surfaces, and new reflection mechanisms that can hide
 those surfaces.
 
 The contract records 10 reverse-zone import edges, no strongly connected
-runtime import component, 30 broad constructor capability surfaces, and seven
+runtime import component, 29 broad constructor capability surfaces, and seven
 reflection/namespace escape signatures. Item 4 retired the configuration edges
 and former import cycle; the supported operator-surface cleanup retired six
 more import-debt edges and one reflection signature. Execution Core stage 5.3
@@ -161,6 +161,16 @@ operations behind required `StealthOrderPersistence` and
 IDs through a manager-owned query rather than raw-client reach-through, and its
 dead duplicate reveal-history path is removed. Canonical helpers retain the
 existing per-call transaction and failure behavior.
+Stage 5.4C.3 moves the engine's five parent/flat-lineage operations behind
+required `EngineParentPersistence`, implemented by the same explicit-client
+adapter. The engine no longer accepts or stores `database.order` as a module-
+shaped capability. SQL, locks, transaction scopes, call ordering, memory-
+publication ordering, and failure policies stay with their existing owners.
+The removed adoption paths were incompatible with the flat no-reparenting
+contract, and the removed duplicate probe had no surviving `order_child`
+implementation. This stage does not move partial-fill or hotpoint persistence
+and does not solve durable follow-up-origination replay; that fault is a
+separately gated checkpoint before later boundary work.
 Later approved repairs replace both move-creation transaction gaps. Automatic
 move-on-cancel finalization and manual creation now serialize through a row lock
 on the original parent. Automatic finalization then claims one exact pending

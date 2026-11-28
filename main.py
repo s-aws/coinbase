@@ -12,7 +12,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import os
-from types import ModuleType
 from typing import Any, Mapping, Optional
 
 from bridges.stealth_order_bridge import StealthOrderBridge
@@ -77,7 +76,6 @@ class ApplicationRuntime:
 
     settings: RuntimeSettings
     rest_client: Any
-    db_module: ModuleType
     orderbook: OrderBook
     stealth_manager: StealthOrderManager
     stealth_bridge: StealthOrderBridge
@@ -205,8 +203,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     """Construct and wire every live application resource explicitly."""
 
     rest_client = build_rest_client(settings.api_key, settings.api_secret)
-    db_module = order_db
-    execution_persistence = DatabaseOrderPersistenceAdapter(db_module.DB_CLIENT)
+    execution_persistence = DatabaseOrderPersistenceAdapter(order_db.DB_CLIENT)
     products = _load_startup_products(rest_client, settings.products)
     positions = _load_startup_positions(rest_client)
     orderbook = OrderBook(
@@ -242,7 +239,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     )
     engine = OrderEngine(
         orderbook=orderbook,
-        db_module=db_module,
+        parent_persistence=execution_persistence,
         fill_ledger_persistence=execution_persistence,
         event_stream_persistence=execution_persistence,
         cancelled_move_persistence=execution_persistence,
@@ -279,7 +276,6 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     return ApplicationRuntime(
         settings=settings,
         rest_client=rest_client,
-        db_module=db_module,
         orderbook=orderbook,
         stealth_manager=stealth_manager,
         stealth_bridge=stealth_bridge,

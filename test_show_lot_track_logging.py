@@ -42,7 +42,7 @@ def test_lot_track_logging():
         print("[SETUP] Initializing OrderEngine...\n")
         engine = OrderEngine(
             orderbook=orderbook,
-            db_module=db,
+            parent_persistence=DatabaseOrderPersistenceAdapter(db),
             fill_ledger_persistence=DatabaseOrderPersistenceAdapter(db),
             event_stream_persistence=DatabaseOrderPersistenceAdapter(db),
             cancelled_move_persistence=DatabaseOrderPersistenceAdapter(db),

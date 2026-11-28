@@ -174,7 +174,9 @@ def build_pipeline_engine(
     )
     engine = OrderEngine(
         orderbook=pipeline_orderbook,
-        db_module=order_database,
+        parent_persistence=DatabaseOrderPersistenceAdapter(
+            order_database.DB_CLIENT
+        ),
         fill_ledger_persistence=DatabaseOrderPersistenceAdapter(
             order_database.DB_CLIENT
         ),

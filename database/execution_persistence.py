@@ -35,6 +35,11 @@ class DatabaseOrderPersistenceAdapter:
             db_client=self._db_client,
         )
 
+    def get_parent_orders(self) -> List[Dict[str, Any]]:
+        """Read every flat parent/lineage row through the composed client."""
+
+        return order_db.get_parent_orders(db_client=self._db_client)
+
     def insert_order_parent(
         self,
         *,
@@ -114,6 +119,15 @@ class DatabaseOrderPersistenceAdapter:
             expected_execution_owner_client_order_id=(
                 expected_execution_owner_client_order_id
             ),
+            db_client=self._db_client,
+        )
+
+    def increment_order_parent_replacement_count(
+        self,
+        client_order_id: str,
+    ) -> Optional[int]:
+        return order_db.increment_order_parent_replacement_count(
+            client_order_id,
             db_client=self._db_client,
         )
 

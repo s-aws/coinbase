@@ -54,7 +54,7 @@ contract therefore classifies modules, with exact overrides, into these zones:
 | domain | shared vocabulary and calculation/policy code | domain, logging |
 | logging | shared logging adapter | logging |
 
-Stages 5.1-5.4C.2 place `core.execution_core` and `core.execution_ports` in the
+Stages 5.1-5.4C.3 place `core.execution_core` and `core.execution_ports` in the
 execution zone. The facade depends on
 domain enums/models, the runtime admission contract, and consumer-owned stealth
 command/query protocols; `main.py` supplies the shared runtime controller and
@@ -96,7 +96,16 @@ ID discovery through the manager-owned query and no longer contains its dead
 duplicate reveal-history path. The existing concrete adapter delegates to
 canonical helpers with its explicit client and retains their transaction and
 failure boundaries.
-The frozen totals are 10 reverse imports, zero runtime import cycles, 30 broad
+Stage 5.4C.3 adds required `EngineParentPersistence`; `OrderEngine` no longer
+accepts or stores a database module for parent/flat-lineage operations. The
+same concrete adapter delegates the five required operations to canonical
+helpers with its explicit client. Existing SQL, locks, transaction scopes,
+call ordering, memory-publication ordering, and failure policies are unchanged.
+The invalid adoption paths, dead dynamic duplicate probe, phantom
+`order_child` diagnostics, and their unsupported tools are removed rather than
+converted into a second hierarchy or persistence path. Partial-fill and
+hotpoint persistence remain assigned to stages 5.4C.4 and 5.4C.5.
+The frozen totals are 10 reverse imports, zero runtime import cycles, 29 broad
 constructor capabilities, and seven reflection signatures.
 
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It

@@ -774,7 +774,7 @@ class TestTerminalStatusEvictsOrderbookEntry:
         engine.order_progress_tracker = SimpleNamespace(
             get_record=lambda _client_order_id: None
         )
-        engine.db_module = SimpleNamespace(
+        engine.parent_persistence = SimpleNamespace(
             update_order_parent_status=lambda **kw: None,
             update_order_parent_execution_statuses=lambda *a, **k: {
                 "placement_updated": True,

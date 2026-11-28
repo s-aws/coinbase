@@ -127,8 +127,8 @@ def test_order_template_target_resolution_reads_current_root_row():
         },
         order={ROOT: {"product_id": "BTC-USDC"}},
     )
-    engine.db_module = Mock()
-    engine.db_module.get_parent_order.return_value = {
+    engine.parent_persistence = Mock()
+    engine.parent_persistence.get_parent_order.return_value = {
         "target_movement": 0.03,
         "target_movement_type": "P",
     }
@@ -139,7 +139,7 @@ def test_order_template_target_resolution_reads_current_root_row():
         "type": "P",
     }
 
-    engine.db_module.get_parent_order.return_value = {
+    engine.parent_persistence.get_parent_order.return_value = {
         "target_movement": None,
         "target_movement_type": None,
     }

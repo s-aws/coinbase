@@ -83,7 +83,7 @@ def _build_engine():
 
     engine = OrderEngine(
         orderbook=orderbook,
-        db_module=db_module,
+        parent_persistence=db_module,
         fill_ledger_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
@@ -143,7 +143,9 @@ def test_seed_from_db_registers_child_when_parent_link_present():
             return _root_row(root)
         return None
 
-    engine.db_module.get_parent_order = Mock(side_effect=fake_get_parent_order)
+    engine.parent_persistence.get_parent_order = Mock(
+        side_effect=fake_get_parent_order
+    )
 
     seeded = engine._seed_parent_order_cache_from_db(placement)
     assert seeded is True
@@ -176,7 +178,9 @@ def test_seed_from_db_does_not_reincrement_root_replacement_counter():
             return _root_row(root)
         return None
 
-    engine.db_module.get_parent_order = Mock(side_effect=fake_get_parent_order)
+    engine.parent_persistence.get_parent_order = Mock(
+        side_effect=fake_get_parent_order
+    )
 
     # Persisted root already has current_order_replacement=1 (the placement).
     engine._seed_parent_order_cache_from_db(placement)
@@ -190,7 +194,7 @@ def test_seed_from_db_does_not_reincrement_root_replacement_counter():
     assert root_entry["max_order_replacement"] == 0
     # And we MUST NOT have written an INCREMENT to the DB (that's the
     # observable side-effect of the duplicated-rule footgun).
-    engine.db_module.increment_order_parent_replacement_count.assert_not_called()
+    engine.parent_persistence.increment_order_parent_replacement_count.assert_not_called()
 
 
 # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -209,8 +213,10 @@ def test_batch_and_lazy_hydration_build_the_same_disjoint_flat_maps():
             return _root_row(root)
         return None
 
-    engine.db_module.get_parent_order = Mock(side_effect=fake_get_parent_order)
-    engine.db_module.get_parent_orders = Mock(
+    engine.parent_persistence.get_parent_order = Mock(
+        side_effect=fake_get_parent_order
+    )
+    engine.parent_persistence.get_parent_orders = Mock(
         return_value=[_child_row(placement, root), _root_row(root)]
     )
 
@@ -250,7 +256,7 @@ def test_invalid_batch_linkage_retains_last_known_good_maps(rows):
     old_children = {"known-child": "known-root"}
     engine.orderbook.parent_order_ids = old_parents
     engine.orderbook.child_order_ids = old_children
-    engine.db_module.get_parent_orders = Mock(return_value=rows)
+    engine.parent_persistence.get_parent_orders = Mock(return_value=rows)
 
     assert engine.load_parent_child_order_ids() is False
     assert engine.orderbook.parent_order_ids is old_parents
@@ -272,7 +278,9 @@ def test_invalid_lazy_linkage_does_not_partially_mutate_maps(invalid_root):
             return invalid_root
         return None
 
-    engine.db_module.get_parent_order = Mock(side_effect=fake_get_parent_order)
+    engine.parent_persistence.get_parent_order = Mock(
+        side_effect=fake_get_parent_order
+    )
 
     with pytest.raises(OrderProcessingError):
         engine._seed_parent_order_cache_from_db(child)
@@ -332,7 +340,9 @@ def test_distinct_placement_status_updates_child_execution_owner_not_strategy_ro
             return _root_row(root)
         return None
 
-    engine.db_module.get_parent_order = Mock(side_effect=fake_get_parent_order)
+    engine.parent_persistence.get_parent_order = Mock(
+        side_effect=fake_get_parent_order
+    )
     _attach_indexed_owner(
         engine,
         {
@@ -340,13 +350,13 @@ def test_distinct_placement_status_updates_child_execution_owner_not_strategy_ro
             "parent_order_id": root,
         },
     )
-    engine.db_module.update_order_parent_execution_statuses.return_value = (
+    engine.parent_persistence.update_order_parent_execution_statuses.return_value = (
         _guard_result(placement, logical_child)
     )
 
     engine.process_user_order(_placement_order(placement))
 
-    engine.db_module.update_order_parent_execution_statuses.assert_called_once_with(
+    engine.parent_persistence.update_order_parent_execution_statuses.assert_called_once_with(
         placement,
         OrderStatus.OPEN.value,
         expected_execution_owner_client_order_id=logical_child,
@@ -366,18 +376,20 @@ def test_distinct_root_owned_placement_status_updates_strategy_root():
             return _root_row(root)
         return None
 
-    engine.db_module.get_parent_order = Mock(side_effect=fake_get_parent_order)
+    engine.parent_persistence.get_parent_order = Mock(
+        side_effect=fake_get_parent_order
+    )
     _attach_indexed_owner(
         engine,
         {"stealth_order_id": root, "parent_order_id": None},
     )
-    engine.db_module.update_order_parent_execution_statuses.return_value = (
+    engine.parent_persistence.update_order_parent_execution_statuses.return_value = (
         _guard_result(placement, root)
     )
 
     engine.process_user_order(_placement_order(placement))
 
-    engine.db_module.update_order_parent_execution_statuses.assert_called_once_with(
+    engine.parent_persistence.update_order_parent_execution_statuses.assert_called_once_with(
         placement,
         OrderStatus.OPEN.value,
         expected_execution_owner_client_order_id=root,
@@ -397,7 +409,9 @@ def test_child_sid_backed_placement_updates_once_without_root_projection():
             return _root_row(root)
         return None
 
-    engine.db_module.get_parent_order = Mock(side_effect=fake_get_parent_order)
+    engine.parent_persistence.get_parent_order = Mock(
+        side_effect=fake_get_parent_order
+    )
     _attach_indexed_owner(
         engine,
         {
@@ -405,13 +419,13 @@ def test_child_sid_backed_placement_updates_once_without_root_projection():
             "parent_order_id": root,
         },
     )
-    engine.db_module.update_order_parent_execution_statuses.return_value = (
+    engine.parent_persistence.update_order_parent_execution_statuses.return_value = (
         _guard_result(logical_child, logical_child)
     )
 
     engine.process_user_order(_placement_order(logical_child))
 
-    engine.db_module.update_order_parent_execution_statuses.assert_called_once_with(
+    engine.parent_persistence.update_order_parent_execution_statuses.assert_called_once_with(
         logical_child,
         OrderStatus.OPEN.value,
         expected_execution_owner_client_order_id=logical_child,
@@ -431,16 +445,18 @@ def test_durable_owner_projects_before_accepted_index_is_available():
             return _root_row(root)
         return None
 
-    engine.db_module.get_parent_order = Mock(side_effect=fake_get_parent_order)
+    engine.parent_persistence.get_parent_order = Mock(
+        side_effect=fake_get_parent_order
+    )
     _attach_indexed_owner(engine, None)
     logical_child = "logical-child-coid"
-    engine.db_module.update_order_parent_execution_statuses.return_value = (
+    engine.parent_persistence.update_order_parent_execution_statuses.return_value = (
         _guard_result(placement, logical_child)
     )
 
     engine.process_user_order(_placement_order(placement))
 
-    engine.db_module.update_order_parent_execution_statuses.assert_called_once_with(
+    engine.parent_persistence.update_order_parent_execution_statuses.assert_called_once_with(
         placement,
         OrderStatus.OPEN.value,
         expected_execution_owner_client_order_id=None,
@@ -461,7 +477,9 @@ def test_owner_evidence_conflict_pauses_and_suppresses_origination(monkeypatch):
             return _root_row(root)
         return None
 
-    engine.db_module.get_parent_order = Mock(side_effect=fake_get_parent_order)
+    engine.parent_persistence.get_parent_order = Mock(
+        side_effect=fake_get_parent_order
+    )
     _attach_indexed_owner(
         engine,
         {
@@ -469,7 +487,7 @@ def test_owner_evidence_conflict_pauses_and_suppresses_origination(monkeypatch):
             "parent_order_id": root,
         },
     )
-    engine.db_module.update_order_parent_execution_statuses.return_value = {
+    engine.parent_persistence.update_order_parent_execution_statuses.return_value = {
         "placement_client_order_id": placement,
         "execution_owner_client_order_id": root,
         "expected_execution_owner_client_order_id": logical_child,
@@ -513,7 +531,9 @@ def test_consumed_rearm_cancel_bypasses_generic_status_and_follow_up():
             return _root_row(root)
         return None
 
-    engine.db_module.get_parent_order = Mock(side_effect=fake_get_parent_order)
+    engine.parent_persistence.get_parent_order = Mock(
+        side_effect=fake_get_parent_order
+    )
     engine.stealth_order_bridge = Mock()
     engine.stealth_order_bridge.consume_anchor_rearm_cancellation.return_value = (
         StealthOrderStatus.HIDDEN
@@ -544,7 +564,7 @@ def test_consumed_rearm_cancel_bypasses_generic_status_and_follow_up():
         number_of_fills=0,
     )
     # The bridge consumer completed placement/logical persistence before returning.
-    engine.db_module.update_order_parent_execution_statuses.assert_not_called()
+    engine.parent_persistence.update_order_parent_execution_statuses.assert_not_called()
     engine.handle_cancelled_order.assert_not_called()
     engine._update_dashboard_order_status.assert_called_once()
     dashboard_args = engine._update_dashboard_order_status.call_args.args
@@ -595,7 +615,7 @@ def test_operator_cancel_tombstone_skips_raw_projection_but_retries_follow_up():
     engine.process_user_order(dict(cancelled_order))
     engine.process_user_order(dict(cancelled_order))
 
-    engine.db_module.update_order_parent_execution_statuses.assert_not_called()
+    engine.parent_persistence.update_order_parent_execution_statuses.assert_not_called()
     assert engine.handle_cancelled_order.call_count == 2
     assert (
         engine.stealth_order_bridge
@@ -609,7 +629,9 @@ def test_root_backed_rearm_cancel_does_not_project_raw_cancel_to_dashboard():
     """The logical SID may already be HIDDEN or re-revealed on return."""
     engine = _build_engine()
     root = "stealth-root-coid"
-    engine.db_module.get_parent_order = Mock(return_value=_root_row(root))
+    engine.parent_persistence.get_parent_order = Mock(
+        return_value=_root_row(root)
+    )
     engine.stealth_order_bridge = Mock()
     engine.stealth_order_bridge.consume_anchor_rearm_cancellation.return_value = (
         StealthOrderStatus.HIDDEN
@@ -632,7 +654,7 @@ def test_root_backed_rearm_cancel_does_not_project_raw_cancel_to_dashboard():
         }
     )
 
-    engine.db_module.update_order_parent_execution_statuses.assert_not_called()
+    engine.parent_persistence.update_order_parent_execution_statuses.assert_not_called()
     engine.handle_cancelled_order.assert_not_called()
     engine._update_dashboard_order_status.assert_not_called()
 
@@ -650,7 +672,9 @@ def test_rearm_cancel_uses_pre_ingest_monotonic_fill_watermark():
             return _root_row(root)
         return None
 
-    engine.db_module.get_parent_order = Mock(side_effect=fake_get_parent_order)
+    engine.parent_persistence.get_parent_order = Mock(
+        side_effect=fake_get_parent_order
+    )
     engine.order_progress_tracker.ingest(
         {
             "client_order_id": placement,

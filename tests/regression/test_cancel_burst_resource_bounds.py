@@ -393,7 +393,6 @@ def test_duplicate_delivery_of_100_cancellations_creates_one_follow_up_per_root(
         "order_base_size": 1.0,
         "start_price": 100.0,
     })
-    engine.child_order_already_exists = Mock(return_value=False)
     engine.resolve_parent_client_order_id = Mock(
         side_effect=lambda placement: (
             placement_to_root[placement],

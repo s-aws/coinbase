@@ -7,7 +7,7 @@
   required repository contract for non-trivial investigation, planning,
   approval, implementation, validation, and closeout across sessions.
 - Implementation base for this stage: local `prod` and `origin/prod` were at
-  `569ae7cd` when implementation began.
+  `d65040dc` when implementation began.
 - Completed implementation objective: Execution Core stage 5.3. Typed
   projection and hook ports are injected into the engine and manager;
   `main.py` composes the existing dashboard publishers and registry
@@ -36,7 +36,14 @@
   SQL, or raw database-client capability. The existing adapter supplies both
   ports through canonical helpers using one explicit client; bridge active-ID
   reconciliation is manager-owned, and the duplicate bridge reveal-audit path
-  is removed. Stage 5.4C.3 remains separately gated.
+  is removed.
+- Completed implementation objective: Execution Core stage 5.4C.3.
+  `OrderEngine` now consumes required `EngineParentPersistence` for its five
+  parent/flat-lineage operations and no longer accepts or stores a database
+  module. The existing explicit-client adapter implements the port through
+  canonical helpers. Invalid adoption paths, the dead dynamic child-duplicate
+  probe, phantom `order_child` diagnostics, unsupported associated tools, and
+  their unused dependency are removed. Stage 5.4C.4 remains separately gated.
 - Completed implementation objective: Operator Console stages 1 and 2A. The
   server, both retained HTML clients, and runtime healthcheck use one strict
   versioned JSON-RPC contract with explicit dispatch, correlation, named
@@ -84,31 +91,33 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed checklist item: Execution Core stage 5.4C.2, the manager-owned
-  stealth/parent persistence boundary and bridge raw-client reach-through.
-- Completed behavior: required `StealthOrderPersistence` and
-  `StealthParentPersistence` replace the manager's database import and raw
-  client; the existing adapter implements both through canonical helpers using
-  its explicit client; reconciliation asks the manager for persisted active
-  IDs; and manager-owned reveal-history UPSERT is the sole active reveal-audit
-  path.
-- Preserved behavior: manager serialization, hydration, price validation,
-  locks, cache publication, fail-closed creation ordering, per-helper database
-  transactions, guarded parent-status pause behavior, accepted-placement
-  truth, and each existing audit failure policy.
-- Deferred boundary: no schema/data migration, combined creation transaction,
-  reveal pre-insert policy repair, removal of component-local schema ensure,
-  engine persistence port, partial-fill/hotpoint port, WebSocket factory,
-  operator protocol/UI/CLI change, deployment/reset change, or durable outbox.
-- Baseline: branch `prod` matched `origin/prod`, HEAD was `40b12815`, the
-  worktree was clean, and the repository-graph check passed with 459 files,
-  8,786 symbols, 1,578 indexed tests, and 192 semantic records.
-- Validation: 1,935 tests passed, 17 skipped, and 11 external tests were
-  deselected. Python compilation, `git diff --check`, the 10/0/30/7 executable
-  boundary contract, and repository-graph build/check passed.
-- Next decision: a focused investigation and blast-radius plan for Execution
-  Core stage 5.4C.3, engine parent/lineage persistence. No implementation is
-  active or authorized.
+- Completed checklist item: Execution Core stage 5.4C.3, the engine-owned
+  parent/flat-lineage persistence boundary and retirement of invalid hierarchy
+  compatibility surfaces.
+- Completed behavior: required `EngineParentPersistence` replaces the engine's
+  database-module capability for point/all-row reads, parent insertion,
+  replacement-count increment, and guarded execution-status projection. The
+  existing adapter delegates all five operations to canonical helpers using
+  its explicit client. Unsupported adoption and `order_child`-dependent probe,
+  inspection, CLI, and manual-test surfaces are removed.
+- Preserved behavior: SQL, schema/data, locks, transaction scope, call order,
+  memory-before-database sequencing, return conventions, failure policy,
+  parent/child flat hierarchy, partial-fill/hotpoint behavior, operator
+  protocol/UI, deployment, and reset flow.
+- Deferred boundary: no durable follow-up-origination guard, partial-fill or
+  hotpoint persistence port, WebSocket factory, operator protocol/UI/CLI
+  change, deployment/reset change, schema/data migration, or durable outbox.
+- Baseline: branch `prod` matched `origin/prod`, HEAD was `d65040dc`, the
+  worktree was clean, and the repository-graph check passed.
+- Validation: 1,938 tests passed, 17 skipped, and 11 external tests were
+  deselected. Python compilation, `git diff --check`, and the 10/0/29/7
+  executable boundary contract passed. Repository-graph build/check reports
+  455 files, 8,822 symbols, 1,585 indexed tests, and 194 semantic records with
+  no parse findings, fatal errors, or mismatches.
+- Next decision: investigate and plan a durable terminal-follow-up origination
+  identity/uniqueness guard across live and recovered terminal processing.
+  This newly recorded correctness checkpoint precedes stage 5.4C.4. No repair
+  or later-stage implementation is active or authorized.
 
 ## Completed Automation Checklist
 
@@ -136,9 +145,9 @@
 
 ## Modular Monolith Boundary Checklist
 
-Items 1 through 4 are complete. Item 5 stages 5.1-5.4C.2 are implemented and
-validated; stages 5.4C.3 onward still require separate operator approval before
-code changes.
+Items 1 through 4 are complete. Item 5 stages 5.1-5.4C.3 are implemented and
+validated. The durable follow-up-origination checkpoint and stages 5.4C.4
+onward each require separate operator approval before code changes.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
    complete and validated; canonical product-type coverage is retained.
@@ -158,7 +167,10 @@ code changes.
    11/31/7. Stage 5.4C.1 keeps those totals while narrowing the exact
    `OrderEngine.orderbook` and `OrderEngine.db_module` capability records.
    Stage 5.4C.2 reduces them to 10/30/7 by removing the manager's reverse
-   database import and raw database-client capability.
+   database import and raw database-client capability. Stage 5.4C.3 reduces
+   them to 10/29/7 by replacing the engine's database-module capability with a
+   narrow parent/flat-lineage port; the remaining reverse imports belong to
+   the separately gated partial-fill and hotpoint stages.
    The contract explicitly does not claim to prove arbitrary runtime aliases or
    dynamic dispatch.
 5. Add an Execution Core command/query facade while retaining lifecycle and
@@ -200,7 +212,10 @@ code changes.
    without changing persistence behavior. Stage 5.4C.2 injects required stealth
    and parent persistence ports into `StealthOrderManager`, reuses the existing
    concrete adapter, routes bridge reconciliation through a manager-owned
-   query, and removes the dead duplicate bridge reveal-audit path. Engine,
+   query, and removes the dead duplicate bridge reveal-audit path. Stage
+   5.4C.3 injects required engine parent/flat-lineage persistence, reuses that
+   adapter, and removes the invalid adoption and dead `order_child` probe/tool
+   surfaces. The durable terminal-follow-up-origination checkpoint plus
    partial-fill, hotpoint, and WebSocket-factory stages remain separately
    gated.
 6. Extract public market-data ownership into an in-process component.
@@ -257,8 +272,29 @@ approval; completed items record their separately approved repairs:
    gate passed 1,934 tests with 17 skipped and 11 external tests deselected;
    repository-graph build/check passed with 192 semantic records.
 
+### Terminal Follow-up Origination Durability Checkpoint
+
+- Pending and separately gated before stage 5.4C.4: inventory every live,
+  recovered, filled, cancelled, and partial-fill origin; define a durable
+  source-event identity and replay contract; then evaluate the atomic database
+  boundary and uniqueness shape. The existing process-local claim and random
+  follow-up IDs do not provide restart idempotency. Do not restore exact
+  side/size/price matching: it can miss equivalent retries and suppress a
+  legitimate later strategy move.
+
 ## Validation and Maintenance
 
+- Execution Core stage 5.4C.3 moves the engine's five parent/flat-lineage
+  operations behind required `EngineParentPersistence`, reuses the shared
+  explicit-client adapter, and removes invalid adoption and dead `order_child`
+  compatibility surfaces. SQL, transactions, locks, call ordering, failure
+  policy, schema/data, partial-fill, and hotpoint behavior remain unchanged.
+  Python compilation, `git diff --check`, and the executable boundary contract
+  passed at 10 reverse imports, zero cycles, 29 broad capabilities, and seven
+  reflection signatures. The complete local non-external gate passed 1,938
+  tests with 17 skipped and 11 external tests deselected. Repository-graph
+  build/check reported 455 files, 8,822 symbols, 1,585 indexed tests, and 194
+  semantic records with no parse findings, fatal errors, or mismatches.
 - Execution Core stage 5.4C.2 moves manager-owned stealth and parent
   persistence behind two required consumer-owned ports, retains serialization
   and failure policy with the manager, routes bridge reconciliation through a

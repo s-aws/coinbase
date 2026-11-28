@@ -26,7 +26,7 @@ Example: initialize and run
     >>> from core.order_engine import OrderEngine
     >>> engine = OrderEngine(
     ...     orderbook=ORDERBOOK,
-    ...     db_module=DB_MODULE,
+    ...     parent_persistence=PARENT_PERSISTENCE,
     ...     fill_ledger_persistence=FILL_LEDGER_PERSISTENCE,
     ...     event_stream_persistence=EVENT_STREAM_PERSISTENCE,
     ...     cancelled_move_persistence=CANCELLED_MOVE_PERSISTENCE,
@@ -64,7 +64,6 @@ from time import monotonic, sleep
 from queue import Queue, Full, Empty
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
-from types import ModuleType
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 from weakref import WeakValueDictionary
 from coinbase.websocket import (
@@ -123,6 +122,7 @@ from bridges.event_bridge import EventBridge
 from business.order_progress import OrderProgressTracker, OrderSnapshotDelta
 from core.execution_ports import (
     CancelledOrderMovePersistence,
+    EngineParentPersistence,
     ExecutionProjectionSink,
     FillEventHooks,
     FillLedgerPersistence,
@@ -199,7 +199,7 @@ class OrderEngine:
     
     Attributes:
         orderbook: OrderBook instance (source-of-truth for orders/positions).
-        db_module: Database client for persisting parent/child orders.
+        parent_persistence: Parent-row and flat-lineage persistence capability.
         subscription: Subscription config (products, channels).
         api_key: Coinbase API key for websocket authentication.
         api_secret: Coinbase API secret for websocket authentication.
@@ -224,7 +224,7 @@ class OrderEngine:
         >>> from core.order_engine import OrderEngine
         >>> engine = OrderEngine(
         ...     orderbook=ORDERBOOK,
-        ...     db_module=DB_MODULE,
+        ...     parent_persistence=PARENT_PERSISTENCE,
         ...     fill_ledger_persistence=FILL_LEDGER_PERSISTENCE,
         ...     event_stream_persistence=EVENT_STREAM_PERSISTENCE,
         ...     cancelled_move_persistence=CANCELLED_MOVE_PERSISTENCE,
@@ -256,7 +256,7 @@ class OrderEngine:
     def __init__(
         self,
         orderbook,
-        db_module: ModuleType,
+        parent_persistence: EngineParentPersistence,
         fill_ledger_persistence: FillLedgerPersistence,
         event_stream_persistence: OrderEventStreamPersistence,
         cancelled_move_persistence: CancelledOrderMovePersistence,
@@ -282,7 +282,7 @@ class OrderEngine:
         
         Args:
             orderbook: OrderBook instance for state tracking.
-            db_module: Database client module.
+            parent_persistence: Parent-row and flat-lineage persistence capability.
             fill_ledger_persistence: Narrow fill-ledger persistence capability.
             event_stream_persistence: Best-effort event audit persistence.
             cancelled_move_persistence: Required cancelled-parent move persistence.
@@ -303,7 +303,7 @@ class OrderEngine:
             projection_sink: Bounded runtime/operator projection adapter.
         """
         self.orderbook = orderbook
-        self.db_module = db_module
+        self.parent_persistence = parent_persistence
         self.cancelled_move_persistence = cancelled_move_persistence
         self.subscription = subscription
         self.api_key = api_key
@@ -826,7 +826,7 @@ class OrderEngine:
             if "enable_hotpoint_replication" in parent:
                 return bool(parent["enable_hotpoint_replication"])
         try:
-            row = self.db_module.get_parent_order(parent_id)
+            row = self.parent_persistence.get_parent_order(parent_id)
             if row:
                 return bool(row.get("enable_hotpoint_replication", False))
         except Exception as e:
@@ -1225,7 +1225,7 @@ class OrderEngine:
 
         # Cache miss: one-time DB lookup
         try:
-            row = self.db_module.get_parent_order(parent_id)
+            row = self.parent_persistence.get_parent_order(parent_id)
             if row:
                 return bool(row.get("allow_partial_fills", False))
         except Exception as e:
@@ -1878,7 +1878,7 @@ class OrderEngine:
                 ),
             )
 
-            parent_id = self.db_module.insert_order_parent(
+            parent_id = self.parent_persistence.insert_order_parent(
                 client_order_id=client_order_id,
                 product_id=order["product_id"],
                 side=order["order_side"],
@@ -2140,8 +2140,9 @@ class OrderEngine:
         # âœ… ONLY increment in database if this is actually a new child registration
         # CRITICAL: Do not increment if child was already registered - prevents duplicate counts
         if is_new_child:
-            from database.order import increment_order_parent_replacement_count
-            new_count = increment_order_parent_replacement_count(parent_client_order_id)
+            new_count = self.parent_persistence.increment_order_parent_replacement_count(
+                parent_client_order_id
+            )
             
             if new_count is not None:
                 self.log_message(
@@ -3837,7 +3838,7 @@ class OrderEngine:
         persisted_status = (
             status.value if isinstance(status, OrderStatus) else status
         )
-        result = self.db_module.update_order_parent_execution_statuses(
+        result = self.parent_persistence.update_order_parent_execution_statuses(
             placement_client_order_id,
             persisted_status,
             expected_execution_owner_client_order_id=expected_owner_id,
@@ -3956,10 +3957,7 @@ class OrderEngine:
             )
         if cached_as_parent or cached_as_child:
             return True
-        if not self.db_module or not hasattr(self.db_module, "get_parent_order"):
-            return False
-
-        parent_order = self.db_module.get_parent_order(client_order_id)
+        parent_order = self.parent_persistence.get_parent_order(client_order_id)
         if not parent_order:
             return False
 
@@ -3990,7 +3988,7 @@ class OrderEngine:
                 )
 
             if root_entry is None:
-                root_order = self.db_module.get_parent_order(
+                root_order = self.parent_persistence.get_parent_order(
                     root_client_order_id
                 )
                 if not root_order:
@@ -4212,65 +4210,6 @@ class OrderEngine:
             target_movement=target_movement,
         )
 
-    def child_order_already_exists(self, parent_client_order_id: str, order_template: dict) -> bool:
-        """Check if a child order matching the template already exists.
-        
-        Queries database to prevent duplicate child orders.
-        
-        Args:
-            parent_client_order_id: Parent order ID.
-            order_template: New order template to check.
-        
-        Returns:
-            True if child order already exists, False otherwise.
-        
-        Example:
-            >>> exists = engine.child_order_already_exists('parent_123', template)
-            >>> if not exists:
-            ...     # Safe to place new order
-        """
-        if not parent_client_order_id:
-            self.log_message(
-                "warning",
-                f"Order {parent_client_order_id} not found in parent or child order book."
-            )
-            return False
-
-        if hasattr(self.db_module, "child_order_exists"):
-            try:
-                return bool(self.db_module.child_order_exists(
-                    parent_client_order_id=parent_client_order_id,
-                    product_id=order_template["product_id"],
-                    side=order_template["side"],
-                    size=float(order_template["order_base_size"]),
-                    price=float(order_template["start_price"]),
-                ))
-            except TypeError:
-                try:
-                    return bool(self.db_module.child_order_exists(parent_client_order_id, order_template))
-                except Exception as e:
-                    self.log_message(
-                        "warning",
-                        self.build_event_log_payload(
-                            "child_order_exists_check_failed",
-                            parent_client_order_id=parent_client_order_id,
-                            attempted_new_order=order_template,
-                            error=str(e),
-                        ),
-                    )
-            except Exception as e:
-                self.log_message(
-                    "warning",
-                    self.build_event_log_payload(
-                        "child_order_exists_check_failed",
-                        parent_client_order_id=parent_client_order_id,
-                        attempted_new_order=order_template,
-                        error=str(e),
-                    ),
-                )
-
-        return False
-
     def resolve_parent_target_movement(self, parent_client_order_id: str) -> dict:
         """Get the current root profit target from canonical persistence.
         
@@ -4293,7 +4232,7 @@ class OrderEngine:
         root_row = None
         root_row_loaded = False
         try:
-            root_row = self.db_module.get_parent_order(actual_parent_id)
+            root_row = self.parent_persistence.get_parent_order(actual_parent_id)
         except Exception as exc:
             self.log_message(
                 "warning",
@@ -4600,23 +4539,6 @@ class OrderEngine:
                     ),
                 )
                 self.release_follow_up_processing("cancelled", client_order_id)
-                return
-
-            if self.child_order_already_exists(parent_client_order_id, order_template):
-                self.log_message(
-                    "warning",
-                    self.build_follow_up_log_payload(
-                        "follow_up_duplicate_child_skipped",
-                        source_order=order,
-                        parent_client_order_id=parent_client_order_id,
-                        attempted_new_order={
-                            "product_id": order_template["product_id"],
-                            "side": order_template["side"],
-                            "price": float(order_template["start_price"]),
-                        },
-                    ),
-                )
-                self.complete_follow_up_processing("cancelled", client_order_id)
                 return
 
             # All orders are stealth orders - create stealth follow-up on cancel
@@ -5011,7 +4933,7 @@ class OrderEngine:
         stealth_target_movement = None
         if original_stealth_order:
             # The stealth order's target_movement is stored in order_parent with client_order_id=stealth_order_id
-            parent_order_data = self.db_module.get_parent_order(
+            parent_order_data = self.parent_persistence.get_parent_order(
                 original_stealth_order["stealth_order_id"]
             )
             if parent_order_data:
@@ -5090,24 +5012,6 @@ class OrderEngine:
                     ),
                 )
                 self.release_follow_up_processing("filled", client_order_id)
-                return
-
-            if self.child_order_already_exists(parent_client_order_id, order_template):
-                self.log_message(
-                    "warning",
-                    self.build_follow_up_log_payload(
-                        "follow_up_duplicate_child_skipped",
-                        source_order=order,
-                        parent_client_order_id=parent_client_order_id,
-                        attempted_new_order={
-                            "product_id": order_template["product_id"],
-                            "side": order_template["side"],
-                            "price": float(order_template["start_price"]),
-                        },
-                        details=replacement_details,
-                    ),
-                )
-                self.complete_follow_up_processing("filled", client_order_id)
                 return
 
             proposed_follow_up_size = safe_float(order_template.get("order_base_size"), default=0.0)
@@ -5326,7 +5230,7 @@ class OrderEngine:
         links_by_client_order_id: Dict[str, Optional[str]] = {}
         excluded_client_order_ids = set()
 
-        for parent in self.db_module.get_parent_orders():
+        for parent in self.parent_persistence.get_parent_orders():
             client_order_id, parent_order_id = (
                 self._classify_persisted_parent_row(parent)
             )
@@ -5411,111 +5315,6 @@ class OrderEngine:
             )
 
         return parent_order_ids, child_order_ids
-
-    def adopt_child_to_new_parent(
-        self,
-        child_client_order_id: str,
-        new_parent_client_order_id: str,
-        keep_adoption_history: bool = True
-    ) -> bool:
-        """
-        Reassign a child order to a new parent order (adoption).
-        
-        Updates both in-memory orderbook structures and the database to reflect
-        the new parent-child relationship. Optionally tracks the original parent
-        for audit history.
-        
-        This is useful for strategies like:
-        - Migrating orders to a new parent due to market conditions
-        - Consolidating children from multiple parents to a single parent
-        - Orphaning a child and making it the parent of other orders
-        
-        Args:
-            child_client_order_id: The UUID of the child order to adopt.
-            new_parent_client_order_id: The UUID of the new parent order.
-            keep_adoption_history: If True, stores the old parent in the database
-                                   for audit trail. If False, old parent link is lost.
-        
-        Returns:
-            True if adoption was successful, False otherwise.
-        
-        Raises:
-            None - errors are logged and False is returned.
-        
-        Examples:
-            >>> # Adopt child to new parent, keeping history
-            >>> result = engine.adopt_child_to_new_parent(
-            ...     child_client_order_id="child-uuid-123",
-            ...     new_parent_client_order_id="parent-uuid-456",
-            ...     keep_adoption_history=True
-            ... )
-            >>> if result:
-            ...     print("Adoption successful")
-            
-            >>> # Adopt without tracking history
-            >>> result = engine.adopt_child_to_new_parent(
-            ...     child_client_order_id="child-uuid-123",
-            ...     new_parent_client_order_id="parent-uuid-456",
-            ...     keep_adoption_history=False
-            ... )
-        
-        Notes:
-            - Both child and new parent must exist in the system
-            - Validates existence before attempting adoption
-            - Updates in-memory orderbook atomically with orderbook_lock
-            - Persists changes to database immediately
-            - Logs adoption event for audit trail
-        """
-        # First update database
-        success = self.db_module.adopt_child_to_parent(
-            child_client_order_id=child_client_order_id,
-            new_parent_client_order_id=new_parent_client_order_id,
-            keep_adoption_history=keep_adoption_history,
-        )
-        
-        if not success:
-            self.log_message(
-                "error",
-                self.build_event_log_payload(
-                    "adopt_child_database_failed",
-                    child_client_order_id=child_client_order_id,
-                    new_parent_client_order_id=new_parent_client_order_id,
-                ),
-            )
-            return False
-        
-        # Then update in-memory structures atomically
-        with self.orderbook_lock:
-            old_parent = self._get_parent_of_child_unlocked(child_client_order_id)
-            
-            # Remove from old parent's children list
-            if old_parent and self._is_parent_order_unlocked(old_parent):
-                children_list = self.orderbook.parent_order_ids[old_parent].get("orders", [])
-                if child_client_order_id in children_list:
-                    children_list.remove(child_client_order_id)
-            
-            # Update mapping to new parent
-            self.orderbook.child_order_ids[child_client_order_id] = new_parent_client_order_id
-            
-            # Add to new parent's children list
-            if new_parent_client_order_id in self.orderbook.parent_order_ids:
-                children_list = self.orderbook.parent_order_ids[new_parent_client_order_id].get("orders", [])
-                if child_client_order_id not in children_list:
-                    children_list.append(child_client_order_id)
-        
-        # Log the adoption
-        self.log_message(
-            "order",
-            self.build_event_log_payload(
-                "child_order_adopted",
-                child_client_order_id=child_client_order_id,
-                old_parent_client_order_id=old_parent,
-                new_parent_client_order_id=new_parent_client_order_id,
-                kept_history=keep_adoption_history,
-            ),
-        )
-        
-        return True
 
     # Fields inside ``parent_order_ids[coid]`` whose value is a list whose
     # ORDER IS NOT SEMANTICALLY MEANINGFUL. The two writers — the

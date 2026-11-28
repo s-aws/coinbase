@@ -324,7 +324,7 @@ class OrderPersistenceError(DatabaseError):
     
     Raised when:
     - Insert order_parent fails
-    - Insert order_child fails
+    - Insert a flat-linked order_parent row fails
     - Update order status fails
     - Delete order fails
     - Parent-child linkage insert fails
@@ -336,7 +336,7 @@ class OrderPersistenceError(DatabaseError):
         self,
         message: str = "",
         operation: Optional[str] = None,  # "insert", "update", "delete"
-        table: Optional[str] = None,      # "order_parent", "order_child", etc.
+        table: Optional[str] = None,      # "order_parent", "stealth_orders", etc.
         client_order_id: Optional[str] = None,
         *,
         error_type: Optional[str] = None,

@@ -33,7 +33,7 @@ def test_stealth_revealed_order_not_marked_external():
 
     order_engine = OrderEngine(
         orderbook=orderbook,
-        db_module=mock_db_module,
+        parent_persistence=mock_db_module,
         fill_ledger_persistence=MagicMock(),
         event_stream_persistence=MagicMock(),
         cancelled_move_persistence=MagicMock(),
@@ -95,7 +95,6 @@ def test_stealth_revealed_order_not_marked_external():
         "order_base_size": 1.0,
         "start_price": 45000.0,
     })
-    order_engine.child_order_already_exists = MagicMock(return_value=False)
     order_engine.log_message = MagicMock()
     order_engine.apply_position_update = MagicMock()
     order_engine.record_follow_up_order = MagicMock()

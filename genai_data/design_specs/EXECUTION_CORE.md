@@ -3,14 +3,15 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.2 approved 2026-11-28; stages 5.4C.3-5.6 require separate approval |
+| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.3 approved 2026-11-28; stages 5.4C.4-5.6 require separate approval |
 | Checklist or objective | Modular-monolith boundary checklist item 5 |
-| Last evidence review | 2026-11-28, Stage 5.4C.2 implemented and validated from base `40b12815` |
-| Implementation | Stages 5.1-5.4C.2 implemented and validated; stages 5.4C.3-5.6 not started |
+| Last evidence review | 2026-11-28, Stage 5.4C.3 implemented and validated from base `d65040dc` |
+| Implementation | Stages 5.1-5.4C.3 implemented and validated; stages 5.4C.4-5.6 not started |
 
 > This spec records the accepted item-5 design. Current behavior is established
-> only by the implementation mapping and tests below. Approval through 5.4C.2
-> does not authorize stages 5.4C.3-5.6.
+> only by the implementation mapping and tests below. Approval through 5.4C.3
+> does not authorize stages 5.4C.4-5.6 or the separately gated durable
+> follow-up-origination repair identified during 5.4C.3.
 
 ## Problem
 
@@ -37,9 +38,10 @@ rules.
   through one manager-owned deep-detachment path; neither result shares nested
   authoritative dictionaries.
 - `OrderEngine` owns exchange event processing, fills, follow-ups, and
-  parent/child execution behavior. Stage 5.3 removes its dashboard and
-  integration-registry imports; persistence helpers and the external WebSocket
-  implementation remain for later stages.
+  parent/child execution behavior. Stages 5.3 and 5.4C.3 remove its dashboard,
+  integration-registry, and parent/lineage database-module capabilities;
+  partial-fill/hotpoint helpers and the external WebSocket implementation
+  remain for later stages.
 - `RuntimeController.track_admitted_inflight` provides the atomic
   admission-and-registration boundary. Stage 5.2 routes all six supported
   dashboard-originating strategy commands through it under one application
@@ -48,7 +50,7 @@ rules.
   classified locally as originating work.
 - `module_boundaries.toml` now assigns two exact reverse imports to checklist
   item 5. The repository-wide frozen totals are 10 reverse imports, zero
-  cycles, 30 broad capabilities, and seven reflection signatures.
+  cycles, 29 broad capabilities, and seven reflection signatures.
 - Constructor changes are broad even when production wiring is small:
   `OrderEngine` construction appears in 22 Python files and
   `StealthOrderManager` construction appears in 31.
@@ -390,8 +392,9 @@ structural guard; plural audit history still contains both row types.
 
 #### 5.4C Authoritative-owner persistence ports
 
-Status: stages 5.4C.1-5.4C.2 implemented; stages 5.4C.3-5.4C.5 require
-separate operator approval.
+Status: stages 5.4C.1-5.4C.3 implemented; stages 5.4C.4-5.4C.5 require
+separate operator approval. A durability fault exposed during 5.4C.3 also
+requires its own investigation, decision, and approval before 5.4C.4.
 
 Define narrow manager and engine persistence protocols, move their raw SQL and
 module-shaped database access behind the retained database implementation.
@@ -405,7 +408,7 @@ split the work by owner and failure policy:
    manager's raw client.
 3. Move engine parent/lineage persistence behind a typed capability after a
    focused decision on the unused adoption path and ineffective dynamic child
-   duplicate probe.
+   duplicate probe. Implemented.
 4. Move partial-fill progress and match-audit persistence behind a dedicated
    capability without changing their current ordering or fail-soft behavior.
 5. Move optional hotpoint persistence behind its own capability and retire the
@@ -451,6 +454,43 @@ tests with 17 skipped and 11 external tests deselected. Python compilation and
 `git diff --check` passed. Repository-graph build/check reported 461 files,
 8,846 symbols, 1,582 indexed tests, and 192 semantic records with no parse
 findings, fatal errors, or mismatches.
+
+Stage 5.4C.3 introduces the required consumer-owned
+`EngineParentPersistence` protocol. It exposes only the five parent/flat-
+lineage operations the engine uses: point and complete-row reads, parent-row
+insertion, replacement-count increment, and guarded placement/logical status
+projection. `OrderEngine` no longer accepts or stores the `database.order`
+module. `main.py` supplies the same `DatabaseOrderPersistenceAdapter` instance
+used by the other execution persistence ports, and the adapter delegates to
+the canonical helpers with its explicit database client. Existing SQL,
+transaction scope, lock scope, call ordering, memory-before-database behavior,
+return conventions, and failure policies remain unchanged.
+
+The stage also removes the dynamic child-duplicate probe whose backing
+`order_child` implementation no longer existed, the unused child/stealth
+adoption paths that contradicted the flat no-reparenting contract, their
+unsupported operator/manual tools, the phantom `order_child` inspection path,
+and the now-unused `tabulate` dependency. It changes no table, stored row,
+deployment flow, operator protocol, UI, partial-fill behavior, or hotpoint
+behavior. The frozen totals are 10 reverse imports, zero runtime import cycles,
+29 broad capabilities, and seven reflection signatures; the remaining reverse
+imports are intentionally assigned to stages 5.4C.4 and 5.4C.5.
+
+Stage 5.4C.3 validation: the complete local non-external gate passed 1,938
+tests with 17 skipped and 11 external tests deselected. Python compilation,
+`git diff --check`, and repository-graph build/check passed. The graph reports
+455 files, 8,822 symbols, 1,585 indexed tests, and 194 semantic records with no
+parse findings, fatal errors, or mismatches.
+
+Durability checkpoint discovered during 5.4C.3: terminal follow-up claims are
+process-local and generated follow-up IDs do not encode a durable source-event
+identity. A crash/restart or recovered-terminal replay can therefore reach a
+narrow duplicate-origination window. The deleted exact-value lookup was not a
+valid guard: it could suppress a legitimate later move or miss an equivalent
+duplicate, and its table-backed implementation had already been removed. Do
+not restore that lookup. Before stage 5.4C.4, perform a separately approved
+investigation of durable terminal-event identity, uniqueness, atomicity, and
+replay semantics across every follow-up origin.
 
 ### 5.5 WebSocket factory
 

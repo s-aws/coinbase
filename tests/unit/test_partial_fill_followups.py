@@ -70,7 +70,7 @@ def _build_engine_for_partial_fill_tests() -> OrderEngine:
 
     engine = OrderEngine(
         orderbook=orderbook,
-        db_module=db_module,
+        parent_persistence=db_module,
         fill_ledger_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=cancelled_move_persistence,
@@ -386,7 +386,7 @@ def test_create_partial_fill_follow_up_bypasses_replacement_cap():
         "stealth-child-1"
     )
     engine.stealth_order_bridge = stealth_bridge
-    engine.db_module.get_parent_order.return_value = {
+    engine.parent_persistence.get_parent_order.return_value = {
         "target_movement": 0.001,
         "target_movement_type": "P",
     }

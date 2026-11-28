@@ -75,7 +75,7 @@ def _build_engine():
 
     engine = OrderEngine(
         orderbook=orderbook,
-        db_module=db_module,
+        parent_persistence=db_module,
         fill_ledger_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
@@ -146,9 +146,11 @@ def test_parent_row_is_created_before_ws_order_delta_processing():
     assert call_order.index("ensure_parent") < call_order.index("process_delta"), (
         f"ensure_parent must run before process_delta; got {call_order}"
     )
-    engine.db_module.insert_order_parent.assert_called_once()
+    engine.parent_persistence.insert_order_parent.assert_called_once()
     assert (
-        engine.db_module.insert_order_parent.call_args.kwargs["externally_created"]
+        engine.parent_persistence.insert_order_parent.call_args.kwargs[
+            "externally_created"
+        ]
         is True
     )
 
@@ -180,8 +182,8 @@ def test_ensure_is_idempotent_for_already_tracked_orders():
         "filled_size": "0",
     })
 
-    engine.db_module.insert_order_parent.assert_not_called()
-    engine.db_module.get_parent_order.assert_not_called()
+    engine.parent_persistence.insert_order_parent.assert_not_called()
+    engine.parent_persistence.get_parent_order.assert_not_called()
 
 
 @pytest.mark.regression
@@ -191,7 +193,7 @@ def test_ensure_hydrates_from_db_without_inserting_when_row_exists():
     coid = "stealth-already-persisted"
 
     # Stealth order manager already inserted the row at creation time.
-    engine.db_module.get_parent_order = Mock(return_value={
+    engine.parent_persistence.get_parent_order = Mock(return_value={
         "id": 42,
         "client_order_id": coid,
         "target_movement": "0.002",
@@ -211,8 +213,8 @@ def test_ensure_hydrates_from_db_without_inserting_when_row_exists():
         "filled_size": "0",
     })
 
-    engine.db_module.get_parent_order.assert_called_once_with(coid)
-    engine.db_module.insert_order_parent.assert_not_called()
+    engine.parent_persistence.get_parent_order.assert_called_once_with(coid)
+    engine.parent_persistence.insert_order_parent.assert_not_called()
     assert coid in engine.orderbook.parent_order_ids
     assert engine.orderbook.parent_order_ids[coid]["externally_created"] is True
 
@@ -290,7 +292,9 @@ def test_terminal_external_tracking_releases_process_local_state():
         coid,
     )
     assert (
-        engine.db_module.insert_order_parent.call_args.kwargs["externally_created"]
+        engine.parent_persistence.insert_order_parent.call_args.kwargs[
+            "externally_created"
+        ]
         is True
     )
 
@@ -298,7 +302,7 @@ def test_terminal_external_tracking_releases_process_local_state():
 @pytest.mark.regression
 def test_parent_reconciliation_keeps_only_active_external_provenance():
     engine = _build_engine()
-    engine.db_module.get_parent_orders.return_value = [
+    engine.parent_persistence.get_parent_orders.return_value = [
         {
             "id": 1,
             "client_order_id": "active-external",

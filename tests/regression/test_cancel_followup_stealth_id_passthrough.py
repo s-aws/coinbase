@@ -143,21 +143,22 @@ def _wire_cancel_path(
     stealth_bridge.stealth_manager = stealth_manager
     engine.stealth_order_bridge = stealth_bridge
 
-    # compute_order_template / child_order_already_exists / etc.
+    # Follow-up template and lineage resolution.
     engine.compute_order_template = Mock(return_value={
         "product_id": "BIP-20DEC30-CDE",
         "side": "SELL",
         "order_base_size": 10.0,
         "start_price": 80355.0,
     })
-    engine.child_order_already_exists = Mock(return_value=False)
     engine.resolve_parent_client_order_id = Mock(
         return_value=(False, stealth_root_id)
     )
     engine.register_child_order = Mock()
 
     # DB lookups used in the branch.
-    engine.db_module.get_parent_order = Mock(return_value=parent_db_row)
+    engine.parent_persistence.get_parent_order = Mock(
+        return_value=parent_db_row
+    )
 
     return stealth_bridge, stealth_record
 

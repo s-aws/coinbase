@@ -53,7 +53,6 @@ def main() -> int:
     tables = [
         "stealth_orders",
         "order_parent",
-        "order_child",
         "fill_ledger",
         "order_event_stream",
         "stealth_order_snapshots",
@@ -105,18 +104,6 @@ def main() -> int:
         """,
         (client_order_id,),
     )
-
-    child_rows = []
-    if existing_tables["order_child"]:
-        child_rows = db.execute_query(
-            """
-            SELECT *
-            FROM order_child
-            WHERE client_order_id = %s OR parent_client_order_id = %s
-            ORDER BY created_at ASC
-            """,
-            (client_order_id, client_order_id),
-        )
 
     fill_rows = []
     if existing_tables["fill_ledger"]:
@@ -173,7 +160,6 @@ def main() -> int:
 
     _print_section("stealth_orders", stealth_rows)
     _print_section("order_parent", parent_rows)
-    _print_section("order_child", child_rows)
     _print_section("fill_ledger", fill_rows)
     _print_section("order_event_stream", event_rows)
     _print_section("stealth_order_snapshots", snapshot_rows)
