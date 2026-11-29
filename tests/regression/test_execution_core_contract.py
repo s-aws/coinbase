@@ -618,16 +618,37 @@ def test_main_composes_one_execution_core_from_existing_owners(
 
 def test_dashboard_command_transport_has_no_owner_reach_through() -> None:
     source = inspect.getsource(dashboard_server)
-    signature = inspect.signature(
+    transport_signature = inspect.signature(
         dashboard_server.OperatorWebSocketTransport
     )
+    projection_signature = inspect.signature(
+        dashboard_server.DashboardExecutionProjectionSink
+    )
 
-    assert "orderbook" not in signature.parameters
-    assert "stealth_order_bridge" not in source
-    assert "database.order" not in source
-    assert "get_runtime_controller" not in source
-    assert "._creation_lock" not in source
-    assert "._placed_order_index" not in source
+    assert tuple(transport_signature.parameters) == (
+        "execution_core",
+        "operator_projection",
+        "host",
+        "port",
+        "state_publish_interval_seconds",
+    )
+    assert tuple(projection_signature.parameters) == ("publisher",)
+
+    forbidden_owner_reach_through = (
+        "orderbook",
+        "stealth_manager",
+        "stealth_order_bridge",
+        "runtime_controller",
+        "get_runtime_controller",
+        "rest_client",
+        "database.order",
+        "DB_CLIENT",
+        "db_module",
+        "._creation_lock",
+        "._placed_order_index",
+    )
+    for forbidden_name in forbidden_owner_reach_through:
+        assert forbidden_name not in source
 
 
 def test_dashboard_projection_adapter_updates_composed_store(

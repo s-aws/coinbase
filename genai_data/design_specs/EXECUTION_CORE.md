@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5, 5.5, 5.6, and 7.1-7.3 approved 2026-11-29 |
-| Checklist or objective | Modular-monolith boundary checklist item 5 plus item-7 read and command slices |
-| Last evidence review | 2026-11-29, Stage 7.3 operator listener/session/fanout ownership, startup failure, shutdown ordering, capability narrowing, and lifecycle coverage reviewed against the current worktree |
-| Implementation | Stages 5.1-5.6 and 7.1-7.3 implemented; checklist item 5 complete; item 7 remains open only for Stage 7.4 closeout |
+| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5, 5.5, 5.6, and 7.1-7.4 approved 2026-11-29 |
+| Checklist or objective | Modular-monolith boundary checklist items 5 and 7 |
+| Last evidence review | 2026-11-29, Stage 7.4 production caller, capability, protocol, lifecycle, test, documentation, and graph closeout review |
+| Implementation | Stages 5.1-5.6 and 7.1-7.4 complete; checklist items 5 and 7 complete |
 
 > This spec records the implemented item-5 design. Current behavior is
 > established only by the implementation mapping and tests below. The
@@ -658,8 +658,9 @@ creating a second implementation. Remove retired debt entries and reconcile
 tests, living documentation, design status, and graph evidence.
 
 Primary blast radius: `order.py`, legacy/manual consumers, boundary tests,
-documentation, and generated/curated graph artifacts. Systematic dashboard
-handler extraction remains item 7.
+documentation, and generated/curated graph artifacts. The dashboard handler
+boundary review was deferred to item 7; Stages 7.1-7.4 later completed the
+authority separation without a cosmetic file split.
 
 ## Acceptance Criteria
 
@@ -952,7 +953,7 @@ Stage 5.6 adds:
 - one narrow detached product-metadata reader for optional price camouflage,
   replacing the adapter's reach-through to `bridge.stealth_manager`;
 - removal of the dashboard's hidden compatibility-registration side effect
-  while retaining its separately reviewed handler bridge for item 7;
+  while retaining its handler bridge for the later item-7 review;
 - preservation of legacy request translation, span normalization, deprecation
   warnings, success/error response shaping, and fail-soft camouflage; and
 - removal of two obsolete `genai_tools` diagnostics that either attempted live
@@ -1051,8 +1052,8 @@ Stage 7.2 is implemented as the approved operator-command boundary:
 The known pre-reveal cancel/parent-projection hazard is not hidden inside this
 boundary change; it remains a separately tracked cancellation issue. Stage 7.2
 retires both item-7 persistence import debts and deletes the obsolete dashboard
-CRUD repository, but checklist item 7 remains open for Stage 7.3 transport
-instance ownership and Stage 7.4 closeout.
+CRUD repository. At that checkpoint, checklist item 7 remained open for Stage
+7.3 transport instance ownership and Stage 7.4 closeout.
 
 Validation evidence: the complete local non-external gate passed 1,949 tests
 with 17 skipped and 11 external tests deselected. The cancellation publication,
@@ -1099,8 +1100,38 @@ with 17 skipped and 11 external tests deselected. Changed-source compilation,
 schema parsing, diff validation, living documentation, and repository-graph
 evidence are reconciled in the same change.
 
-Stage 7.4 remains the separately gated checklist closeout; Stage 7.3 does not
-authorize that next stage.
+## Stage 7.4 - Item-7 Boundary Closeout
+
+Stage 7.4 closes checklist item 7 without changing runtime behavior:
+
+- A focused review confirmed that `main.py` is the only production constructor
+  of `OperatorWebSocketTransport`; stress harnesses and tests construct isolated
+  non-production instances.
+- All 18 operator methods remain equal across `OperatorRpcMethod`, the
+  executable schema, and the immutable dispatch map. Mutations and lifecycle
+  controls cross typed `ExecutionCore` methods; operator reads use the
+  owner-backed `OperatorProjectionStore`.
+- The existing architectural regression now freezes the transport's exact
+  constructor capabilities and the projection wrapper's single publisher
+  capability. Known bridge, manager, persistence, orderbook, REST-client, and
+  runtime-controller reach-through names remain forbidden.
+- The executable module contract retains an empty item-7 import-debt group and
+  no runtime import cycle. Physical extraction of JSON-RPC handlers would add
+  file churn without moving application authority and is not part of the
+  boundary.
+- Repository-graph startup ordering now names
+  `OperatorWebSocketTransport.start` rather than the removed module helper.
+
+The unused position projection is deferred to the future operator-console
+review because neither retained client consumes it. Local-only pre-reveal
+cancellation parent-projection drift remains a separate lifecycle fault;
+authentication remains console/deployment work; and durable operator/audit
+events remain checklist item 9.
+
+Stage 7.4 validation: the complete local non-external gate passed 1,952 tests
+with 17 skipped and 11 external tests deselected. Changed-Python compilation,
+diff validation, living documentation, and repository-graph build/check are
+reconciled in the same change. Checklist item 7 is complete.
 
 Relevant current navigation:
 

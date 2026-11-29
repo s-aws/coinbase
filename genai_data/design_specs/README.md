@@ -34,7 +34,7 @@ stage.
 
 | Spec | Status | Scope | Read when |
 |---|---|---|---|
-| [Execution Core](EXECUTION_CORE.md) | `IMPLEMENTED` | Checklist item 5 complete; item-7 truthful-read, typed-command, and instance-owned transport Stages 7.1-7.3 complete | Reviewing commands, queries, execution ownership, exact fill authority, dependency inversion, or future dashboard/CLI command paths |
+| [Execution Core](EXECUTION_CORE.md) | `IMPLEMENTED` | Checklist items 5 and 7 complete; transport-neutral commands, owner-backed reads, and instance-owned operator transport | Reviewing commands, queries, execution ownership, exact fill authority, dependency inversion, or future dashboard/CLI command paths |
 | [Terminal Follow-Up Origination](TERMINAL_FOLLOW_UP_ORIGINATION.md) | `IMPLEMENTED` | Restart-idempotent terminal decisions plus atomic managed-child, flat-lineage, and cancellation-budget commit | Reviewing filled/cancelled follow-up identity, replay, cap concurrency, or recovery |
 | [Operator Console](OPERATOR_CONSOLE.md) | `ACCEPTED` | Stage 1 JSON-RPC, Stage 2A schema, and prerequisite application boundary implemented; no remaining console stage is active | Reviewing operator UI, protocol, frontend tooling, static delivery, or deployment prerequisites |
 | [Operator Protocol](OPERATOR_PROTOCOL.md) | `IMPLEMENTED` | Stage 1 framing, Stage 2A bidirectional contracts, and Stage 7.2 clean typed-command surface | Reviewing operator wire framing, method dispatch, identifiers, errors, results, notifications, or backup versions |

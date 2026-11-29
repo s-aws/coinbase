@@ -158,6 +158,17 @@ keeps ingress alive through `DRAINING`, then stops and joins the transport after
 `STOPPED`; listener bind failure aborts startup. This changes ownership without
 adding an import edge, broad constructor capability, or reflection signature,
 so the frozen debt sets and totals remain unchanged.
+Stage 7.4 closes checklist item 7 after a focused production-object-graph and
+caller audit. The existing regression contract now freezes the transport's
+exact `ExecutionCore`/`OperatorProjectionStore` plus listener-setting
+constructor surface and the projection wrapper's single publisher capability.
+The empty item-7 import group remains a permanent sentinel. No handler split or
+runtime behavior change is required: `dashboard_server.py` is one inbound
+transport/serialization adapter, while application authority remains behind
+the typed core and owner-backed projection. The unused position projection,
+local-only cancellation parent-projection drift, authentication, and durable
+operator auditing remain separately tracked concerns rather than hidden
+prerequisites for this dependency-boundary closeout.
 The separately approved terminal-follow-up checkpoint adds required
 `TerminalFollowUpPersistence` to `OrderEngine` and `StealthOrderManager`. The
 consumer-owned protocol and typed domain records stay in the execution/domain
@@ -218,8 +229,8 @@ checklist item expected to retire them:
 
 - item 6: empty after Stage 6.2 extracted public-feed ownership; retained as a
   regression sentinel;
-- item 7: empty after Stage 7.2 moved reads and commands behind explicit
-  application boundaries; retained as a regression sentinel;
+- item 7: complete after Stages 7.1-7.4; its debt group is empty and retained as
+  a regression sentinel;
 - item 8: reconciliation directly constructing persistence access.
 
 Allowed-direction edges may be added without expanding architectural debt.

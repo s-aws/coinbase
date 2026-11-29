@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core Stages 7.2-7.3 approved 2026-11-29 |
+| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29 |
 | Checklist or objective | Replace the experimental browser UIs after the application command boundary is stable |
-| Last evidence review | 2026-11-29, current worktree after instance-owned operator transport |
-| Implementation | Stage 1 protocol normalization, Stage 2A schema completeness, and prerequisite Execution Core Stages 7.1-7.3 implemented; Stage 2B and console stages 3-6 not started |
+| Last evidence review | 2026-11-29, current worktree after Execution Core item-7 boundary closeout |
+| Implementation | Stage 1 protocol normalization and Stage 2A schema completeness implemented; prerequisite Execution Core checklist item 7 complete; Stage 2B and console stages 3-6 not started |
 
 > `ACCEPTED` records the reviewed target between implementation stages. Stages
 > 1 and 2A are complete; no remaining stage is active. The current HTML
