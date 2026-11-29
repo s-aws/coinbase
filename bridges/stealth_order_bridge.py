@@ -2176,6 +2176,11 @@ class StealthOrderBridge:
             }
         
         return all_orders
+
+    def get_stealth_order_projection(self) -> Dict[str, Dict[str, Any]]:
+        """Return the manager-owned enriched operator read projection."""
+
+        return self.stealth_manager.snapshot_stealth_order_projection()
     
     def create_stealth_order(
         self,

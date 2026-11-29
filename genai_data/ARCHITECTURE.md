@@ -794,11 +794,12 @@ daemon thread inside the canonical process. `main()` reads
 `DASHBOARD_SERVER_HOST` (falling back to `HOSTNAME`, then `localhost`) and
 integer `DASHBOARD_SERVER_PORT` (default `8765`) and passes both explicitly to
 `start_dashboard_server()`. The transport imports passively and receives the
-shared `OrderBook`, state-publish interval, `ExecutionCore`, and retained
-handler bridge from the composition root; it no longer configures `order.py`
-as a side effect. Direct script execution exits with `python -m main`
-guidance. Browser clients choose their own endpoints; changing the listener
-does not reconfigure clients or serve HTML. See
+shared `OrderBook`, state-publish interval, `ExecutionCore`, instance-owned
+`OperatorProjectionStore`, and retained handler bridge from the composition
+root; it no longer configures `order.py` as a side effect. Direct script
+execution exits with `python -m main` guidance. Browser clients choose their
+own endpoints; changing the listener does not reconfigure clients or serve
+HTML. See
 `CONFIGURATION.md` for the endpoint matrix and local-only binding guidance.
 
 `dashboard_server.py` accepts only the methods declared by
@@ -819,7 +820,16 @@ Their approved replacement is the not-yet-implemented unified TypeScript/Vite
 console in `design_specs/OPERATOR_CONSOLE.md`.
 
 Publication model:
-- shared in-memory `engine_state`;
+- one instance-owned operator projection store retains only bounded direct
+  order, position, engine-status, and log presentation state;
+- every runtime/bootstrap/list/export/catch-up/periodic stealth publication
+  reads a fresh detached manager-owned snapshot through `ExecutionCore`;
+- the manager enriches that snapshot with one bulk parent read through its
+  injected persistence port, after releasing its cache lock; parent-read
+  failure returns the usable manager snapshot without enrichment;
+- market metrics are read fresh from the composed tracker, and products come
+  from the runtime catalog selected during startup rather than rereading
+  `products.json` per request;
 - `v1.projection.runtime` and `v1.projection.stealth_orders` notifications;
 - `v1.market.ticker` and `v1.market.spread_snapshot` notifications; and
 - JSON-safe serialization for Decimal/datetime payloads.
@@ -827,8 +837,11 @@ Publication model:
 Client registration sends no uncorrelated fragments. The required
 `v1.session.bootstrap` response supplies initial runtime, products,
 capabilities, dashboard state, and enriched stealth projection before clients
-enable mutations. Batches and client notifications are unsupported. The API
-remains unauthenticated and loopback-only in supported deployment.
+enable mutations. Because bridge hydration precedes dashboard exposure and the
+bootstrap reads the manager directly, there is no startup interval in which a
+separate dashboard stealth cache can report an empty set. Batches and client
+notifications are unsupported. The API remains unauthenticated and
+loopback-only in supported deployment.
 
 ## Optional Cross-Venue Intelligence
 

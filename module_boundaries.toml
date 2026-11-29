@@ -22,6 +22,7 @@ runtime_root_modules = [
     "dashboard_server",
     "logging_service",
     "main",
+    "operator_projection",
     "order",
 ]
 
@@ -68,6 +69,7 @@ reflection_debt = [
 "main" = "composition"
 "configuration" = "composition"
 "dashboard_server" = "operator"
+"operator_projection" = "operator"
 "order" = "operator"
 "logging_service" = "logging"
 "operator_api" = "operator"

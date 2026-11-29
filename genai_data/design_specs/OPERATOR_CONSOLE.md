@@ -5,7 +5,7 @@
 | Status | `ACCEPTED` |
 | Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27 |
 | Checklist or objective | Replace the experimental browser UIs after the application command boundary is stable |
-| Last evidence review | 2026-11-27, current worktree |
+| Last evidence review | 2026-11-29, current worktree |
 | Implementation | Stage 1 protocol normalization and Stage 2A schema completeness implemented; Stage 2B and stages 3-6 not started |
 
 > `ACCEPTED` records the reviewed target between implementation stages. Stages
@@ -31,8 +31,10 @@ would not meet that requirement.
 ## Evidence From the Current Checkout
 
 - `dashboard_server.py` remains an embedded, unauthenticated WebSocket
-  transport and mixed command/projection adapter, but Stage 1 gives it one
-  explicit versioned JSON-RPC dispatch boundary.
+  transport and mixed command adapter, but Stage 1 gives it one explicit
+  versioned JSON-RPC dispatch boundary. Stage 7.1 moved bounded read state and
+  fresh owner reads into an instance-owned `OperatorProjectionStore`; session,
+  fanout, and several mutation handlers remain transport globals.
 - `ui_stealth_orders_manager.html` and `ui_order_span_builder.html` are the only
   retained browser clients. Both are standalone HTML/JavaScript prototypes.
 - The repository currently has no `package.json`, lockfile, pinned Node

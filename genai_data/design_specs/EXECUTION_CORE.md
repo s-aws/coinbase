@@ -972,11 +972,46 @@ and `git diff --check` passed. Repository-graph build/check reported 429 files,
 8,812 symbols, 1,536 indexed tests, and 201 semantic records with no parse
 findings, fatal errors, or mismatches.
 
+## Stage 7.1 - Truthful Operator Read Projections
+
+Stage 7.1 is implemented as the first approved operator-boundary slice:
+
+- `main.py` composes one `OperatorProjectionStore` from the shared
+  `ExecutionCore`, startup-selected runtime product catalog, and market-metrics
+  tracker. The dashboard projection sink receives that instance explicitly.
+- The store owns only bounded direct-order, position, engine-status, and log
+  presentation state. It never retains stealth orders or market metrics as a
+  second authority.
+- `StealthOrderManager.snapshot_stealth_order_projection()` first detaches and
+  JSON-normalizes its cache, then performs one bulk canonical-root read through
+  injected `StealthParentPersistence`. It holds no manager cache lock during
+  database I/O and returns the usable manager snapshot if enrichment fails.
+- `StealthOrderBridge` and `ExecutionCore` expose that detached read capability.
+  Bootstrap, list, export, catch-up, requested, runtime, and periodic
+  publications all use the same path. Bootstrap performs one stealth read and
+  reuses it in both response locations.
+- Operator products come from the live-or-fallback catalog already selected by
+  startup; request handling no longer rereads `products.json`.
+- The 30-second loop remains only a safety publication cadence. It does not
+  hydrate or own state.
+
+Wire shapes, response ordering, the bootstrap notification barrier, bounded
+fanout, and all mutation behavior remain unchanged. The retained HTML pages
+are feature inventory for the planned redesign, not architectural authority.
+In particular, this stage does not endorse or preserve generic parent CRUD.
+
+Stage 7.1 does not complete checklist item 7. Typed command migration, removal
+of generic parent update behavior, and instance-owned WebSocket transport are
+separate Stages 7.2 and 7.3. The two item-7 persistence import debts therefore
+remain frozen until those mutation handlers move behind explicit application
+commands.
+
 Relevant current navigation:
 
 - `genai_data/MODULE_DEPENDENCIES.md`
 - `module_boundaries.toml`
 - `core/execution_core.py::ExecutionCore`
+- `operator_projection.py::OperatorProjectionStore`
 - `main.py::build_application_runtime`
 - `core/runtime_controller.py::RuntimeController.track_admitted_inflight`
 - `core/stealth_order_manager.py::StealthOrderManager.create_stealth_order`

@@ -2,7 +2,6 @@
 
 import asyncio
 from contextlib import nullcontext
-from copy import deepcopy
 import json
 from threading import RLock
 from types import SimpleNamespace
@@ -68,10 +67,8 @@ def command_case(monkeypatch):
     controller.is_admitting.return_value = False
     controller.track_inflight.side_effect = lambda *_: nullcontext()
     websocket = Mock(send=AsyncMock())
-    cache = {"stealth_orders": deepcopy(orders)}
     clear = Mock(return_value={"success": True, "rows_deleted": 1, "message": "Cleared"})
     monkeypatch.setattr(dashboard_server, "stealth_order_bridge", bridge)
-    monkeypatch.setattr(dashboard_server, "engine_state", cache)
     monkeypatch.setattr(dashboard_server, "connected_clients", {websocket})
     monkeypatch.setattr(dashboard_server, "get_runtime_controller", lambda: controller)
     monkeypatch.setattr(dashboard_server, "add_log_entry", Mock())
@@ -91,7 +88,7 @@ def command_case(monkeypatch):
         return json.loads(websocket.send.await_args_list[-1].args[0])
 
     return SimpleNamespace(order=order, orders=orders, manager=manager, bridge=bridge,
-                           cache=cache, clear=clear, invoke=invoke)
+                           clear=clear, invoke=invoke)
 
 
 def test_managed_cancel_routes_to_bridge_and_reports_pending_while_paused(command_case):
@@ -107,7 +104,6 @@ def test_managed_cancel_routes_to_bridge_and_reports_pending_while_paused(comman
     assert response["exchange_cancel_pending"] is True
     assert response["order"]["client_order_id"] == SID
     assert "stealth_order_id" not in response["order"]
-    assert case.order == case.cache["stealth_orders"][SID]
     assert response["order"]["status"] == StealthOrderStatus.CANCELLED.value
     assert "pending" in response["message"].lower()
 

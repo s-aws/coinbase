@@ -97,6 +97,15 @@ def test_order_engine_parent_persistence_surface_is_explicit_and_flat() -> None:
 
 def _manager_with_nested_orders() -> StealthOrderManager:
     manager = object.__new__(StealthOrderManager)
+    parent_persistence = Mock(name="parent_persistence")
+    parent_persistence.get_parent_orders_by_client_ids.return_value = [{
+        "client_order_id": ROOT_CLIENT_ORDER_ID,
+        "target_movement": 0.01,
+        "target_movement_type": TargetMovementType.PERCENTAGE.value,
+        "max_order_replacement": 4,
+    }]
+    manager._stealth_parent_persistence = parent_persistence
+    manager.logger = Mock(name="manager_logger")
     manager.in_memory_orders = {
         ROOT_CLIENT_ORDER_ID: {
             "stealth_order_id": ROOT_CLIENT_ORDER_ID,
@@ -230,6 +239,28 @@ def test_serializable_orders_are_detached_from_authoritative_state() -> None:
     assert authoritative["revealed_orders"][0]["metadata"]["attempt"] == 1
 
 
+def test_operator_projection_routes_through_execution_core_and_is_detached() -> None:
+    manager = _manager_with_nested_orders()
+    bridge = _bridge_for(manager)
+    execution_core = ExecutionCore(
+        runtime_controller=_RuntimeLifecycleStub(),
+        stealth_commands=bridge,
+        stealth_queries=bridge,
+    )
+
+    projection = execution_core.snapshot_stealth_order_projection()
+
+    assert projection[ROOT_CLIENT_ORDER_ID]["target_movement"] == 0.01
+    assert projection[ROOT_CLIENT_ORDER_ID]["max_order_replacements"] == 4
+    manager._stealth_parent_persistence.get_parent_orders_by_client_ids.assert_called_once_with(
+        (ROOT_CLIENT_ORDER_ID, SECOND_CLIENT_ORDER_ID)
+    )
+    projection[ROOT_CLIENT_ORDER_ID]["max_order_replacements"] = 99
+    assert "max_order_replacements" not in manager.in_memory_orders[
+        ROOT_CLIENT_ORDER_ID
+    ]
+
+
 def test_main_composes_one_execution_core_from_existing_owners(
     monkeypatch,
 ) -> None:
@@ -247,6 +278,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
     placement_hooks = object()
     stealth_lifecycle_hooks = object()
     projection_sink = object()
+    operator_projection = Mock(name="operator_projection")
+    operator_projection_factory = Mock(
+        name="OperatorProjectionStore",
+        return_value=operator_projection,
+    )
     manager_factory = Mock(
         name="StealthOrderManager",
         return_value=manager,
@@ -381,6 +417,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
     )
     monkeypatch.setattr(
         main,
+        "OperatorProjectionStore",
+        operator_projection_factory,
+    )
+    monkeypatch.setattr(
+        main,
         "fetch_futures_positions",
         fetch_futures_positions,
     )
@@ -416,7 +457,16 @@ def test_main_composes_one_execution_core_from_existing_owners(
 
     runtime = main.build_application_runtime(settings)
 
-    projection_sink_factory.assert_called_once_with()
+    operator_projection_factory.assert_called_once_with(
+        stealth_reader=execution_core,
+        product_catalog={
+            "derivatives": [],
+            "spot": [],
+            "metadata": {},
+        },
+        market_metrics_reader=market_metrics_tracker,
+    )
+    projection_sink_factory.assert_called_once_with(operator_projection)
     persistence_factory.assert_called_once_with(db_client)
     market_data_persistence_factory.assert_called_once_with(db_client)
     market_metrics_tracker_factory.assert_called_once_with()
@@ -503,6 +553,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
         stealth_queries=bridge,
     )
     assert runtime.execution_core is execution_core
+    assert runtime.operator_projection is operator_projection
     assert runtime.controller is controller
     assert runtime.stealth_bridge is bridge
     assert runtime.public_market_data is public_market_data
@@ -511,15 +562,15 @@ def test_main_composes_one_execution_core_from_existing_owners(
     configure_dashboard.assert_called_once_with(
         orderbook=orderbook,
         execution_core=execution_core,
+        operator_projection=operator_projection,
         state_publish_interval_seconds=1.0,
-        market_metrics_reader=public_market_data.snapshot_metrics,
     )
 
 
 def test_main_configures_dashboard_and_order_adapters(monkeypatch) -> None:
     orderbook = Mock(name="orderbook")
     execution_core = Mock(name="execution_core")
-    market_metrics_reader = Mock(name="market_metrics_reader")
+    operator_projection = Mock(name="operator_projection")
     configure_dashboard = Mock(name="configure_dashboard")
     configure_order = Mock(name="configure_order")
     monkeypatch.setattr(
@@ -536,15 +587,15 @@ def test_main_configures_dashboard_and_order_adapters(monkeypatch) -> None:
     main.configure_runtime_dependencies(
         orderbook=orderbook,
         execution_core=execution_core,
+        operator_projection=operator_projection,
         state_publish_interval_seconds=0.5,
-        market_metrics_reader=market_metrics_reader,
     )
 
     configure_dashboard.assert_called_once_with(
         orderbook=orderbook,
         execution_core=execution_core,
+        operator_projection=operator_projection,
         state_publish_interval_seconds=0.5,
-        market_metrics_reader=market_metrics_reader,
     )
     configure_order.assert_called_once_with(
         execution_core=execution_core,
@@ -552,22 +603,17 @@ def test_main_configures_dashboard_and_order_adapters(monkeypatch) -> None:
     )
 
 
-def test_dashboard_projection_adapter_uses_existing_publishers(
+def test_dashboard_projection_adapter_updates_composed_store(
     monkeypatch,
 ) -> None:
-    update_order = Mock()
-    update_position = Mock()
-    update_status = Mock()
-    add_log = Mock()
+    projection = Mock(name="operator_projection")
+    trigger = Mock()
     publish_ticker = Mock()
     record_spread = Mock()
-    monkeypatch.setattr(dashboard_server, "update_order", update_order)
-    monkeypatch.setattr(dashboard_server, "update_position", update_position)
-    monkeypatch.setattr(dashboard_server, "update_engine_status", update_status)
-    monkeypatch.setattr(dashboard_server, "add_log_entry", add_log)
+    monkeypatch.setattr(dashboard_server, "_trigger_broadcast", trigger)
     monkeypatch.setattr(dashboard_server, "broadcast_ticker", publish_ticker)
     monkeypatch.setattr(dashboard_server, "record_spread_tick", record_spread)
-    sink = dashboard_server.DashboardExecutionProjectionSink()
+    sink = dashboard_server.DashboardExecutionProjectionSink(projection)
 
     sink.publish_order_update("client-order", {"status": "OPEN"})
     sink.publish_position_update("BTC-USD", {"amount": 1.0})
@@ -576,17 +622,21 @@ def test_dashboard_projection_adapter_uses_existing_publishers(
     sink.publish_ticker("BTC-USD", 100.0, 95.0, "2026-11-27T00:00:00Z")
     sink.record_spread("BTC-USD", 99.0, 101.0)
 
-    update_order.assert_called_once_with(
+    projection.update_order.assert_called_once_with(
         "client-order",
         {"status": "OPEN"},
     )
-    update_position.assert_called_once_with("BTC-USD", {"amount": 1.0})
-    update_status.assert_called_once_with({"running": True})
-    add_log.assert_called_once_with(
+    projection.update_position.assert_called_once_with(
+        "BTC-USD",
+        {"amount": 1.0},
+    )
+    projection.update_engine_status.assert_called_once_with({"running": True})
+    projection.add_log_entry.assert_called_once_with(
         "INFO",
         "ready",
         {"phase": "startup"},
     )
+    assert trigger.call_count == 4
     publish_ticker.assert_called_once_with(
         "BTC-USD",
         100.0,

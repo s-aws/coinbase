@@ -319,6 +319,11 @@ class StealthParentPersistence(Protocol):
         client_order_id: str,
     ) -> Optional[Mapping[str, Any]]: ...
 
+    def get_parent_orders_by_client_ids(
+        self,
+        client_order_ids: Sequence[str],
+    ) -> List[Mapping[str, Any]]: ...
+
     def insert_order_parent(
         self,
         *,

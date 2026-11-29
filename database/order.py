@@ -1352,8 +1352,14 @@ def get_parent_orders(
 
 def get_parent_orders_by_client_ids(
     client_order_ids: Sequence[str],
+    *,
+    db_client: Optional[PostgresDB] = None,
 ) -> List[Dict[str, Any]]:
-    """Retrieve a bounded set of parent rows in one database round trip."""
+    """Retrieve a bounded set of parent rows in one database round trip.
+
+    ``db_client`` is explicit for composed persistence adapters and defaults to
+    the compatibility module client for retained callers.
+    """
 
     unique_ids = list(dict.fromkeys(
         client_order_id
@@ -1364,7 +1370,8 @@ def get_parent_orders_by_client_ids(
         return []
 
     query = "SELECT * FROM order_parent WHERE client_order_id = ANY(%s)"
-    return DB_CLIENT.execute_query(query, (unique_ids,))
+    client = db_client if db_client is not None else DB_CLIENT
+    return client.execute_query(query, (unique_ids,))
 
 
 def get_parent_order(

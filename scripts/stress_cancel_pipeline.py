@@ -109,7 +109,7 @@ from integration.websocket_hooks import WebSocketHookRegistry  # noqa: E402
 from scripts.stress_cancel_burst import (  # noqa: E402
     FastDashboardClient,
     _current_rss_bytes,
-    _fresh_dashboard_state,
+    _fresh_operator_projection,
     _open_fd_count,
     _positive_float,
     _positive_int,
@@ -203,7 +203,9 @@ def build_pipeline_engine(
         max_workers=max_workers,
         queue_maxsize=queue_maxsize,
         websocket_hooks=WebSocketHookRegistry(),
-        projection_sink=dashboard_server.DashboardExecutionProjectionSink(),
+        projection_sink=dashboard_server.DashboardExecutionProjectionSink(
+            dashboard_server._require_operator_projection()
+        ),
     )
     engine.logging_flags = {key: False for key in engine.logging_flags}
     return engine, pipeline_orderbook
@@ -373,7 +375,8 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
     initialize_database_schema()
 
     client = FastDashboardClient()
-    dashboard_server.engine_state = _fresh_dashboard_state()
+    projection = _fresh_operator_projection()
+    dashboard_server.OPERATOR_PROJECTION = projection
     dashboard_server.connected_clients = {client}
     dashboard_server.server_event_loop = asyncio.get_running_loop()
     dashboard_server._state_publish_scheduled = False
@@ -467,7 +470,9 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
         total_orders = args.warmup_orders + args.orders_per_batch * args.batches
         measured_cancellations = args.orders_per_batch * args.batches
         dashboard_bytes = client.bytes_sent - bytes_before
-        retained_orders = len(dashboard_server.engine_state["orders"])
+        retained_orders = len(
+            projection.snapshot_state(stealth_orders={})["orders"]
+        )
         expected_retained_orders = 0
         current_task = asyncio.current_task()
         pending_tasks = sum(

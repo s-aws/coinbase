@@ -28,6 +28,11 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 import dashboard_server  # noqa: E402
 from core.enums import OrderStatus  # noqa: E402
+from operator_projection import (  # noqa: E402
+    MAX_OPERATOR_LOGS,
+    MAX_TERMINAL_OPERATOR_ORDERS,
+    OperatorProjectionStore,
+)
 
 
 MIB = 1024 * 1024
@@ -50,15 +55,22 @@ class FastDashboardClient:
         self.closed = True
 
 
-def _fresh_dashboard_state() -> dict[str, Any]:
-    return {
-        "orders": {},
-        "positions": {},
-        "stealth_orders": {},
-        "engine_status": {},
-        "logs": [],
-        "market_metrics": {},
-    }
+class _EmptyStealthProjectionReader:
+    def snapshot_stealth_order_projection(self) -> dict[str, dict[str, Any]]:
+        return {}
+
+
+class _EmptyMarketMetricsReader:
+    def snapshot(self) -> dict[str, Any]:
+        return {}
+
+
+def _fresh_operator_projection() -> OperatorProjectionStore:
+    return OperatorProjectionStore(
+        stealth_reader=_EmptyStealthProjectionReader(),
+        product_catalog={},
+        market_metrics_reader=_EmptyMarketMetricsReader(),
+    )
 
 
 def _current_rss_bytes() -> int:
@@ -151,7 +163,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
     client = FastDashboardClient()
-    dashboard_server.engine_state = _fresh_dashboard_state()
+    projection = _fresh_operator_projection()
+    dashboard_server.OPERATOR_PROJECTION = projection
     dashboard_server.connected_clients = {client}
     dashboard_server.server_event_loop = asyncio.get_running_loop()
     dashboard_server._state_publish_scheduled = False
@@ -163,7 +176,7 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
     # taking the baseline. Measured batches then replace an equal-size working
     # set instead of confusing normal one-time allocation with a leak.
     warmup_batches = (
-        dashboard_server._MAX_TERMINAL_DASHBOARD_ORDERS
+        MAX_TERMINAL_OPERATOR_ORDERS
         + args.orders_per_batch
         - 1
     ) // args.orders_per_batch
@@ -203,11 +216,12 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
         for task in asyncio.all_tasks()
         if task is not current_task and not task.done()
     )
-    retained_orders = len(dashboard_server.engine_state["orders"])
-    retained_logs = len(dashboard_server.engine_state["logs"])
+    state = projection.snapshot_state(stealth_orders={})
+    retained_orders = len(state["orders"])
+    retained_logs = len(state["logs"])
     publisher_messages = client.messages_sent - messages_before
 
-    expected_orders = dashboard_server._MAX_TERMINAL_DASHBOARD_ORDERS
+    expected_orders = MAX_TERMINAL_OPERATOR_ORDERS
     rss_growth = max(0, rss_after - rss_before)
     traced_growth = max(0, traced_after - traced_before)
     traced_peak_growth = max(0, traced_peak - traced_before)
@@ -224,7 +238,7 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
         "fd_growth": 0,
         "publisher_messages": args.batches,
         "retained_orders": expected_orders,
-        "retained_logs": dashboard_server.max_logs,
+        "retained_logs": MAX_OPERATOR_LOGS,
     }
     measurements = {
         "wall_seconds": wall_seconds,

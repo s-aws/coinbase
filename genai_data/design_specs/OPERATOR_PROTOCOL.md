@@ -5,8 +5,8 @@
 | Status | `IMPLEMENTED` |
 | Operator approval | Stage 1, Stage 2A, and outbound bootstrap notification barrier approved 2026-11-27 |
 | Checklist or objective | Normalize the operator transport and complete its bidirectional schema before TypeScript generation |
-| Last evidence review | 2026-11-27, current worktree |
-| Implementation | Stage 1 framing, Stage 2A bidirectional contracts and producer validation, plus response-first bootstrap notification gating and catch-up implemented and validated |
+| Last evidence review | 2026-11-29, current worktree |
+| Implementation | Stage 1 framing, Stage 2A bidirectional contracts and producer validation, response-first bootstrap notification gating, catch-up, and Stage 7.1 truthful read projections implemented |
 
 ## Decision
 
@@ -28,6 +28,7 @@ supplied create `client_order_id` retain their own contracts.
 | Executable wire, method-param/result, and notification schema | `operator_api/schema.json` |
 | Decode, inbound validation, method-correlated result validation, and framing | `operator_api/protocol.py` |
 | Explicit application dispatch and projection publication | `dashboard_server.py` |
+| Bounded operator state and fresh stealth/metrics reads | `operator_projection.py` |
 | Atomic originating-command admission | `ExecutionCore` |
 | Lifecycle/persistence/exchange truth | Existing engine, manager, bridge, and persistence owners |
 | Browser correlation and presentation | Current retained pages; future unified console |
@@ -49,7 +50,10 @@ reflection or by transforming untrusted method strings into attribute access.
 
 `v1.session.bootstrap` is the initial client gate. It returns protocol
 capabilities, runtime status, products, dashboard state, and the enriched
-stealth-order projection. Registration places a socket behind a notification
+stealth-order projection. The bootstrap reads the already-hydrated manager
+through `ExecutionCore` and reuses that one fresh view in both response
+locations; products come from the startup-selected runtime catalog.
+Registration places a socket behind a notification
 barrier: no server notification is delivered until the validated bootstrap
 response has been sent. The server then activates that socket and sends fresh
 targeted runtime and stealth-order projections. Ticker and spread delivery
@@ -169,8 +173,8 @@ Not in scope:
 - static asset serving;
 - operator authentication or remote exposure;
 - new order types or strategy-economic changes;
-- full extraction of application handlers/projection readers from
-  `dashboard_server.py`; or
+- full extraction of application command handlers and WebSocket session/fanout
+  ownership from `dashboard_server.py`; or
 - replay/deduplication for generic requests.
 
 ## Acceptance Evidence

@@ -93,6 +93,7 @@ from core.enums import (
     StealthLifecycleEvent,
     StealthMutationKind,
     StealthOrderStatus,
+    TargetMovementType,
 )
 from core.exceptions import (
     OrderCreationError,
@@ -7031,6 +7032,107 @@ class StealthOrderManager:
             oid: self._serialize_order_for_json(order)
             for oid, order in self.snapshot_stealth_orders().items()
         }
+
+    def snapshot_stealth_order_projection(self) -> Dict[str, Dict[str, Any]]:
+        """Return fresh JSON-safe orders enriched with canonical root fields.
+
+        The manager cache is detached before persistence I/O.  Parent rows are
+        fetched once through the injected persistence capability, so callers do
+        not reach around the lifecycle owner or hold its structural cache lock
+        while waiting on the database.  Enrichment is fail-soft because the
+        manager snapshot remains useful operator evidence if the parent read is
+        temporarily unavailable.
+        """
+
+        orders = self.get_serializable_orders()
+        root_client_order_ids = tuple(dict.fromkeys(
+            root_client_order_id
+            for order_client_order_id, order in orders.items()
+            if isinstance(order, Mapping)
+            for root_client_order_id in (
+                order.get("parent_order_id") or order_client_order_id,
+            )
+            if isinstance(root_client_order_id, str)
+            and root_client_order_id
+        ))
+        try:
+            parent_rows = (
+                self._stealth_parent_persistence
+                .get_parent_orders_by_client_ids(root_client_order_ids)
+            )
+        except Exception as exc:
+            self.logger.debug(
+                "Failed to load parent data for operator projection: %s",
+                exc,
+            )
+            return orders
+
+        parents_by_client_order_id = {
+            row.get("client_order_id"): row
+            for row in (parent_rows or ())
+            if isinstance(row, Mapping) and row.get("client_order_id")
+        }
+        default_target_type = TargetMovementType.PERCENTAGE.value
+
+        def replacement_count(value: Any) -> int:
+            try:
+                return int(value or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        enriched: Dict[str, Dict[str, Any]] = {}
+        for order_client_order_id, order in orders.items():
+            enriched_order = dict(order)
+            parent_client_order_id = enriched_order.get("parent_order_id")
+            root_client_order_id = (
+                parent_client_order_id or order_client_order_id
+            )
+            parent_data = parents_by_client_order_id.get(
+                root_client_order_id
+            )
+            if parent_data is None:
+                enriched[order_client_order_id] = enriched_order
+                continue
+
+            if parent_client_order_id:
+                enriched_order["parent_target_movement"] = parent_data.get(
+                    "target_movement"
+                )
+                enriched_order["parent_target_movement_type"] = (
+                    parent_data.get("target_movement_type")
+                    or default_target_type
+                )
+                parent_max_replacements = parent_data.get(
+                    "max_order_replacement",
+                    0,
+                )
+                enriched_order["parent_max_order_replacements"] = (
+                    replacement_count(parent_max_replacements)
+                )
+            else:
+                max_replacements = parent_data.get(
+                    "max_order_replacement", 0
+                )
+                enriched_order["max_order_replacements"] = (
+                    replacement_count(max_replacements)
+                )
+                if parent_data.get("enable_hotpoint_replication") is not None:
+                    enriched_order["enable_hotpoint_replication"] = bool(
+                        parent_data["enable_hotpoint_replication"]
+                    )
+                if not enriched_order.get("target_movement"):
+                    enriched_order["target_movement"] = parent_data.get(
+                        "target_movement"
+                    )
+                if not enriched_order.get("target_movement_type"):
+                    enriched_order["target_movement_type"] = (
+                        parent_data.get("target_movement_type")
+                        or default_target_type
+                    )
+            enriched[order_client_order_id] = (
+                self._serialize_order_for_json(enriched_order)
+            )
+        return enriched
     
     def sync_target_movement_to_cache(self, stealth_order_id: str, target_movement: float, target_movement_type: str) -> bool:
         """Sync target_movement changes to in-memory cache.

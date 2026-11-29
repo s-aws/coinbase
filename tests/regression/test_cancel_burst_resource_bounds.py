@@ -22,6 +22,12 @@ from core.enums import (
     UserFeedPhase,
 )
 from core.models import TerminalFollowUpCommitResult
+from core.stealth_order_manager import StealthOrderManager
+from operator_projection import (
+    MAX_OPERATOR_LOGS,
+    MAX_TERMINAL_OPERATOR_ORDERS,
+    OperatorProjectionStore,
+)
 from tests.order_engine_support import (
     authoritative_summary,
     build_order_engine_test_double,
@@ -31,15 +37,16 @@ from tests.order_engine_support import (
 pytestmark = pytest.mark.regression
 
 
-def _fresh_dashboard_state() -> dict:
-    return {
-        "orders": {},
-        "positions": {},
-        "stealth_orders": {},
-        "engine_status": {},
-        "logs": [],
-        "market_metrics": {},
-    }
+def _fresh_operator_projection() -> OperatorProjectionStore:
+    reader = Mock()
+    reader.snapshot_stealth_order_projection.return_value = {}
+    metrics_reader = Mock()
+    metrics_reader.snapshot.return_value = {}
+    return OperatorProjectionStore(
+        stealth_reader=reader,
+        product_catalog={},
+        market_metrics_reader=metrics_reader,
+    )
 
 
 @pytest.fixture
@@ -47,7 +54,9 @@ def dashboard_burst_case(monkeypatch):
     client = Mock()
     client.send = AsyncMock()
     client.close = AsyncMock()
-    monkeypatch.setattr(dashboard_server, "engine_state", _fresh_dashboard_state())
+    projection = _fresh_operator_projection()
+    client.operator_projection = projection
+    monkeypatch.setattr(dashboard_server, "OPERATOR_PROJECTION", projection)
     monkeypatch.setattr(dashboard_server, "connected_clients", {client})
     monkeypatch.setattr(
         dashboard_server,
@@ -89,8 +98,11 @@ def test_order_and_log_burst_schedules_one_state_publisher(
     assert len(scheduled) == 1
     assert dashboard_server._state_publish_scheduled is True
     assert dashboard_server._state_publish_dirty is True
-    assert len(dashboard_server.engine_state["orders"]) == 100
-    assert len(dashboard_server.engine_state["logs"]) == dashboard_server.max_logs
+    state = dashboard_burst_case.operator_projection.snapshot_state(
+        stealth_orders={}
+    )
+    assert len(state["orders"]) == 100
+    assert len(state["logs"]) == MAX_OPERATOR_LOGS
 
     scheduled[0].close()
 
@@ -242,7 +254,7 @@ def test_spread_samples_use_constant_space_without_dashboard_clients(monkeypatch
     assert accumulator["sample_count"] == 0
 
 
-def test_stealth_snapshot_releases_state_lock_before_parent_lookup(monkeypatch):
+def test_stealth_snapshot_releases_manager_lock_before_parent_lookup():
     class ObservedLock:
         held = False
 
@@ -252,51 +264,34 @@ def test_stealth_snapshot_releases_state_lock_before_parent_lookup(monkeypatch):
         def __exit__(self, *_args):
             self.held = False
 
-    observed_lock = ObservedLock()
-    client = Mock()
-    client.send = AsyncMock()
-    monkeypatch.setattr(dashboard_server, "state_lock", observed_lock)
-    monkeypatch.setattr(dashboard_server, "engine_state", _fresh_dashboard_state())
-    monkeypatch.setattr(dashboard_server, "connected_clients", {client})
-    monkeypatch.setattr(
-        dashboard_server,
-        "_bootstrap_pending_clients",
-        set(),
-    )
-    dashboard_server.engine_state["stealth_orders"] = {
+    manager = object.__new__(StealthOrderManager)
+    manager._orders_cache_lock = ObservedLock()
+    manager.in_memory_orders = {
         "root-order": {"stealth_order_id": "root-order"},
     }
+    persistence = Mock()
 
-    def enrich(orders):
-        assert observed_lock.held is False
-        return orders
+    def parent_lookup(_client_order_ids):
+        assert manager._orders_cache_lock.held is False
+        return []
 
-    monkeypatch.setattr(
-        dashboard_server,
-        "_enrich_stealth_orders_with_parent_data",
-        enrich,
+    persistence.get_parent_orders_by_client_ids.side_effect = parent_lookup
+    manager._stealth_parent_persistence = persistence
+    manager.logger = Mock()
+
+    assert set(manager.snapshot_stealth_order_projection()) == {"root-order"}
+    persistence.get_parent_orders_by_client_ids.assert_called_once_with(
+        ("root-order",)
     )
 
-    with asyncio.Runner() as runner:
-        runner.run(dashboard_server.send_stealth_orders_snapshot(client))
 
-    client.send.assert_awaited_once()
-
-
-def test_stealth_parent_enrichment_uses_one_bulk_query(monkeypatch):
-    from database import order as order_database
-
+def test_stealth_parent_enrichment_uses_one_bulk_query():
     bulk_lookup = Mock(return_value=[{
         "client_order_id": "root-order",
         "target_movement": 0.01,
         "target_movement_type": "P",
         "max_order_replacement": 5,
     }])
-    monkeypatch.setattr(
-        order_database,
-        "get_parent_orders_by_client_ids",
-        bulk_lookup,
-    )
     orders = {
         f"child-{index}": {
             "stealth_order_id": f"child-{index}",
@@ -305,7 +300,15 @@ def test_stealth_parent_enrichment_uses_one_bulk_query(monkeypatch):
         for index in range(100)
     }
 
-    enriched = dashboard_server._enrich_stealth_orders_with_parent_data(orders)
+    manager = object.__new__(StealthOrderManager)
+    manager._orders_cache_lock = Lock()
+    manager.in_memory_orders = orders
+    manager._stealth_parent_persistence = Mock(
+        get_parent_orders_by_client_ids=bulk_lookup,
+    )
+    manager.logger = Mock()
+
+    enriched = manager.snapshot_stealth_order_projection()
 
     bulk_lookup.assert_called_once()
     assert len(bulk_lookup.call_args.args[0]) == 1
@@ -335,10 +338,11 @@ def test_bulk_parent_lookup_deduplicates_ids_and_uses_one_database_query(monkeyp
 
 
 def test_dashboard_retains_active_orders_and_bounds_terminal_history(monkeypatch):
-    monkeypatch.setattr(dashboard_server, "engine_state", _fresh_dashboard_state())
+    projection = _fresh_operator_projection()
+    monkeypatch.setattr(dashboard_server, "OPERATOR_PROJECTION", projection)
     monkeypatch.setattr(dashboard_server, "connected_clients", set())
 
-    terminal_count = dashboard_server._MAX_TERMINAL_DASHBOARD_ORDERS + 100
+    terminal_count = MAX_TERMINAL_OPERATOR_ORDERS + 100
     for index in range(terminal_count):
         dashboard_server.update_order(
             f"terminal-{index}",
@@ -349,13 +353,13 @@ def test_dashboard_retains_active_orders_and_bounds_terminal_history(monkeypatch
         {"status": OrderStatus.OPEN.value},
     )
 
-    orders = dashboard_server.engine_state["orders"]
+    orders = projection.snapshot_state(stealth_orders={})["orders"]
     terminal_orders = [
         order
         for order in orders.values()
         if order["status"] == OrderStatus.CANCELLED.value
     ]
-    assert len(terminal_orders) == dashboard_server._MAX_TERMINAL_DASHBOARD_ORDERS
+    assert len(terminal_orders) == MAX_TERMINAL_OPERATOR_ORDERS
     assert "terminal-0" not in orders
     assert "still-open" in orders
 

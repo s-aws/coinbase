@@ -63,11 +63,13 @@ Bootstraps:
   credential-configured WebSocket client factory
 - one shared `core.orderbook.OrderBook` product/position/runtime-state owner
 - one explicit market metrics tracker, bounded tick recorder, and market-data
-  persistence adapter; the dashboard receives only the tracker snapshot reader
+  persistence adapter; the operator projection receives only the tracker
+  snapshot reader
 - explicit REST, metadata, product-resolution, and position readers for
   execution, dashboard, and reconciliation consumers
-- one dashboard execution projection sink and the shared WebSocket, fill,
-  placement, and stealth-lifecycle hook registries
+- one instance-owned operator projection store, dashboard execution projection
+  sink, and the shared WebSocket, fill, placement, and stealth-lifecycle hook
+  registries
 - initial non-admitting runtime state and default-on startup-pause latch
 - stealth bridge
 - order engine
@@ -92,6 +94,15 @@ crosses the shared atomic `application_command` admission boundary exactly
 once. The module retains no bridge, manager, persistence, or exchange
 capability and is not a standalone process entrypoint.
 
+### `operator_projection.py`
+Instance-owned, bounded read-presentation state composed by `main.py`. It
+retains direct order, position, engine-status, and log projections, but it does
+not retain stealth orders or market metrics. Those are read fresh through the
+typed `ExecutionCore` query and market-metrics reader for every snapshot. The
+runtime product catalog is copied into the store once from the startup-selected
+live-or-fallback catalog. This module owns no lifecycle, persistence, exchange,
+transport session, or fanout behavior.
+
 ### `dashboard_server.py`
 WebSocket adapter for correlated operator JSON-RPC commands and named state
 notifications. It owns explicit method dispatch for the two supported browser
@@ -106,13 +117,16 @@ New connections remain outside all notification fanout until their bootstrap
 success is on the wire, then receive targeted runtime and stealth catch-up
 projections. Correlated administrative reads remain available while barred.
 It is an embedded transport, not a process composition root: `main.py`
-installs the shared `OrderBook`, publish interval, `ExecutionCore`, and retained
-handler bridge. It no longer propagates that bridge into `order.py`. Six
-originating methods are parsed into typed facade commands;
+installs the shared `OrderBook`, publish interval, `ExecutionCore`,
+`OperatorProjectionStore`, and retained handler bridge. Bootstrap, list,
+export, catch-up, requested, runtime, and periodic stealth publications share
+the same fresh owner-read path; the 30-second task is only a safety publication
+cadence. It no longer propagates the bridge into `order.py`. Six originating
+methods are parsed into typed facade commands;
 the transport does not perform its former check-then-act admission precheck.
-`DashboardExecutionProjectionSink` also adapts the six established order,
-position, engine-status, log, ticker, and spread publishers to the narrow
-execution port; it adds no second projection path.
+`DashboardExecutionProjectionSink` updates the composed store for order,
+position, engine-status, and log publications and retains the established
+ticker/spread scheduling; it adds no second stealth projection path.
 Direct
 script execution exits with canonical
 entrypoint guidance. `main()` owns environment resolution and passes the host

@@ -14,9 +14,8 @@ from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from threading import Thread, Lock
-from typing import Any, Awaitable, Callable, Dict, Mapping, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, Optional, Set
 import websockets
 from websockets.server import WebSocketServerProtocol
 
@@ -40,7 +39,6 @@ from core.enums import (
     OperatorRpcErrorCode,
     OperatorRpcMethod,
     OrderSide,
-    OrderStatus,
     RevealPricingPolicy,
     RepricingReferenceSource,
     StealthMoveReason,
@@ -75,6 +73,7 @@ from operator_api.protocol import (
     encode_notification,
     encode_success,
 )
+from operator_projection import OperatorProjectionStore
 
 # RPC methods that *originate* new work and therefore must route through an
 # explicit ``ExecutionCore`` command. Cancellations, queries, and admin commands
@@ -126,32 +125,12 @@ _EXPORT_FIELDS = (
 
 logger = get_logger("DashboardServer")
 
-# Global state
+# Transitional transport state. Stage 7.3 will make the WebSocket transport
+# itself instance-owned; Stage 7.1 installs one explicit projection owner and
+# does not retain a second stealth-order cache here.
 connected_clients: Set[WebSocketServerProtocol] = set()
 _bootstrap_pending_clients: Set[WebSocketServerProtocol] = set()
-state_lock = Lock()
-engine_state = {
-    "orders": {},  # order_id -> order_data
-    "positions": {},  # product_id -> position_data
-    "stealth_orders": {},  # stealth_order_id -> order_data
-    "engine_status": {
-        "running": False,
-        "engine_state": EngineState.STARTING.value,
-        "threads_active": 0,
-        "event_queue_depth": 0,
-        "taker_fee_rate": None,
-        "effective_fee_rate": None,
-        "target_movement_factor": None,
-        "fee_regime_factor": None,
-        "volume_ratio": None,
-        "overnight_margin_active": None,
-        "margin_window_type": None,
-        "last_update": None,
-    },
-    "logs": [],  # Recent log entries
-    "market_metrics": {},  # product_id -> {price, as_of, windows: [{minutes, avg, delta_pct}]}
-}
-max_logs = 100
+OPERATOR_PROJECTION: Optional[OperatorProjectionStore] = None
 
 # Dashboard delivery is a lossy latest-state view. Trading state remains
 # authoritative in the engine/database, so queuing one full snapshot per
@@ -160,14 +139,6 @@ max_logs = 100
 # client send so a stalled browser cannot retain messages indefinitely.
 _DASHBOARD_CLIENT_SEND_TIMEOUT_SECONDS = 2.0
 _DASHBOARD_CLIENT_CLOSE_TIMEOUT_SECONDS = 0.5
-_MAX_TERMINAL_DASHBOARD_ORDERS = 1_000
-_TERMINAL_DASHBOARD_ORDER_STATUSES = frozenset({
-    OrderStatus.FILLED.value,
-    OrderStatus.CANCELLED.value,
-    OrderStatus.EXPIRED.value,
-    OrderStatus.FAILED.value,
-})
-
 _state_publish_lock = Lock()
 _state_publish_scheduled = False
 _state_publish_dirty = False
@@ -187,21 +158,12 @@ stealth_order_bridge = None
 EXECUTION_CORE: Optional[ExecutionCore] = None
 
 
-def _empty_market_metrics_reader() -> Dict[str, Any]:
-    return {}
-
-
-MARKET_METRICS_READER: Callable[[], Mapping[str, Any]] = (
-    _empty_market_metrics_reader
-)
-
-
 def configure_runtime_dependencies(
     *,
     orderbook: Any,
     execution_core: ExecutionCore,
+    operator_projection: OperatorProjectionStore,
     state_publish_interval_seconds: float,
-    market_metrics_reader: Callable[[], Mapping[str, Any]],
 ) -> None:
     """Install the live adapters owned and constructed by ``main.py``."""
 
@@ -209,18 +171,26 @@ def configure_runtime_dependencies(
         raise ValueError("orderbook is required")
     if execution_core is None:
         raise ValueError("execution_core is required")
-    if market_metrics_reader is None:
-        raise ValueError("market_metrics_reader is required")
+    if operator_projection is None:
+        raise ValueError("operator_projection is required")
     interval = max(0.01, float(state_publish_interval_seconds))
 
     global ORDERBOOK
     global DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS
     global EXECUTION_CORE
-    global MARKET_METRICS_READER
+    global OPERATOR_PROJECTION
     EXECUTION_CORE = execution_core
+    OPERATOR_PROJECTION = operator_projection
     ORDERBOOK = orderbook
     DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS = interval
-    MARKET_METRICS_READER = market_metrics_reader
+
+
+def _require_operator_projection() -> OperatorProjectionStore:
+    """Return the projection owner installed by the composition root."""
+
+    if OPERATOR_PROJECTION is None:
+        raise RuntimeError("Operator projection is not initialized")
+    return OPERATOR_PROJECTION
 
 
 def _product_metadata_reader(product_id: str) -> Dict[str, Any]:
@@ -238,12 +208,7 @@ def _build_market_metrics_payload() -> Dict[str, Any]:
     can treat the field as always-present-but-possibly-empty (the same
     contract as ``stealth_orders``).
     """
-    try:
-        return dict(MARKET_METRICS_READER())
-    except Exception as e:
-        # Never let metrics fail a broadcast — log and degrade.
-        logger.debug(f"Failed to build market metrics payload: {e}")
-        return {}
+    return _require_operator_projection().snapshot_market_metrics()
 
 
 def _discard_dashboard_client(
@@ -264,27 +229,9 @@ async def register_client(websocket: WebSocketServerProtocol):
 
 
 def _load_products_payload() -> Dict[str, Any]:
-    """Return the static product catalog used by operator clients."""
+    """Return the product catalog composed into the live runtime."""
 
-    products_file = Path(__file__).parent / "products.json"
-    if not products_file.exists():
-        return {"derivatives": [], "spot": [], "metadata": {}}
-    try:
-        with products_file.open("r", encoding="utf-8-sig") as products_stream:
-            products_data = json.load(products_stream)
-    except Exception as exc:
-        logger.error(f"Failed to load products list: {exc}")
-        raise OperatorRpcError(
-            OperatorRpcErrorCode.APPLICATION_FAILED,
-            "Product catalog is unavailable",
-            reason=OperatorErrorReason.UNAVAILABLE,
-            data={"retryable": True},
-        ) from exc
-    return {
-        "derivatives": products_data.get("derivatives", []),
-        "spot": products_data.get("spot", []),
-        "metadata": products_data.get("metadata", {}),
-    }
+    return _require_operator_projection().snapshot_products()
 
 
 def _runtime_status_payload() -> Dict[str, Any]:
@@ -408,17 +355,17 @@ def _normalize_stealth_orders_for_operator(
 def _build_state_update_message() -> str:
     """Capture one internally consistent runtime projection notification."""
 
-    market_metrics = _build_market_metrics_payload()
-    runtime_status = _runtime_status_payload()
-    with state_lock:
-        engine_state["market_metrics"] = market_metrics
-        state_snapshot = deepcopy(engine_state)
-    state_snapshot["engine_status"].update(runtime_status)
-    state_snapshot["stealth_orders"] = (
-        _normalize_stealth_orders_for_operator(
-            state_snapshot["stealth_orders"]
-        )
+    raw_stealth_orders = (
+        _require_operator_projection().snapshot_stealth_orders()
     )
+    normalized_stealth_orders = _normalize_stealth_orders_for_operator(
+        raw_stealth_orders
+    )
+    runtime_status = _runtime_status_payload()
+    state_snapshot = _require_operator_projection().snapshot_state(
+        stealth_orders=normalized_stealth_orders
+    )
+    state_snapshot["engine_status"].update(runtime_status)
     return encode_notification(
         OperatorNotificationMethod.RUNTIME_PROJECTION,
         {
@@ -538,9 +485,6 @@ def _cancel_managed_stealth_order(client_order_id: str, reason: str) -> Dict[str
     }
     if not accepted:
         response["error"] = (order or {}).get("failure_reason") or response["message"]
-    if order is not None:
-        with state_lock:
-            engine_state["stealth_orders"][client_order_id] = deepcopy(order)
     return response
 
 
@@ -742,17 +686,17 @@ async def _rpc_session_bootstrap(
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     del params
-    market_metrics = _build_market_metrics_payload()
-    with state_lock:
-        engine_state["market_metrics"] = market_metrics
-        dashboard_state = deepcopy(engine_state)
+    raw_stealth_orders = (
+        _require_operator_projection().snapshot_stealth_orders()
+    )
+    stealth_projection = _stealth_orders_snapshot_payload(
+        raw_stealth_orders
+    )
+    dashboard_state = _require_operator_projection().snapshot_state(
+        stealth_orders=stealth_projection["orders"]
+    )
     runtime_status = _runtime_status_payload()
     dashboard_state["engine_status"].update(runtime_status)
-    dashboard_state["stealth_orders"] = (
-        _normalize_stealth_orders_for_operator(
-            dashboard_state["stealth_orders"]
-        )
-    )
     return _rpc_result({
         "protocol_version": 1,
         "server_time": datetime.now(timezone.utc).isoformat(),
@@ -767,7 +711,7 @@ async def _rpc_session_bootstrap(
         },
         "runtime": runtime_status,
         "products": _load_products_payload(),
-        "stealth_orders": _stealth_orders_snapshot_payload(),
+        "stealth_orders": stealth_projection,
         "dashboard_state": dashboard_state,
     })
 
@@ -891,14 +835,11 @@ async def _rpc_stealth_export(
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     del params
-    bridge = _require_stealth_bridge()
 
     try:
-        from database.order import get_parent_order
-
-        manager = bridge.stealth_manager
+        orders = _require_operator_projection().snapshot_stealth_orders()
         exported: list[dict[str, Any]] = []
-        for client_order_id, order in list(manager.in_memory_orders.items()):
+        for client_order_id, order in orders.items():
             if not isinstance(order, dict):
                 continue
             if order.get("parent_order_id"):
@@ -907,41 +848,7 @@ async def _rpc_stealth_export(
             if status not in _ACTIVE_STEALTH_STATUSES:
                 continue
 
-            serialized = manager._serialize_order_for_json(order)
-            try:
-                parent_row = get_parent_order(client_order_id) or {}
-            except Exception as exc:
-                logger.warning(
-                    "export: get_parent_order failed for %s: %s",
-                    client_order_id,
-                    exc,
-                )
-                parent_row = {}
-
-            target_movement = parent_row.get("target_movement")
-            if (
-                target_movement is not None
-                and "target_movement" not in serialized
-            ):
-                serialized["target_movement"] = safe_float(
-                    target_movement,
-                    default=0.0,
-                )
-            if (
-                parent_row.get("target_movement_type")
-                and "target_movement_type" not in serialized
-            ):
-                serialized["target_movement_type"] = (
-                    parent_row["target_movement_type"]
-                )
-            if parent_row.get("max_order_replacement") is not None:
-                serialized["max_order_replacements"] = int(
-                    parent_row["max_order_replacement"]
-                )
-            if parent_row.get("enable_hotpoint_replication") is not None:
-                serialized["enable_hotpoint_replication"] = bool(
-                    parent_row["enable_hotpoint_replication"]
-                )
+            serialized = deepcopy(order)
 
             payload: dict[str, Any] = {
                 "client_order_id": client_order_id,
@@ -1140,7 +1047,6 @@ async def _rpc_stealth_create_span(
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     core = _require_execution_core()
-    bridge = _require_stealth_bridge()
     span_id = params.get("span_id")
     try:
         result = _admitted_value(
@@ -1158,21 +1064,6 @@ async def _rpc_stealth_create_span(
             code=OperatorRpcErrorCode.APPLICATION_FAILED,
             data={"span_id": span_id, "retryable": False},
         ) from exc
-
-    with state_lock:
-        for order_result in result.get("orders", []):
-            client_order_id = order_result.get("client_order_id")
-            if not client_order_id:
-                continue
-            current = bridge.stealth_manager.in_memory_orders.get(
-                client_order_id
-            )
-            if current is not None:
-                engine_state["stealth_orders"][client_order_id] = (
-                    bridge.stealth_manager._serialize_order_for_json(
-                        current
-                    )
-                )
 
     status = result.get("status")
     if status == StealthSpanResultStatus.ERROR.value:
@@ -1205,7 +1096,6 @@ async def _rpc_stealth_create(
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     core = _require_execution_core()
-    bridge = _require_stealth_bridge()
     try:
         client_order_id = _admitted_value(
             core.create_stealth_order(
@@ -1213,31 +1103,19 @@ async def _rpc_stealth_create(
             )
         )
         client_order_id = str(client_order_id)
-        order_data = bridge.stealth_manager.in_memory_orders.get(
-            client_order_id
+        projected_orders = _normalize_stealth_orders_for_operator(
+            _require_operator_projection().snapshot_stealth_orders()
         )
-        serialized_order = (
-            bridge.stealth_manager._serialize_order_for_json(order_data)
-            if order_data
-            else None
-        )
-        with state_lock:
-            engine_state["stealth_orders"][client_order_id] = (
-                serialized_order
-            )
         add_log_entry(
             "INFO",
             "Stealth order created: "
             f"{params['product_id']} {params['side']} "
             f"{params['total_size']}",
         )
-        projected_order = _normalize_stealth_orders_for_operator({
-            client_order_id: serialized_order,
-        }).get(client_order_id)
         return _rpc_result(
             {
                 "client_order_id": client_order_id,
-                "order": projected_order,
+                "order": projected_orders.get(client_order_id),
             },
             broadcast_stealth_orders=True,
         )
@@ -1576,13 +1454,6 @@ async def _rpc_stealth_update_price_condition(
                 affected_order.get("reveal_condition_json") or {}
             )
 
-        with state_lock:
-            for affected_id, reveal_json in affected_conditions.items():
-                if affected_id in engine_state["stealth_orders"]:
-                    engine_state["stealth_orders"][affected_id][
-                        "reveal_condition_json"
-                    ] = deepcopy(reveal_json)
-
         add_log_entry(
             "INFO",
             f"Stealth threshold updated: {client_order_id} -> "
@@ -1762,8 +1633,6 @@ async def _rpc_stealth_clear_all(
                 manager.clear_in_memory_orders()
                 manager._placed_order_index.clear()
 
-        with state_lock:
-            engine_state["stealth_orders"] = {}
         add_log_entry(
             "INFO",
             f"All stealth orders cleared - {result['rows_deleted']} "
@@ -2006,71 +1875,31 @@ async def handler(websocket: WebSocketServerProtocol, path: str):
         await unregister_client(websocket)
 
 
-def update_order(order_id: str, order_data: Dict[str, Any]):
+def update_order(client_order_id: str, order_data: Dict[str, Any]):
     """Update order in dashboard state."""
-    status = getattr(order_data.get("status"), "value", order_data.get("status"))
-    with state_lock:
-        if status in _TERMINAL_DASHBOARD_ORDER_STATUSES:
-            # Reinsert terminal transitions at the end so dict order is also
-            # terminal-recency order for the bounded-history eviction below.
-            engine_state["orders"].pop(order_id, None)
-        engine_state["orders"][order_id] = {
-            **order_data,
-            "updated_at": datetime.utcnow().isoformat(),
-        }
-        if status in _TERMINAL_DASHBOARD_ORDER_STATUSES:
-            terminal_order_ids = [
-                existing_order_id
-                for existing_order_id, existing_order in engine_state["orders"].items()
-                if getattr(
-                    existing_order.get("status"),
-                    "value",
-                    existing_order.get("status"),
-                )
-                in _TERMINAL_DASHBOARD_ORDER_STATUSES
-            ]
-            excess = len(terminal_order_ids) - _MAX_TERMINAL_DASHBOARD_ORDERS
-            for expired_order_id in terminal_order_ids[:max(0, excess)]:
-                engine_state["orders"].pop(expired_order_id, None)
+    _require_operator_projection().update_order(
+        client_order_id,
+        order_data,
+    )
     _trigger_broadcast()
 
 
 def update_position(product_id: str, position_data: Dict[str, Any]):
     """Update position in dashboard state."""
-    with state_lock:
-        engine_state["positions"][product_id] = {
-            **position_data,
-            "updated_at": datetime.utcnow().isoformat(),
-        }
+    _require_operator_projection().update_position(product_id, position_data)
     _trigger_broadcast()
 
 
 def update_engine_status(status_data: Dict[str, Any]):
     """Update engine status in dashboard state."""
-    with state_lock:
-        engine_state["engine_status"].update(status_data)
-        engine_state["engine_status"]["last_update"] = datetime.utcnow().isoformat()
+    _require_operator_projection().update_engine_status(status_data)
     _trigger_broadcast()
 
 
 def add_log_entry(level: str, message: str, context: Dict[str, Any] = None):
-    """Add log entry to dashboard for UI display and storage.
-    
-    Note: Console output is handled by Python's logging module, not here.
-    This function only stores the log entry in engine_state for the dashboard UI.
-    """
-    # Store in engine state for UI
-    with state_lock:
-        entry = {
-            "timestamp": datetime.utcnow().isoformat(),
-            "level": level,
-            "message": message,
-            "context": context or {},
-        }
-        engine_state["logs"].append(entry)
-        # Keep only recent logs
-        if len(engine_state["logs"]) > max_logs:
-            engine_state["logs"] = engine_state["logs"][-max_logs:]
+    """Add one bounded log entry to the operator projection."""
+
+    _require_operator_projection().add_log_entry(level, message, context)
     _trigger_broadcast()
 
 
@@ -2262,30 +2091,38 @@ def record_spread_tick(product_id: str, bid: float, ask: float):
 
 
 class DashboardExecutionProjectionSink:
-    """Execution projection adapter over the existing dashboard publishers.
+    """Execution projection adapter over one composed operator store.
 
     Every method stays synchronous and bounded: state publishers mutate the
-    existing protected projection and ticker delivery only schedules work on
+    protected projection and ticker delivery only schedules work on
     the dashboard event loop.  ``OrderEngine`` may call these methods while
     holding its own short lifecycle or ticker locks.
     """
+
+    def __init__(self, projection: OperatorProjectionStore) -> None:
+        if projection is None:
+            raise ValueError("projection is required")
+        self._projection = projection
 
     def publish_order_update(
         self,
         client_order_id: str,
         order_data: Dict[str, Any],
     ) -> None:
-        update_order(client_order_id, order_data)
+        self._projection.update_order(client_order_id, order_data)
+        _trigger_broadcast()
 
     def publish_position_update(
         self,
         product_id: str,
         position_data: Dict[str, Any],
     ) -> None:
-        update_position(product_id, position_data)
+        self._projection.update_position(product_id, position_data)
+        _trigger_broadcast()
 
     def publish_engine_status(self, status_data: Dict[str, Any]) -> None:
-        update_engine_status(status_data)
+        self._projection.update_engine_status(status_data)
+        _trigger_broadcast()
 
     def publish_log_entry(
         self,
@@ -2293,7 +2130,8 @@ class DashboardExecutionProjectionSink:
         message: str,
         context: Optional[Dict[str, Any]] = None,
     ) -> None:
-        add_log_entry(level, message, context)
+        self._projection.add_log_entry(level, message, context)
+        _trigger_broadcast()
 
     def publish_ticker(
         self,
@@ -2356,23 +2194,21 @@ async def _async_broadcast_spread(spread_snapshot: list):
     await _broadcast_dashboard_message(message)
 
 
-def _stealth_orders_snapshot_payload() -> Dict[str, Any]:
-    """Build the current enriched stealth-order projection."""
+def _stealth_orders_snapshot_payload(
+    orders_snapshot: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build the fresh canonical stealth-order projection."""
 
-    with state_lock:
-        orders_snapshot = deepcopy(engine_state["stealth_orders"])
-
-    # Parent enrichment performs database I/O. Never hold state_lock while
-    # waiting for it, and fetch all relevant parents in one query.
-    enriched_orders = _enrich_stealth_orders_with_parent_data(
-        orders_snapshot
-    )
+    if orders_snapshot is None:
+        orders_snapshot = (
+            _require_operator_projection().snapshot_stealth_orders()
+        )
     return {
         "orders": _normalize_stealth_orders_for_operator(
-            enriched_orders
+            orders_snapshot
         ),
         "repricing_stats": _calculate_repricing_statistics(
-            enriched_orders
+            orders_snapshot
         ),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -2447,86 +2283,12 @@ def _calculate_repricing_statistics(orders: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _enrich_stealth_orders_with_parent_data(orders: Dict[str, Any]) -> Dict[str, Any]:
-    """Enrich stealth orders with parent-related data.
-    
-    Args:
-        orders: Dictionary of stealth_order_id -> order_data
-    
-    Returns:
-        Same dictionary enriched with:
-        - For child orders: parent_target_movement, parent_target_movement_type, parent_max_order_replacements
-        - For parent orders: max_order_replacements from order_parent table
-    """
-    from database.order import get_parent_orders_by_client_ids
-
-    parent_ids = {
-        order_data.get("parent_order_id") or order_id
-        for order_id, order_data in orders.items()
-        if isinstance(order_data, dict)
-    }
-    try:
-        parent_rows = get_parent_orders_by_client_ids(tuple(parent_ids))
-    except Exception as exc:
-        logger.debug(f"Failed to load parent data for dashboard enrichment: {exc}")
-        parent_rows = []
-    parents_by_client_order_id = {
-        row.get("client_order_id"): row
-        for row in parent_rows
-        if isinstance(row, dict) and row.get("client_order_id")
-    }
-
-    enriched = {}
-    for order_id, order_data in orders.items():
-        enriched_order = order_data.copy() if isinstance(order_data, dict) else dict(order_data)
-        
-        # Check if this is a parent or child order
-        parent_order_id = enriched_order.get("parent_order_id")
-        
-        if parent_order_id:
-            parent_data = parents_by_client_order_id.get(parent_order_id)
-            if parent_data:
-                enriched_order["parent_target_movement"] = parent_data.get("target_movement")
-                enriched_order["parent_target_movement_type"] = parent_data.get("target_movement_type", "P")
-                enriched_order["parent_max_order_replacements"] = parent_data.get("max_order_replacement", 0)
-        else:
-            parent_data = parents_by_client_order_id.get(order_id)
-            if parent_data:
-                enriched_order["max_order_replacements"] = parent_data.get("max_order_replacement", 0)
-                # Also ensure we have the parent's target movement for consistent UI display
-                if not enriched_order.get("target_movement"):
-                    enriched_order["target_movement"] = parent_data.get("target_movement")
-                if not enriched_order.get("target_movement_type"):
-                    enriched_order["target_movement_type"] = parent_data.get("target_movement_type", "P")
-        
-        enriched[order_id] = enriched_order
-    
-    return enriched
-
-
 async def _stealth_orders_refresh_loop():
-    """Background task to refresh stealth orders from database every 30 seconds."""
+    """Publish a fresh authoritative projection every 30 seconds."""
     while True:
         try:
             await asyncio.sleep(30)
-            
-            # Reload active stealth orders from database
-            if stealth_order_bridge:
-                try:
-                    # Get fresh orders from manager in JSON-serializable format
-                    serialized_orders = stealth_order_bridge.stealth_manager.get_serializable_orders()
-                    
-                    # Enrich with parent target_movement data
-                    enriched_orders = _enrich_stealth_orders_with_parent_data(serialized_orders)
-                    
-                    with state_lock:
-                        # Update with enriched orders
-                        engine_state["stealth_orders"] = enriched_orders
-                    
-                    await _broadcast_stealth_orders_projection()
-                except Exception as e:
-                    logger.debug(f"Error refreshing stealth orders: {e}")
-        
+            await _broadcast_stealth_orders_projection()
         except Exception as e:
             logger.debug(f"Stealth orders refresh loop error: {e}")
 

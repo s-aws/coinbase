@@ -114,6 +114,17 @@ class DatabaseOrderPersistenceAdapter:
 
         return order_db.get_parent_orders(db_client=self._db_client)
 
+    def get_parent_orders_by_client_ids(
+        self,
+        client_order_ids: Sequence[str],
+    ) -> List[Dict[str, Any]]:
+        """Read a bounded parent set through the composed database client."""
+
+        return order_db.get_parent_orders_by_client_ids(
+            client_order_ids,
+            db_client=self._db_client,
+        )
+
     def insert_order_parent(
         self,
         *,

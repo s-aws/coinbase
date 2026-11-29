@@ -31,7 +31,7 @@ from scripts.stress_cancel_pipeline import (
 from scripts.stress_cancel_burst import (
     FastDashboardClient,
     _current_rss_bytes,
-    _fresh_dashboard_state,
+    _fresh_operator_projection,
     _open_fd_count,
     _positive_float,
     _positive_int,
@@ -179,7 +179,7 @@ def _hydrate_snapshot(
 async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
     initialize_database_schema()
     client = FastDashboardClient()
-    dashboard_server.engine_state = _fresh_dashboard_state()
+    dashboard_server.OPERATOR_PROJECTION = _fresh_operator_projection()
     dashboard_server.connected_clients = {client}
     dashboard_server.server_event_loop = asyncio.get_running_loop()
     dashboard_server._state_publish_scheduled = False

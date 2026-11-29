@@ -59,6 +59,13 @@ class InertStealthPersistence:
         del client_order_id
         return None
 
+    def get_parent_orders_by_client_ids(
+        self,
+        client_order_ids: List[str],
+    ) -> List[Mapping[str, Any]]:
+        del client_order_ids
+        return []
+
     def insert_order_parent(self, **_kwargs: Any) -> Optional[int]:
         return 1
 

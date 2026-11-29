@@ -2,6 +2,14 @@
 
 ## Status
 
+- Completed implementation objective: modular-monolith checklist item 7,
+  Stage 7.1 truthful operator read projections. One instance-owned operator
+  projection store now reads a detached, manager-owned stealth snapshot
+  enriched through the manager's injected parent persistence boundary rather
+  than maintain a second stealth-order cache in the WebSocket transport.
+  Bootstrap, list, export, catch-up, requested, runtime, and periodic
+  publication share that path, and the composed runtime product catalog
+  replaces per-request `products.json` reads.
 - Last updated (ET): 2026-11-29.
 - Completed implementation objective: public market-data Stage 6.3C. When no
   configured public replica supplies usable heartbeat/ticker evidence for more
@@ -57,8 +65,8 @@
 - Completed documentation objective: the reviewed change workflow is now a
   required repository contract for non-trivial investigation, planning,
   approval, implementation, validation, and closeout across sessions.
-- Implementation base for this stage: local `prod` and `origin/prod` were at
-  `d65040dc` when implementation began.
+- Stage 7.1 implementation base: local `prod` and `origin/prod` were at
+  `f2778c59` when implementation began.
 - Completed implementation objective: Execution Core stage 5.3. Typed
   projection and hook ports are injected into the engine and manager;
   `main.py` composes the existing dashboard publishers and registry
@@ -143,41 +151,45 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: public market-data Stage 6.3C aggregate blind-interval
-  continuity authority.
-- Approved behavior: keep replica health passive; add a separate bounded
-  aggregate continuity tracker; use one shared three-second monotonic
-  threshold; arm after initial usable feed evidence; infer no event count from
-  sequence or heartbeat gaps; atomically carry one typed all-product boundary
-  through public and stealth queue recovery; and reset in-progress continuous
-  price/spread holds before the first admitted recovery ticker.
-- Approved implementation boundary: one canonical typed boundary and enum;
-  aggregate feed tracking in the public component; canonical strategy-port,
-  bridge, and scheduler publication/recovery; focused coverage added to the
-  existing complete regression gate; living-documentation and repository-graph
-  reconciliation; and one task-ending single-line commit.
-- Explicit non-goals: no order-identity, database-schema, reconnect/retry,
-  startup-readiness, strategy-definition, UI, operator wire/CLI, deployment,
-  bootstrap, reset, candle-backfill, production-database, exchange-activity,
-  or Git-push change.
-- Accepted limits: the boundary proves only that local market continuity was
-  unobservable, not how many Coinbase events were missed. Shorter gaps and
-  server-side ticker omissions while heartbeats continue remain undetectable.
-  A false positive restarts an uncommitted hold; `TRIGGERED` snapshots remain
-  immutable.
-- Approval: the operator approved the complete Stage 6.3C implementation plan,
-  including the three-second threshold, on 2026-11-29.
-- Validation: mandatory regression gate `1,136 passed, 17 skipped`; complete
-  non-external gate `1,924 passed, 17 skipped, 11 deselected`; changed-Python
-  compilation and `git diff --check` passed. Repository graph build/check
-  reports 442 files, 9,016 symbols, 1,574 indexed tests, and 204 semantic
-  records with no parse findings, fatal errors, or mismatches.
-- Closeout: implementation, tests, executable module zones, design spec,
-  living docs, graph semantics, and handoff are reconciled in the task-ending
-  commit. No production database or exchange endpoint was touched.
-- Next gate: modular-monolith checklist item 7. Begin with the required fresh
-  codebase review, focused evidence search, blast-radius recommendation, and
-  operator discussion before approving any operator-transport change.
+- Completed objective: modular-monolith checklist item 7, Stage 7.1 truthful
+  operator read projections.
+- Approved behavior: replace the transport-owned stealth-order cache with one
+  fresh detached manager snapshot; enrich root strategy fields through the
+  manager's injected persistence boundary and one bulk parent read; route
+  bootstrap, list, export, targeted catch-up, requested projections, and the
+  retained periodic safety publication through that same projection; and use
+  the composed runtime product catalog rather than rereading `products.json`
+  for each session.
+- Approved implementation boundary: an instance-owned operator projection
+  store composed by `main.py`; a typed enriched stealth query through
+  `ExecutionCore`, bridge, manager, and the existing database adapter; removal
+  of every dashboard stealth-cache mutation and dashboard parent-enrichment
+  database read; preservation of the current JSON-RPC shapes and transport
+  ordering; complete tests, living documentation, repository-graph
+  reconciliation, and one task-ending single-line commit.
+- Explicit non-goals: no operator mutation, runtime-control, cancellation,
+  cleanup, strategy-edit, WebSocket session/fanout, authentication, UI layout,
+  TypeScript/build-chain, CLI, database-schema, exchange, deployment,
+  bootstrap-script, reset, production-database, or Git-push change. Item 7
+  remains incomplete until later separately reviewed command and transport
+  stages.
+- Accepted behavior details: all hydrated logical stealth rows remain in the
+  backend projection and the supported UI retains its own visibility filtering;
+  the thirty-second task remains as a safety publication cadence but ceases to
+  own state; parent-enrichment failure remains fail-soft over the detached
+  manager snapshot; and projection notifications remain best effort and
+  non-replayable.
+- Approval: the operator approved the reviewed Stage 7.1 recommendation and
+  blast radius on 2026-11-29 after directing that prototype-UI architecture
+  must not define the application boundary.
+- Validation: the complete project gate passed with 1,927 tests, 17 skipped,
+  and 11 external tests deselected. Repository-graph build/check passed with
+  205 semantic records and no mismatch. Python compilation and final diff
+  whitespace checks passed. No new frozen dependency or capability debt was
+  accepted.
+- Next gate: separately review Stage 7.2 typed operator-command migration and
+  removal of generic parent CRUD. Stage 7.3 transport ownership and Stage 7.4
+  item closeout remain later gates; no later stage is approved by this state.
 
 ## Completed Automation Checklist
 
@@ -331,10 +343,16 @@ are complete and validated.
    validated. Passive replica counters retain no strategy or reconnect
    authority, and item-6 debt remains empty.
 7. Separate operator WebSocket transport from application commands and read
-   projections. The approved console Stage 1 framing and Stage 2A complete
-   bidirectional schema/producer-validation foundation are present, but
-   `dashboard_server.py` still coordinates application handlers and
-   projections; the modular boundary item is not complete.
+   projections. Stage 7.1 is complete and validated: one instance-owned store
+   owns bounded operator presentation state, while fresh stealth projections
+   come from the manager through `ExecutionCore`; the WebSocket transport no
+   longer owns or mutates a competing stealth cache, and all read/publication
+   paths share the composed runtime catalog and projection owner. The approved
+   console Stage 1 framing and Stage 2A complete bidirectional
+   schema/producer-validation foundation remain present. Stage 7.2 typed
+   command migration and generic parent-CRUD removal, Stage 7.3 instance-owned
+   transport, and Stage 7.4 closeout remain separately gated, so the modular
+   boundary item is not complete.
 8. Isolate reconciliation and historical auditing behind injected readers and
    explicit repair commands.
 9. Reassess process boundaries and durable messaging only after the in-process

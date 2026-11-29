@@ -313,7 +313,7 @@ and object `params`, but never an `id`, `result`, or `error`.
 
 | Notification | Projection |
 |---|---|
-| `v1.projection.runtime` | Coalesced bounded `engine_state` snapshot |
+| `v1.projection.runtime` | Coalesced bounded operator-state snapshot plus fresh stealth/metrics reads |
 | `v1.projection.stealth_orders` | Enriched order map and repricing statistics |
 | `v1.market.ticker` | Newest unsent ticker per product |
 | `v1.market.spread_snapshot` | One-second bounded spread aggregate |
@@ -331,15 +331,21 @@ This barrier establishes response-before-notification ordering; it is not a
 lossless stream-resume protocol. Notifications carry no sequence cursor, and
 the server does not replay market events that occurred before activation.
 
-Dashboard delivery remains latest-state and bounded. Concurrent order,
-position, status, and log mutations coalesce behind one runtime projection
-publisher. Ticker relay retains only the newest unsent update per product.
-Client sends time out after two seconds and lagging clients leave fanout. The
-dashboard cache keeps every active direct order plus the newest 1,000 terminal
-direct orders; durable history remains in PostgreSQL. Spread aggregation uses
-constant per-product memory. Stealth snapshots copy under `state_lock`,
-release it, then enrich referenced parent `client_order_id` values with one
-bulk query.
+Dashboard delivery remains latest-state and bounded. Concurrent direct-order,
+position, status, and log mutations update one instance-owned operator store
+and coalesce behind one runtime projection publisher. The store keeps every
+active direct order plus the newest 1,000 terminal direct orders and the newest
+100 logs; durable history remains in PostgreSQL. It does not cache stealth
+orders or market metrics. Bootstrap, list, export, catch-up, requested,
+runtime, and 30-second safety publications read the fresh detached manager
+projection through `ExecutionCore`. The manager releases its cache lock before
+one bulk parent-row lookup through injected persistence; lookup failure
+degrades to the manager snapshot without enrichment. Bootstrap uses one
+stealth read for both its named stealth result and embedded dashboard state.
+The product catalog is the startup-selected runtime catalog, not a per-request
+file read. Ticker relay retains only the newest unsent update per product.
+Client sends time out after two seconds and lagging clients leave fanout.
+Spread aggregation uses constant per-product memory.
 
 ### Backup document versions
 

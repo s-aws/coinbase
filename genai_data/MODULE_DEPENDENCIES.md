@@ -27,7 +27,8 @@ The contract covers the installed runtime packages plus these supported root
 modules:
 
 - composition: `main.py`, `configuration.py`;
-- operator modules: `dashboard_server.py`, `operator_api/`, `order.py`;
+- operator modules: `dashboard_server.py`, `operator_projection.py`,
+  `operator_api/`, `order.py`;
 - shared logging adapter: `logging_service.py`.
 
 Tests, `genai_tools/`, repository-graph tooling, scripts, and unsupported root
@@ -135,6 +136,14 @@ optional price camouflage no longer reaches through the bridge to its manager.
 The dashboard retains its reviewed handler bridge pending item 7 but no longer
 propagates that capability into `order.py`. The item-5 debt group remains empty
 and the frozen totals do not change.
+Stage 7.1 adds an instance-owned `OperatorProjectionStore` and routes all
+stealth read presentations through `ExecutionCore` to a detached manager
+snapshot. Canonical root enrichment now uses one bulk read on the manager's
+injected `StealthParentPersistence` after its cache lock is released. The
+dashboard no longer imports persistence for export/enrichment and no longer
+owns a competing stealth cache. The two frozen item-7 import edges remain
+because mutation handlers still import `database.order` and
+`database.order_dashboard_helpers`; command migration belongs to Stage 7.2.
 The separately approved terminal-follow-up checkpoint adds required
 `TerminalFollowUpPersistence` to `OrderEngine` and `StealthOrderManager`. The
 consumer-owned protocol and typed domain records stay in the execution/domain

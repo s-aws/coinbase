@@ -73,7 +73,6 @@ def _invoke(bridge, *, state=EngineState.RUNNING, stealth_id=STEALTH_ID):
         patch.object(dashboard_server, "stealth_order_bridge", bridge),
         patch.object(dashboard_server, "EXECUTION_CORE", application_core),
         patch.object(dashboard_server, "get_runtime_controller", return_value=controller),
-        patch.object(dashboard_server, "engine_state", cache),
         patch.object(dashboard_server, "add_log_entry"),
     ):
         asyncio.run(

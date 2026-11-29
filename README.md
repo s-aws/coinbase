@@ -156,7 +156,9 @@ sizes, and product-level policy are loaded from `products.json`; startup tries
 to refresh product metadata from Coinbase and falls back to that validated
 local catalog when the remote catalog is unavailable. A successful dashboard
 startup refresh rewrites the tracked `products.json` file and may leave the
-working tree dirty.
+working tree dirty. Operator bootstrap uses that already-selected in-memory
+catalog, so a cache-write failure cannot make the UI disagree with the live
+runtime.
 
 The database defaults are `127.0.0.1:5432/postgres` with user/password
 `postgres`/`postgres`, so deployment requires every database variable
@@ -246,8 +248,10 @@ Open one of the local HTML files directly in a browser:
 
 Both pages first call `v1.session.bootstrap`; mutation requests remain disabled
 until that response supplies runtime state, products, capabilities, and the
-authoritative stealth projection. Every request has a caller UUID and exactly
-one correlated terminal response. A new socket is excluded from server
+authoritative manager-owned stealth projection. Hydration completes before the
+listener starts, and bootstrap reads that owner directly rather than waiting
+for a dashboard refresh cache. Every request has a caller UUID and exactly one
+correlated terminal response. A new socket is excluded from server
 notifications until its successful bootstrap response is sent; it then gets
 fresh runtime and stealth catch-up projections before normal live updates.
 Correlated read responses such as deployment health remain available without
@@ -341,6 +345,7 @@ and verifies terminal cleanup without retained per-order state.
 | `scripts/validate_release.sh` | Clean-worktree full-suite, graph, and diff release gate |
 | `scripts/bootstrap_runtime_database.sh` | Guarded runtime identity/fresh-state check and schema deployment entry point |
 | `scripts/deploy_runtime.sh` | Foreground paused launcher with live dashboard health verification |
+| `operator_projection.py` | Instance-owned bounded operator presentation state plus fresh stealth/metrics reads |
 | `dashboard_server.py` | Embedded operator JSON-RPC dispatch and state-notification adapter; runtime dependencies are installed by `main.py` |
 | `order.py` | Legacy Python compatibility adapter; originating spans route through the shared `ExecutionCore` |
 | `operator_api/` | Strict JSON-RPC framing plus complete method-param/result and notification schemas with producer validation |

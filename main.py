@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import os
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Mapping, Optional
 
 from bridges.stealth_order_bridge import StealthOrderBridge
 from business.market_metrics import (
@@ -25,6 +25,7 @@ from configuration import (
     ProductConfiguration,
     RuntimeSettings,
     Subscription,
+    build_persisted_product_document,
     load_runtime_settings,
     persist_product_configuration,
 )
@@ -74,6 +75,7 @@ from logging_service import set_backend
 from order import (
     configure_runtime_dependencies as configure_order_runtime_dependencies,
 )
+from operator_projection import OperatorProjectionStore
 
 
 logger = logging.getLogger(__name__)
@@ -98,6 +100,7 @@ class ApplicationRuntime:
     stealth_manager: StealthOrderManager
     stealth_bridge: StealthOrderBridge
     execution_core: ExecutionCore
+    operator_projection: OperatorProjectionStore
     engine: OrderEngine
     public_market_data: PublicMarketDataComponent
     controller: RuntimeController
@@ -107,16 +110,16 @@ def configure_runtime_dependencies(
     *,
     orderbook: OrderBook,
     execution_core: ExecutionCore,
+    operator_projection: OperatorProjectionStore,
     state_publish_interval_seconds: float,
-    market_metrics_reader: Callable[[], Mapping[str, Any]],
 ) -> None:
     """Install composed dependencies in retained operator adapters."""
 
     configure_dashboard_runtime_dependencies(
         orderbook=orderbook,
         execution_core=execution_core,
+        operator_projection=operator_projection,
         state_publish_interval_seconds=state_publish_interval_seconds,
-        market_metrics_reader=market_metrics_reader,
     )
     configure_order_runtime_dependencies(
         execution_core=execution_core,
@@ -271,7 +274,6 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     stealth_lifecycle_hooks = (
         get_global_stealth_lifecycle_hook_registry()
     )
-    projection_sink = DashboardExecutionProjectionSink()
     stealth_manager = StealthOrderManager(
         stealth_order_persistence=execution_persistence,
         stealth_parent_persistence=execution_persistence,
@@ -288,6 +290,26 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         trading_product_resolver=orderbook.get_trading_product_id,
         span_parent_order_reader=execution_persistence,
     )
+    controller = get_runtime_controller()
+    execution_core = ExecutionCore(
+        runtime_controller=controller,
+        stealth_commands=stealth_bridge,
+        stealth_queries=stealth_bridge,
+    )
+    product_document = build_persisted_product_document(
+        products,
+        ticker_to_trading=settings.products.ticker_to_trading,
+    )
+    operator_projection = OperatorProjectionStore(
+        stealth_reader=execution_core,
+        product_catalog={
+            "derivatives": product_document["derivatives"],
+            "spot": product_document["spot"],
+            "metadata": product_document["metadata"],
+        },
+        market_metrics_reader=market_metrics_tracker,
+    )
+    projection_sink = DashboardExecutionProjectionSink(operator_projection)
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=execution_persistence,
@@ -330,20 +352,14 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     )
     stealth_bridge.order_engine = engine
     stealth_manager.profit_validator = engine.profit_validator
-    controller = get_runtime_controller()
-    execution_core = ExecutionCore(
-        runtime_controller=controller,
-        stealth_commands=stealth_bridge,
-        stealth_queries=stealth_bridge,
-    )
 
     configure_runtime_dependencies(
         orderbook=orderbook,
         execution_core=execution_core,
+        operator_projection=operator_projection,
         state_publish_interval_seconds=(
             settings.dashboard_state_publish_interval_seconds
         ),
-        market_metrics_reader=public_market_data.snapshot_metrics,
     )
 
     return ApplicationRuntime(
@@ -353,6 +369,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         stealth_manager=stealth_manager,
         stealth_bridge=stealth_bridge,
         execution_core=execution_core,
+        operator_projection=operator_projection,
         engine=engine,
         public_market_data=public_market_data,
         controller=controller,
@@ -532,10 +549,10 @@ def main(*, environ: Optional[Mapping[str, str]] = None) -> None:
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
-    set_backend(add_log_entry)
     source = os.environ if environ is None else environ
     settings = load_runtime_settings(environ=source)
     runtime = build_application_runtime(settings)
+    set_backend(add_log_entry)
 
     _run_application(
         start_paused=_read_strict_boolean_env(

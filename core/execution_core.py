@@ -65,6 +65,10 @@ class StealthOrderQueryPort(Protocol):
         """Return caller-owned logical orders, optionally filtered by status."""
         ...
 
+    def get_stealth_order_projection(self) -> StealthOrderSnapshot:
+        """Return caller-owned orders enriched for operator presentation."""
+        ...
+
 
 class StealthOrderCommandPort(Protocol):
     """Strategy mutation capabilities owned by the stealth bridge."""
@@ -314,6 +318,13 @@ class ExecutionCore:
         if status is not None and not isinstance(status, StealthOrderStatus):
             raise TypeError("status must be a StealthOrderStatus or None")
         return self._stealth_queries.get_stealth_orders(status=status)
+
+    def snapshot_stealth_order_projection(self) -> StealthOrderSnapshot:
+        """Return fresh persistence-enriched logical orders for operators."""
+
+        return deepcopy(
+            self._stealth_queries.get_stealth_order_projection()
+        )
 
     def _run_originating(
         self,

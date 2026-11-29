@@ -50,6 +50,7 @@ from operator_api.protocol import (
     validate_method_result,
     validate_notification_params,
 )
+from operator_projection import OperatorProjectionStore
 from tests.regression.operator_rpc_test_support import rpc_request, rpc_result
 
 
@@ -901,6 +902,70 @@ def test_bootstrap_response_precedes_activation_and_catch_up_notifications():
     assert ready_client.send.await_count == 2
 
 
+def test_bootstrap_reads_hydrated_stealth_projection_once_from_owner():
+    reader = Mock(name="stealth_projection_reader")
+    reader.snapshot_stealth_order_projection.return_value = {
+        "logical-order": {
+            **_operator_order(),
+            "stealth_order_id": "logical-order",
+        }
+    }
+    metrics_reader = Mock(name="market_metrics_reader")
+    metrics_reader.snapshot.return_value = _dashboard_state()["market_metrics"]
+    projection = OperatorProjectionStore(
+        stealth_reader=reader,
+        product_catalog=_product_catalog(),
+        market_metrics_reader=metrics_reader,
+    )
+
+    with patch.object(
+        dashboard_server,
+        "OPERATOR_PROJECTION",
+        projection,
+    ), patch.object(
+        dashboard_server,
+        "_runtime_status_payload",
+        return_value=_runtime_status(),
+    ):
+        dispatch = asyncio.run(dashboard_server._rpc_session_bootstrap({}))
+
+    reader.snapshot_stealth_order_projection.assert_called_once_with()
+    assert dispatch.payload["products"] == _product_catalog()
+    assert dispatch.payload["stealth_orders"]["orders"] == (
+        dispatch.payload["dashboard_state"]["stealth_orders"]
+    )
+    assert set(dispatch.payload["stealth_orders"]["orders"]) == {
+        "logical-order"
+    }
+
+
+def test_stealth_list_reads_fresh_owner_state_on_every_request():
+    reader = Mock(name="stealth_projection_reader")
+    reader.snapshot_stealth_order_projection.side_effect = [
+        {"first": {"stealth_order_id": "first"}},
+        {"second": {"stealth_order_id": "second"}},
+    ]
+    metrics_reader = Mock(name="market_metrics_reader")
+    metrics_reader.snapshot.return_value = {}
+    projection = OperatorProjectionStore(
+        stealth_reader=reader,
+        product_catalog={},
+        market_metrics_reader=metrics_reader,
+    )
+
+    with patch.object(
+        dashboard_server,
+        "OPERATOR_PROJECTION",
+        projection,
+    ):
+        first = asyncio.run(dashboard_server._rpc_stealth_list({}))
+        second = asyncio.run(dashboard_server._rpc_stealth_list({}))
+
+    assert set(first.payload["orders"]) == {"first"}
+    assert set(second.payload["orders"]) == {"second"}
+    assert reader.snapshot_stealth_order_projection.call_count == 2
+
+
 def test_failed_bootstrap_keeps_client_behind_notification_barrier():
     websocket = Mock(send=AsyncMock())
     runtime_notification = encode_notification(
@@ -1049,14 +1114,15 @@ def test_server_notifications_are_named_and_never_have_correlation_ids():
 
 def test_current_notification_builders_match_method_specific_contracts():
     dashboard_state = _dashboard_state()
+    projection = Mock(name="operator_projection")
+    projection.snapshot_stealth_orders.return_value = {
+        "logical-order": _operator_order()
+    }
+    projection.snapshot_state.return_value = dashboard_state
     with patch.object(
         dashboard_server,
-        "engine_state",
-        dashboard_state,
-    ), patch.object(
-        dashboard_server,
-        "_build_market_metrics_payload",
-        return_value={},
+        "OPERATOR_PROJECTION",
+        projection,
     ), patch.object(
         dashboard_server,
         "_runtime_status_payload",
@@ -1068,12 +1134,8 @@ def test_current_notification_builders_match_method_specific_contracts():
 
     with patch.object(
         dashboard_server,
-        "engine_state",
-        _dashboard_state(),
-    ), patch.object(
-        dashboard_server,
-        "_enrich_stealth_orders_with_parent_data",
-        side_effect=lambda orders: orders,
+        "OPERATOR_PROJECTION",
+        projection,
     ):
         stealth_params = dashboard_server._stealth_orders_snapshot_payload()
 
@@ -1121,7 +1183,7 @@ def test_current_notification_builders_match_method_specific_contracts():
         root_validator.validate(json.loads(encode_notification(method, params)))
 
 
-def _export_manager():
+def _export_projection():
     serialized = {
         "product_id": "BTC-USD",
         "side": "BUY",
@@ -1137,25 +1199,28 @@ def _export_manager():
         "target_movement_type": "P",
         "enable_hotpoint_replication": True,
     }
-    manager = Mock()
-    manager.in_memory_orders = {
+    projection = Mock()
+    projection.snapshot_stealth_orders.return_value = {
         "root-client-order": {
+            **serialized,
             "status": "HIDDEN",
             "parent_order_id": None,
         },
     }
-    manager._serialize_order_for_json.return_value = serialized
-    return manager
+    return projection
 
 
 def test_export_v2_round_trips_hotpoint_replication_without_loss():
     websocket = Mock(send=AsyncMock())
-    manager = _export_manager()
-    bridge = Mock(stealth_manager=manager)
+    projection = _export_projection()
 
-    with patch.object(dashboard_server, "stealth_order_bridge", bridge), patch(
-        "database.order.get_parent_order",
-        return_value={"enable_hotpoint_replication": True},
+    with patch.object(
+        dashboard_server,
+        "OPERATOR_PROJECTION",
+        projection,
+    ), patch.object(
+        dashboard_server,
+        "add_log_entry",
     ):
         asyncio.run(dashboard_server.handle_client_message(
             websocket,
@@ -1183,6 +1248,9 @@ def test_export_v2_round_trips_hotpoint_replication_without_loss():
         dashboard_server,
         "_broadcast_stealth_orders_projection",
         new=AsyncMock(),
+    ), patch.object(
+        dashboard_server,
+        "add_log_entry",
     ):
         asyncio.run(dashboard_server.handle_client_message(
             import_websocket,
@@ -1232,6 +1300,9 @@ def test_version_one_import_defaults_unrepresented_hotpoint_flag_with_warning():
         dashboard_server,
         "_broadcast_stealth_orders_projection",
         new=AsyncMock(),
+    ), patch.object(
+        dashboard_server,
+        "add_log_entry",
     ):
         asyncio.run(dashboard_server.handle_client_message(
             websocket,
