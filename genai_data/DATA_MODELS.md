@@ -380,7 +380,12 @@ sequence form a partial unique identity. These rows never become fills.
 ## Analytics Support Tables
 
 ### `market_tick`
-Downsampled ticker persistence (typically <= 1 row/sec/product).
+Best-effort downsampled ticker persistence (normally no more than one submitted
+row per second per product). `DatabaseMarketDataPersistenceAdapter` owns its
+lazy DDL and independent row/retention transactions; bounded recorder
+backpressure may intentionally omit telemetry during an outage. `ts` remains a
+naive UTC `TIMESTAMP`; history and retention SQL converts current time to naive
+UTC before comparing cutoffs.
 
 ### `market_candle_1m`
 1-minute OHLC fallback table used for chart backfill.

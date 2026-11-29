@@ -50,9 +50,16 @@ average, negative = below.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import threading
 import time
 from typing import Dict, List, Optional
+
+from business.market_data_ports import MarketDataPersistence
+from logging_service import get_logger
+
+
+logger = get_logger("MarketMetrics")
 
 
 # Standard trading-timeframe windows. Default for every consumer.
@@ -161,11 +168,15 @@ class MarketMetricsTracker:
             agg[1] += price_f
             agg[2] = price_f
 
-            self._last[product_id] = (price_f, ts_f)
+            previous_last = self._last.get(product_id)
+            if previous_last is None or ts_f >= previous_last[1]:
+                self._last[product_id] = (price_f, ts_f)
 
-            # Prune. ``epoch_minute`` is the latest "now"; anything older
-            # than the largest window can no longer affect any snapshot.
-            cutoff = epoch_minute - _MAX_BUCKETS
+            # Historical warm-load may race a newer live tick. Prune against
+            # the newest timestamp observed for this product, never against
+            # whichever older row happened to arrive last.
+            latest_minute = int(self._last[product_id][1] // 60)
+            cutoff = latest_minute - _MAX_BUCKETS
             if len(product_buckets) > _MAX_BUCKETS + 8:
                 # Only walk the dict when it's grown past the bound;
                 # otherwise the membership is already trimmed and the
@@ -246,30 +257,10 @@ class MarketMetricsTracker:
             self._last.clear()
 
 
-# ---------------------------------------------------------------- module-level
-
-_singleton: Optional[MarketMetricsTracker] = None
-_singleton_lock = threading.Lock()
-
-
-def get_market_metrics_tracker() -> MarketMetricsTracker:
-    """Return the process-wide tracker singleton.
-
-    Engine threads (producers) and the dashboard broadcast thread
-    (consumer) both go through this getter so they're guaranteed to
-    share state. Lazy-init under a lock to avoid races during startup.
-    """
-    global _singleton
-    if _singleton is None:
-        with _singleton_lock:
-            if _singleton is None:
-                _singleton = MarketMetricsTracker()
-    return _singleton
-
-
 def warm_load_from_market_tick(
+    tracker: MarketMetricsTracker,
+    history_reader: MarketDataPersistence,
     lookback_minutes: Optional[int] = None,
-    db=None,
 ) -> int:
     """Replay persisted ticks from ``market_tick`` into the tracker.
 
@@ -291,10 +282,10 @@ def warm_load_from_market_tick(
         (see ``core/order_engine.py``).
 
     Args:
+        tracker: Explicit live tracker instance to hydrate.
+        history_reader: Injected market history persistence capability.
         lookback_minutes: How far back to pull. Defaults to the largest
             window in any preset (so all configured windows can populate).
-        db: Optional ``PostgresDB`` instance. Defaults to a fresh one;
-            we close it on exit only if we created it.
 
     Returns:
         Number of rows replayed (0 on any error, by design).
@@ -302,45 +293,26 @@ def warm_load_from_market_tick(
     if lookback_minutes is None:
         lookback_minutes = _MAX_BUCKETS
 
-    own_db = False
-    try:
-        if db is None:
-            from database.database import PostgresDB
-            db = PostgresDB()
-            own_db = True
+    if tracker is None:
+        raise ValueError("warm_load_from_market_tick requires tracker")
+    if history_reader is None:
+        raise ValueError("warm_load_from_market_tick requires history_reader")
 
-        rows = db.execute_query(
-            """
-            SELECT product_id, ts, price
-              FROM market_tick
-             WHERE ts >= NOW() - (%s || ' minutes')::interval
-               AND price IS NOT NULL
-               AND price > 0
-             ORDER BY ts ASC
-            """,
-            (str(int(lookback_minutes)),),
-        ) or []
+    try:
+        rows = history_reader.load_recent_market_ticks(
+            int(lookback_minutes)
+        )
     except Exception as e:
         # Best-effort: missing table, no DB, schema drift, etc. Log and
         # return 0 — the tracker simply starts empty as it would have
         # without warm-load.
-        try:
-            from logging_service import get_logger
-            get_logger("MarketMetrics").warning(
-                f"warm_load_from_market_tick: query failed: "
-                f"{type(e).__name__}: {e}"
-            )
-        except Exception:
-            pass
+        logger.warning(
+            "warm_load_from_market_tick: query failed: %s: %s",
+            type(e).__name__,
+            e,
+        )
         return 0
-    finally:
-        if own_db and db is not None:
-            try:
-                db.disconnect()
-            except Exception:
-                pass
 
-    tracker = get_market_metrics_tracker()
     replayed = 0
     for row in rows:
         try:
@@ -349,10 +321,17 @@ def warm_load_from_market_tick(
             ts = row.get("ts")
             if not product_id or price is None or ts is None:
                 continue
-            # ``ts`` is a datetime; convert to unix seconds. Recorder
-            # writes UTC (datetime.utcfromtimestamp), so timestamp() is
-            # unambiguous here even on hosts in non-UTC zones.
-            tracker.record(product_id, float(price), ts=ts.timestamp())
+            # ``market_tick.ts`` is a PostgreSQL TIMESTAMP containing UTC but
+            # returns as a naive datetime. Attach UTC explicitly; bare
+            # datetime.timestamp() would otherwise apply the host timezone.
+            timestamp_value = ts
+            if isinstance(ts, datetime) and ts.tzinfo is None:
+                timestamp_value = ts.replace(tzinfo=timezone.utc)
+            tracker.record(
+                product_id,
+                float(price),
+                ts=timestamp_value.timestamp(),
+            )
             replayed += 1
         except Exception:
             continue

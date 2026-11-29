@@ -97,6 +97,9 @@ existing registries, including best-effort stealth lifecycle auditing.
   manager and engine consume typed stealth, parent, exact-execution, ledger,
   and audit capabilities and never import database helpers or store a raw
   database client.
+- `database/market_data_persistence.py` owns lazy `market_tick` DDL, inserts,
+  retention, and history reads behind the market-data-owned persistence
+  contract. Metrics and recorder modules contain no SQL or database import.
 - Database-backed order records are the durable authority. `OrderEngine` and
   `StealthOrderManager` hold working execution state; dashboard payloads,
   event-stream rows, and lifecycle audit markers are projections and must not
@@ -136,7 +139,7 @@ modules, new reverse-zone imports, new import cycles, new broad/untyped
 constructor capability surfaces, and new reflection mechanisms that can hide
 those surfaces.
 
-The contract records eight reverse-zone import edges, no strongly connected
+The contract records five reverse-zone import edges, no strongly connected
 runtime import component, 23 broad constructor capability surfaces, and six
 reflection/namespace escape signatures. Item 4 retired the configuration edges
 and former import cycle; the supported operator-surface cleanup retired six
@@ -192,6 +195,15 @@ narrow detached product-metadata reader for optional legacy price camouflage;
 the adapter retains no bridge or manager capability. Direct span requests now
 cross the shared atomic application-command admission boundary, while legacy
 request translation and response shaping remain in the operator adapter.
+Public market-data Stage 6.1 constructs one metrics tracker and one bounded
+tick recorder in `main.py`. `OrderEngine` temporarily remains the public-feed
+and ticker-worker owner, but consumes those explicit instances rather than
+process singletons. Recorder submission under `ticker_lock` is bounded and
+non-blocking; DDL and INSERT work runs on the recorder worker through
+`DatabaseMarketDataPersistenceAdapter`. The dashboard receives only a metrics
+snapshot callable, and asynchronous history replay cannot replace a newer live
+latest-price marker. Actual public-feed ownership extraction remains Stage 6.2
+and requires separate approval.
 The separately approved terminal-origination checkpoint adds required
 `TerminalFollowUpPersistence` without authorizing factual-progress or hotpoint
 work. Ordinary terminal events use `(source placement client_order_id,
@@ -238,7 +250,9 @@ adapters must not add blocking network or database work at these call sites.
 - dedup bucket rotation loop
 - dashboard status monitor loop
 - fee manager refresh loop (hourly)
-- market tick retention sweeper (if recorder initialized)
+- bounded market tick persistence worker and retention sweeper (when the
+  explicit recorder is configured)
+- asynchronous market-metrics history replay (when its reader is configured)
 
 Parent/child reconciliation reads the flat `order_parent` table once per cycle.
 It builds roots and linked rows in two passes, validates that every link points
@@ -345,6 +359,10 @@ Primary lock boundaries:
 - `RuntimeController` state lock + inflight lock: lifecycle state and drain accounting.
 - `OrderEngine._ticker_ingress_lock`: serialized ticker enqueue and explicit
   full-queue recovery across concurrent websocket producers.
+- `MarketTickRecorder` throttle, health, and lifecycle locks plus its bounded
+  queue: at most one submitted sample per product/interval, explicit
+  telemetry-only loss on saturation, and sticky start/stop ownership. Its
+  worker performs database operations outside `ticker_lock`.
 - `UserFeedProcessor._user_reducer_lock`: serializes private-envelope reduction
   against connection-generation changes; `_user_feed_lock` protects only the
   authenticated stream phase, generation, connection sequence, and bootstrap
@@ -671,7 +689,7 @@ existing best-effort candle backfill.
 
 Analytics support tables are created lazily by their telemetry paths rather
 than included in the required runtime bootstrap:
-- `market_tick` (live recorder)
+- `market_tick` (bounded live recorder through the market persistence adapter)
 - `market_candle_1m` (historical candle fallback)
 
 Those two tables are the only non-runtime public tables allowed by the fresh

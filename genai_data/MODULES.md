@@ -62,6 +62,8 @@ Bootstraps:
 - one immutable settings snapshot, authenticated REST adapter, and
   credential-configured WebSocket client factory
 - one shared `core.orderbook.OrderBook` product/position/runtime-state owner
+- one explicit market metrics tracker, bounded tick recorder, and market-data
+  persistence adapter; the dashboard receives only the tracker snapshot reader
 - explicit REST, metadata, product-resolution, and position readers for
   execution, dashboard, and reconciliation consumers
 - one dashboard execution projection sink and the shared WebSocket, fill,
@@ -162,6 +164,9 @@ Responsibilities:
 - ownership classification (`local`, `external`, `unknown`)
 - order/position/status/log/ticker/spread publication through an injected
   projection sink
+- temporary Stage 6.1 ownership of public ticker processing with explicitly
+  injected metrics and bounded telemetry instances; ticker handling submits no
+  database transaction
 - atomic RuntimeController admission for worker-originated hotpoint placement
 - one-shot DB/REST preparation outside the lifecycle lock, bounded worker
   publication serialized against cooperative stop, and partial-start cleanup
@@ -179,7 +184,8 @@ lifecycle but receives a fresh client for each worker/reconnect and stores no
 exchange credentials. A deliberately isolated constructor gets stateless
 hook/projection no-ops; the supported `main.py` runtime injects the existing
 shared registries. The engine no longer imports dashboard, integration
-registry, external adapter, or Coinbase SDK modules.
+registry, external adapter, Coinbase SDK, or database modules. Public-feed
+ownership remains here until separately approved Stage 6.2.
 
 ### `core/execution_ports.py`
 Consumer-owned structural protocols for execution persistence, the projection
@@ -417,8 +423,13 @@ It is distinct from moving existing hidden orders after a same-side fill; the
 latter subsystem and cancel/re-entry distance policy are absent here.
 
 ### Telemetry and Metrics
-- `business/market_tick_recorder.py`
-- `business/market_metrics.py`
+- `business/market_data_ports.py`: narrow persistence contract owned by the
+  market-data consumer
+- `business/market_tick_recorder.py`: instance-owned per-product throttle,
+  bounded non-blocking submission queue, persistence/retention workers, and
+  detached health counters
+- `business/market_metrics.py`: instance-owned rolling minute buckets,
+  timestamp-monotonic latest marker, and injected best-effort history replay
 
 ### Lot/Position Models
 - `business/position_lot.py`, `business/lot_builder.py`, `business/lot_config.py`
@@ -457,6 +468,13 @@ Hotpoint root/execution-identity transaction. Event-stream storage
 initialization retains its five existing helper calls and partial-failure
 behavior. Approved persistence ports extend this one adapter rather than
 introduce parallel implementations.
+
+### `database/market_data_persistence.py`
+Concrete `market_tick` adapter composed by `main.py`. It owns lazy table/index
+DDL, per-row inserts, retention deletes, and startup history SELECTs. Live
+writes retain the shared runtime database client's serialized transaction lock;
+history replay uses and closes a short-lived independent client so its multi-day
+read does not occupy the execution client's cursor lock.
 
 ### `database/schema.py`
 Single ordered additive bootstrap for all required runtime trading tables.

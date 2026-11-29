@@ -82,6 +82,9 @@ Examples include:
 - stop races across fee refresh legs, sampled dashboard status publication,
   websocket factory composition, per-attempt client freshness, disconnect
   ownership, closed-connection translation, and retryable engine cleanup
+- instance-owned market metrics, timestamp-monotonic history replay, bounded
+  telemetry backpressure, fail-soft persistence/retention, lazy market SQL, and
+  explicit composition/dashboard reader wiring
 - authenticated user-channel topology, connection-generation sequence fencing,
   PATCH/UPDATE pagination and live dispatch, fail-closed malformed/overflow
   handling at both queue boundaries, whole-envelope atomic admission, initial

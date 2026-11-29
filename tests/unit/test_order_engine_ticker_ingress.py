@@ -329,12 +329,8 @@ def test_ticker_worker_publishes_resets_before_retained_tick_and_forwards_time(
         publish_ticker=lambda *_args, **_kwargs: None,
         record_spread=lambda *_args, **_kwargs: None,
     )
-    monkeypatch.setattr(
-        order_engine_module,
-        "_get_market_tick_recorder",
-        lambda: None,
-    )
-    monkeypatch.setattr(order_engine_module, "MARKET_METRICS_AVAILABLE", False)
+    engine._market_tick_recorder = None
+    engine._market_metrics_tracker = None
     monkeypatch.setattr(order_engine_module, "monotonic", lambda: 123.456)
 
     event_time = "2026-08-27T12:35:00Z"
@@ -375,7 +371,7 @@ def test_ticker_worker_publishes_resets_before_retained_tick_and_forwards_time(
     assert engine.event_queue[ChannelType.TICKER.value].unfinished_tasks == 0
 
 
-def test_ticker_worker_suppresses_only_stale_product_side_effects(monkeypatch):
+def test_ticker_worker_suppresses_only_stale_product_side_effects():
     engine = OrderEngine.__new__(OrderEngine)
     engine._shutdown_event = threading.Event()
     engine._worker_queue_poll_seconds = 0.01
@@ -443,17 +439,8 @@ def test_ticker_worker_suppresses_only_stale_product_side_effects(monkeypatch):
             ("spread", args)
         ),
     )
-    monkeypatch.setattr(
-        order_engine_module,
-        "_get_market_tick_recorder",
-        lambda: RecordingTickRecorder(),
-    )
-    monkeypatch.setattr(order_engine_module, "MARKET_METRICS_AVAILABLE", True)
-    monkeypatch.setattr(
-        order_engine_module,
-        "_get_market_metrics_tracker",
-        lambda: RecordingMetricsTracker(),
-    )
+    engine._market_tick_recorder = RecordingTickRecorder()
+    engine._market_metrics_tracker = RecordingMetricsTracker()
 
     stale_ticker = {
         "product_id": "SOL-USD",

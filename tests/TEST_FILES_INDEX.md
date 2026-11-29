@@ -107,8 +107,8 @@ an explicit user request.
 | [test_main_startup_gate.py](regression/test_main_startup_gate.py) | 41 | Fail-closed startup ordering for stealth decision and exact-execution activation. |
 | [test_maker_taker_fee_selection.py](regression/test_maker_taker_fee_selection.py) | 5 | Regression: maker/taker selection is schedule-specific and post-only driven. |
 | [test_manual_stealth_rehide.py](regression/test_manual_stealth_rehide.py) | 16 | Manual Rehide reuses authenticated rearm without repricing or duplication. |
-| [test_market_metrics_tracker.py](regression/test_market_metrics_tracker.py) | 17 | Regression tests for business.market_metrics.MarketMetricsTracker. |
-| [test_market_tick_recorder.py](regression/test_market_tick_recorder.py) | 9 | Regression: market-tick recorder throttle, table creation, and retention. |
+| [test_market_metrics_tracker.py](regression/test_market_metrics_tracker.py) | 17 | Instance-owned market buckets, presets, injected replay, and monotonic latest-price regression coverage. |
+| [test_market_tick_recorder.py](regression/test_market_tick_recorder.py) | 9 | Bounded telemetry queue, lifecycle, persistence failures, retention, and concrete market SQL adapter coverage. |
 | [test_module_boundaries.py](regression/test_module_boundaries.py) | 4 | Source-only module direction, import-cycle, broad capability, and reflection-debt contracts. |
 | [test_nonmanager_price_boundaries.py](regression/test_nonmanager_price_boundaries.py) | 4 | Regression coverage for exchange-bound prices outside the stealth manager. |
 | [test_operator_cancel_dashboard.py](regression/test_operator_cancel_dashboard.py) | 6 | Operator commands retain cancellation truth until exchange confirmation. |

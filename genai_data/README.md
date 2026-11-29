@@ -60,8 +60,9 @@ This is a multithreaded Coinbase trading engine with:
   param/result and notification schemas plus method-correlated producer
   validation, a response-first bootstrap notification barrier, and two current
   prototype browser consumers.
-- Durable market telemetry (`market_tick`, `market_candle_1m`) retained for
-  engine use and future analysis.
+- Instance-owned market metrics plus bounded best-effort `market_tick`
+  persistence, with `market_candle_1m` candle backfill retained for future
+  analysis.
 - Cross-venue support libraries remain under `market_intel/` and `external/`,
   but currently have no supported operator entrypoint.
 

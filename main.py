@@ -12,9 +12,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import os
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from bridges.stealth_order_bridge import StealthOrderBridge
+from business.market_metrics import (
+    MarketMetricsTracker,
+    warm_load_from_market_tick,
+)
+from business.market_tick_recorder import MarketTickRecorder
 from configuration import (
     ProductConfiguration,
     RuntimeSettings,
@@ -44,6 +49,9 @@ from dashboard_server import (
 )
 from database import order as order_db
 from database.execution_persistence import DatabaseOrderPersistenceAdapter
+from database.market_data_persistence import (
+    DatabaseMarketDataPersistenceAdapter,
+)
 from external.runtime import (
     build_rest_client,
     build_websocket_client_factory,
@@ -89,6 +97,8 @@ class ApplicationRuntime:
     stealth_bridge: StealthOrderBridge
     execution_core: ExecutionCore
     engine: OrderEngine
+    market_metrics_tracker: MarketMetricsTracker
+    market_tick_recorder: MarketTickRecorder
     controller: RuntimeController
 
 
@@ -97,6 +107,7 @@ def configure_runtime_dependencies(
     orderbook: OrderBook,
     execution_core: ExecutionCore,
     state_publish_interval_seconds: float,
+    market_metrics_reader: Callable[[], Mapping[str, Any]],
 ) -> None:
     """Install composed dependencies in retained operator adapters."""
 
@@ -104,6 +115,7 @@ def configure_runtime_dependencies(
         orderbook=orderbook,
         execution_core=execution_core,
         state_publish_interval_seconds=state_publish_interval_seconds,
+        market_metrics_reader=market_metrics_reader,
     )
     configure_order_runtime_dependencies(
         execution_core=execution_core,
@@ -235,6 +247,11 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         settings.api_secret,
     )
     execution_persistence = DatabaseOrderPersistenceAdapter(order_db.DB_CLIENT)
+    market_data_persistence = DatabaseMarketDataPersistenceAdapter(
+        order_db.DB_CLIENT
+    )
+    market_metrics_tracker = MarketMetricsTracker()
+    market_tick_recorder = MarketTickRecorder(market_data_persistence)
     products = _load_startup_products(rest_client, settings.products)
     positions = _load_startup_positions(rest_client)
     orderbook = OrderBook(
@@ -288,6 +305,12 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         projection_sink=projection_sink,
         rest_client=rest_client,
         futures_positions_reader=lambda: fetch_futures_positions(rest_client),
+        market_tick_recorder=market_tick_recorder,
+        market_metrics_tracker=market_metrics_tracker,
+        market_metrics_warm_loader=lambda: warm_load_from_market_tick(
+            market_metrics_tracker,
+            market_data_persistence,
+        ),
     )
     stealth_bridge.order_engine = engine
     stealth_manager.profit_validator = engine.profit_validator
@@ -304,6 +327,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         state_publish_interval_seconds=(
             settings.dashboard_state_publish_interval_seconds
         ),
+        market_metrics_reader=market_metrics_tracker.snapshot,
     )
 
     return ApplicationRuntime(
@@ -314,6 +338,8 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         stealth_bridge=stealth_bridge,
         execution_core=execution_core,
         engine=engine,
+        market_metrics_tracker=market_metrics_tracker,
+        market_tick_recorder=market_tick_recorder,
         controller=controller,
     )
 

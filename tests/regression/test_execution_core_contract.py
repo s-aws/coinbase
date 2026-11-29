@@ -260,6 +260,25 @@ def test_main_composes_one_execution_core_from_existing_owners(
         name="DatabaseOrderPersistenceAdapter",
         return_value=execution_persistence,
     )
+    market_data_persistence = object()
+    market_data_persistence_factory = Mock(
+        name="DatabaseMarketDataPersistenceAdapter",
+        return_value=market_data_persistence,
+    )
+    market_metrics_tracker = Mock(name="market_metrics_tracker")
+    market_metrics_tracker_factory = Mock(
+        name="MarketMetricsTracker",
+        return_value=market_metrics_tracker,
+    )
+    market_tick_recorder = object()
+    market_tick_recorder_factory = Mock(
+        name="MarketTickRecorder",
+        return_value=market_tick_recorder,
+    )
+    warm_load_market_metrics = Mock(
+        name="warm_load_from_market_tick",
+        return_value=7,
+    )
     websocket_client_factory = object()
     websocket_factory_builder = Mock(
         name="build_websocket_client_factory",
@@ -300,6 +319,26 @@ def test_main_composes_one_execution_core_from_existing_owners(
         main,
         "DatabaseOrderPersistenceAdapter",
         persistence_factory,
+    )
+    monkeypatch.setattr(
+        main,
+        "DatabaseMarketDataPersistenceAdapter",
+        market_data_persistence_factory,
+    )
+    monkeypatch.setattr(
+        main,
+        "MarketMetricsTracker",
+        market_metrics_tracker_factory,
+    )
+    monkeypatch.setattr(
+        main,
+        "MarketTickRecorder",
+        market_tick_recorder_factory,
+    )
+    monkeypatch.setattr(
+        main,
+        "warm_load_from_market_tick",
+        warm_load_market_metrics,
     )
     monkeypatch.setattr(main, "_load_startup_products", Mock(return_value={}))
     monkeypatch.setattr(main, "_load_startup_positions", Mock(return_value={}))
@@ -358,6 +397,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
 
     projection_sink_factory.assert_called_once_with()
     persistence_factory.assert_called_once_with(db_client)
+    market_data_persistence_factory.assert_called_once_with(db_client)
+    market_metrics_tracker_factory.assert_called_once_with()
+    market_tick_recorder_factory.assert_called_once_with(
+        market_data_persistence
+    )
     websocket_factory_builder.assert_called_once_with(
         "test-key",
         "test-secret",
@@ -383,6 +427,9 @@ def test_main_composes_one_execution_core_from_existing_owners(
     futures_positions_reader = engine_arguments.pop(
         "futures_positions_reader"
     )
+    market_metrics_warm_loader = engine_arguments.pop(
+        "market_metrics_warm_loader"
+    )
     assert engine_arguments == {
         "orderbook": orderbook,
         "parent_persistence": execution_persistence,
@@ -401,8 +448,15 @@ def test_main_composes_one_execution_core_from_existing_owners(
         "stealth_lifecycle_hooks": stealth_lifecycle_hooks,
         "projection_sink": projection_sink,
         "rest_client": rest_client,
+        "market_tick_recorder": market_tick_recorder,
+        "market_metrics_tracker": market_metrics_tracker,
     }
     assert futures_positions_reader() is futures_positions
+    assert market_metrics_warm_loader() == 7
+    warm_load_market_metrics.assert_called_once_with(
+        market_metrics_tracker,
+        market_data_persistence,
+    )
     fetch_futures_positions.assert_called_once_with(rest_client)
     execution_core_factory.assert_called_once_with(
         runtime_controller=controller,
@@ -412,18 +466,22 @@ def test_main_composes_one_execution_core_from_existing_owners(
     assert runtime.execution_core is execution_core
     assert runtime.controller is controller
     assert runtime.stealth_bridge is bridge
+    assert runtime.market_metrics_tracker is market_metrics_tracker
+    assert runtime.market_tick_recorder is market_tick_recorder
     assert bridge.order_engine is engine
     assert manager.profit_validator is engine.profit_validator
     configure_dashboard.assert_called_once_with(
         orderbook=orderbook,
         execution_core=execution_core,
         state_publish_interval_seconds=1.0,
+        market_metrics_reader=market_metrics_tracker.snapshot,
     )
 
 
 def test_main_configures_dashboard_and_order_adapters(monkeypatch) -> None:
     orderbook = Mock(name="orderbook")
     execution_core = Mock(name="execution_core")
+    market_metrics_reader = Mock(name="market_metrics_reader")
     configure_dashboard = Mock(name="configure_dashboard")
     configure_order = Mock(name="configure_order")
     monkeypatch.setattr(
@@ -441,12 +499,14 @@ def test_main_configures_dashboard_and_order_adapters(monkeypatch) -> None:
         orderbook=orderbook,
         execution_core=execution_core,
         state_publish_interval_seconds=0.5,
+        market_metrics_reader=market_metrics_reader,
     )
 
     configure_dashboard.assert_called_once_with(
         orderbook=orderbook,
         execution_core=execution_core,
         state_publish_interval_seconds=0.5,
+        market_metrics_reader=market_metrics_reader,
     )
     configure_order.assert_called_once_with(
         execution_core=execution_core,

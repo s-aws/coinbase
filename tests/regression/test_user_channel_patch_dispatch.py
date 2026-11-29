@@ -1514,6 +1514,9 @@ def _websocket_connection_engine() -> OrderEngine:
     }
     engine.websocket_thread_maximum = 3
     engine._shutdown_event = threading.Event()
+    engine._market_tick_recorder = None
+    engine._market_metrics_tracker = None
+    engine._market_metrics_warm_loader = None
     engine.websocket_client_factory = Mock(name="websocket_client_factory")
     engine.on_open = Mock(name="on_open")
     engine.on_message = Mock(name="on_message")
@@ -1623,26 +1626,33 @@ def test_private_connection_close_builds_a_fresh_client_and_generation():
     )
 
 
-def test_startup_launches_configured_public_fanout_and_one_private_owner(
-    monkeypatch,
-):
+def test_startup_launches_configured_public_fanout_and_one_private_owner():
     engine = _websocket_connection_engine()
     engine.load_parent_child_order_ids = Mock(return_value=True)
     engine._raise_if_background_startup_stopped = Mock()
     engine._publish_engine_status = Mock()
     engine._start_hotpoint_background = Mock()
     engine._commit_startup_activation = Mock(return_value=True)
+    recorder = Mock(name="market_tick_recorder")
+    warm_loader = Mock(name="market_metrics_warm_loader", return_value=3)
+    engine._market_tick_recorder = recorder
+    engine._market_metrics_warm_loader = warm_loader
     engine.fee_manager = Mock(name="fee_manager")
     started = []
     engine._start_owned_thread = Mock(
         side_effect=lambda **kwargs: started.append(kwargs)
     )
-    monkeypatch.setattr(
-        order_engine_module, "MARKET_TICK_RECORDER_AVAILABLE", False
-    )
-    monkeypatch.setattr(order_engine_module, "MARKET_METRICS_AVAILABLE", False)
-
     engine._start_background_threads_unlocked()
+
+    assert any(
+        item.args == ("market-tick-recorder", recorder.start)
+        for item in engine._commit_startup_activation.call_args_list
+    )
+    warm_load_start = next(
+        item for item in started if item["name"] == "market-metrics-warmload"
+    )
+    warm_load_start["target"]()
+    warm_loader.assert_called_once_with()
 
     websocket_launches = {
         item["name"]: item["target"]

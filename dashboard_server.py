@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Thread, Lock
-from typing import Any, Awaitable, Callable, Dict, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, Mapping, Optional, Set
 import websockets
 from websockets.server import WebSocketServerProtocol
 
@@ -187,11 +187,21 @@ stealth_order_bridge = None
 EXECUTION_CORE: Optional[ExecutionCore] = None
 
 
+def _empty_market_metrics_reader() -> Dict[str, Any]:
+    return {}
+
+
+MARKET_METRICS_READER: Callable[[], Mapping[str, Any]] = (
+    _empty_market_metrics_reader
+)
+
+
 def configure_runtime_dependencies(
     *,
     orderbook: Any,
     execution_core: ExecutionCore,
     state_publish_interval_seconds: float,
+    market_metrics_reader: Callable[[], Mapping[str, Any]],
 ) -> None:
     """Install the live adapters owned and constructed by ``main.py``."""
 
@@ -199,14 +209,18 @@ def configure_runtime_dependencies(
         raise ValueError("orderbook is required")
     if execution_core is None:
         raise ValueError("execution_core is required")
+    if market_metrics_reader is None:
+        raise ValueError("market_metrics_reader is required")
     interval = max(0.01, float(state_publish_interval_seconds))
 
     global ORDERBOOK
     global DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS
     global EXECUTION_CORE
+    global MARKET_METRICS_READER
     EXECUTION_CORE = execution_core
     ORDERBOOK = orderbook
     DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS = interval
+    MARKET_METRICS_READER = market_metrics_reader
 
 
 def _product_metadata_reader(product_id: str) -> Dict[str, Any]:
@@ -217,20 +231,6 @@ def _product_metadata_reader(product_id: str) -> Dict[str, Any]:
     return ORDERBOOK.get_product_metadata(product_id)
 
 
-# In-memory Fibonacci-window market metrics tracker. Optional dependency
-# so the dashboard still imports cleanly in DB-less smoke tests where the
-# business package may be partially mocked.
-try:
-    from business.market_metrics import (
-        get_market_metrics_tracker as _get_market_metrics_tracker,
-    )
-    _MARKET_METRICS_AVAILABLE = True
-except ImportError:
-    _MARKET_METRICS_AVAILABLE = False
-    def _get_market_metrics_tracker():
-        return None
-
-
 def _build_market_metrics_payload() -> Dict[str, Any]:
     """Snapshot the in-memory Fibonacci-window tracker for broadcast.
 
@@ -238,13 +238,8 @@ def _build_market_metrics_payload() -> Dict[str, Any]:
     can treat the field as always-present-but-possibly-empty (the same
     contract as ``stealth_orders``).
     """
-    if not _MARKET_METRICS_AVAILABLE:
-        return {}
     try:
-        tracker = _get_market_metrics_tracker()
-        if tracker is None:
-            return {}
-        return tracker.snapshot()
+        return dict(MARKET_METRICS_READER())
     except Exception as e:
         # Never let metrics fail a broadcast — log and degrade.
         logger.debug(f"Failed to build market metrics payload: {e}")

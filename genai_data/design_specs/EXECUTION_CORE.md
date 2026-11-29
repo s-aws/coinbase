@@ -53,8 +53,9 @@ rules.
 - `dashboard_server.py` currently handles 17 supported request types; six are
   classified locally as originating work.
 - `module_boundaries.toml` assigns no remaining reverse import to checklist
-  item 5. The repository-wide frozen totals are eight reverse imports, zero
-  cycles, 23 broad capabilities, and six reflection signatures.
+  item 5. At the Stage 5.6 closeout checkpoint, the repository-wide frozen
+  totals were eight reverse imports, zero cycles, 23 broad capabilities, and
+  six reflection signatures.
 - Constructor changes are broad even when production wiring is small:
   `OrderEngine` has 15 executable construction sites and two documentation
   examples; every executable site now supplies the required WebSocket factory
@@ -640,8 +641,8 @@ observation or exact-execution behavior, schema, transaction, UI, operator
 protocol, deployment, or public reconnect design. Public recovery still
 depends on Coinbase SDK retry, `coinbase-advanced-py>=1.8,<2` remains the
 accepted release range, and the wrapper's advanced raw-SDK escape remains
-deferred. The resulting frozen boundary is eight reverse imports, zero runtime
-cycles, 23 broad capabilities, and six reflection signatures.
+deferred. The resulting Stage 5.5 boundary was eight reverse imports, zero
+runtime cycles, 23 broad capabilities, and six reflection signatures.
 
 ### 5.6 Compatibility and closeout
 
@@ -956,8 +957,9 @@ Stage 5.6 adds:
 The empty item-5 debt group remains in the executable contract as a regression
 sentinel. No lifecycle owner, database/schema/transaction boundary, exchange
 behavior, operator protocol, UI, deployment path, or item-6/item-7 ownership is
-changed. The frozen boundary remains eight reverse imports, zero runtime
-cycles, 23 broad capabilities, and six reflection signatures.
+changed. At this Stage 5.6 checkpoint, the frozen boundary remained eight
+reverse imports, zero runtime cycles, 23 broad capabilities, and six reflection
+signatures.
 
 Stage 5.6 validation: the complete local non-external gate passed 1,881 tests
 with 17 skipped and 11 external tests deselected. Changed-Python compilation

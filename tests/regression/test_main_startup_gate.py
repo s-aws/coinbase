@@ -34,6 +34,8 @@ def _bare_order_engine() -> main.OrderEngine:
     engine._stop_cleanup_lock = threading.Lock()
     engine._shutdown_event = threading.Event()
     engine._market_tick_recorder = None
+    engine._market_metrics_tracker = None
+    engine._market_metrics_warm_loader = None
     engine._hotpoint_decay_sweeper = None
     engine.execution_reconciler = Mock(name="execution_reconciler")
     engine.event_executor = Mock(name="event_executor")
@@ -942,6 +944,9 @@ def test_stop_cannot_be_overwritten_by_stale_monitor_status(
 def test_order_engine_stop_retries_component_cleanup(monkeypatch) -> None:
     controller = RuntimeController()
     engine = _bare_order_engine()
+    recorder = Mock(name="market_tick_recorder")
+    recorder.stop.side_effect = [RuntimeError("first stop failed"), None]
+    engine._market_tick_recorder = recorder
     fee_manager = Mock(name="fee_manager")
     fee_manager.stop.side_effect = [RuntimeError("first stop failed"), None]
     engine.fee_manager = fee_manager
@@ -954,6 +959,7 @@ def test_order_engine_stop_retries_component_cleanup(monkeypatch) -> None:
     engine.stop()
 
     assert engine._shutdown_event.is_set()
+    assert recorder.stop.call_count == 2
     assert fee_manager.stop.call_count == 2
     assert engine.event_executor.shutdown.call_count == 2
 
@@ -997,8 +1003,6 @@ def test_order_engine_stop_during_fee_refresh_prevents_websocket_start(
         return original_start_thread(**kwargs)
 
     engine._start_owned_thread = record_start
-    monkeypatch.setattr(order_engine_module, "MARKET_TICK_RECORDER_AVAILABLE", False)
-    monkeypatch.setattr(order_engine_module, "MARKET_METRICS_AVAILABLE", False)
     readiness = Mock(name="readiness")
     startup_errors = []
 
@@ -1058,12 +1062,6 @@ def test_shutdown_after_fee_worker_commit_skips_initial_fee_rest(
         "get_runtime_controller",
         lambda: controller,
     )
-    monkeypatch.setattr(
-        order_engine_module,
-        "MARKET_TICK_RECORDER_AVAILABLE",
-        False,
-    )
-    monkeypatch.setattr(order_engine_module, "MARKET_METRICS_AVAILABLE", False)
     with pytest.raises(RuntimeError, match="before initial fee refresh"):
         engine.start_background_threads()
 

@@ -144,7 +144,7 @@ transaction scope. The canonical helper owns the new atomic transaction, so no
 parallel repository or reverse import is introduced. Stage 5.4C.4 subsequently
 resolves the factual execution-progress boundary while retaining the same
 terminal-decision key.
-The frozen totals are eight reverse imports, zero runtime import cycles, 23 broad
+The frozen totals are five reverse imports, zero runtime import cycles, 23 broad
 constructor capabilities, and six reflection signatures.
 
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It
@@ -154,13 +154,23 @@ admission remain behind the existing application/domain owners. Result
 validation selects a schema using the already-decoded enum method and adds no
 reverse dependency into execution owners.
 
+Public market-data Stage 6.1 classifies `business.market_data_ports`,
+`business.market_metrics`, and `business.market_tick_recorder` as market-data
+modules. `main.py` composes their explicit instances with
+`database.market_data_persistence.DatabaseMarketDataPersistenceAdapter`.
+Business modules contain no database import or SQL; the bounded recorder worker
+crosses the persistence interface outside the engine ticker critical section.
+The two remaining item-6 reverse edges are the deliberate temporary
+`OrderEngine` imports needed until Stage 6.2 moves public-feed ownership.
+
 These directions describe the target modular monolith. Existing reverse edges
 are exact debt entries rather than broad package exemptions. Items 4 and 5
 retired their forbidden edges and retain empty groups in the machine contract
 so regression is visible. The remaining edges are grouped by the later
 checklist item expected to retire them:
 
-- item 6: market-data persistence and direct venue ownership;
+- item 6: direct public-venue ownership remains after Stage 6.1 retired the
+  market-data persistence edges;
 - item 7: operator transport directly reading persistence;
 - item 8: reconciliation directly constructing persistence access.
 

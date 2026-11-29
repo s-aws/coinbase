@@ -117,6 +117,8 @@ from calculation.resolver import (
 from calculation.formatter import safe_float
 from bridges.event_bridge import EventBridge
 from business.execution_reconciliation import ExecutionReconciler
+from business.market_metrics import MarketMetricsTracker
+from business.market_tick_recorder import MarketTickRecorder
 from core.execution_ports import (
     CancelledOrderMovePersistence,
     EngineParentPersistence,
@@ -176,33 +178,6 @@ class OrderEngineRestClient(Protocol):
 
     def list_fills(self, **kwargs) -> Any: ...
 
-
-# Market-tick persistence (optional - degrades to no-op if module fails to
-# import, e.g. in DB-less smoke tests). Retained for durable market analysis.
-# See business/market_tick_recorder.py.
-try:
-    from business.market_tick_recorder import (
-        get_recorder as _get_market_tick_recorder,
-        init_recorder as _init_market_tick_recorder,
-    )
-    MARKET_TICK_RECORDER_AVAILABLE = True
-except ImportError:
-    MARKET_TICK_RECORDER_AVAILABLE = False
-    def _get_market_tick_recorder(): return None
-    def _init_market_tick_recorder(*args, **kwargs): return None
-
-# In-memory Fibonacci-window market metrics. Read by the dashboard at
-# broadcast time; written here on every ticker tick. No DB,
-# no I/O, bounded memory. Keep this hook in lock-step with
-# ``business/market_metrics.py::FIBONACCI_WINDOWS_MINUTES``.
-try:
-    from business.market_metrics import (
-        get_market_metrics_tracker as _get_market_metrics_tracker,
-    )
-    MARKET_METRICS_AVAILABLE = True
-except ImportError:
-    MARKET_METRICS_AVAILABLE = False
-    def _get_market_metrics_tracker(): return None
 
 class OrderEngine:
     """Multithreaded trading engine for Coinbase Advanced API order management.
@@ -291,6 +266,9 @@ class OrderEngine:
         projection_sink: Optional[ExecutionProjectionSink] = None,
         rest_client: Optional[OrderEngineRestClient] = None,
         futures_positions_reader: Optional[Callable[[], Dict[str, dict]]] = None,
+        market_tick_recorder: Optional[MarketTickRecorder] = None,
+        market_metrics_tracker: Optional[MarketMetricsTracker] = None,
+        market_metrics_warm_loader: Optional[Callable[[], int]] = None,
     ) -> None:
         """Initialize the OrderEngine with configuration and state.
         
@@ -320,6 +298,10 @@ class OrderEngine:
             order_placement_hooks: Ordered exchange-submission hooks.
             stealth_lifecycle_hooks: Best-effort lifecycle audit hooks.
             projection_sink: Bounded runtime/operator projection adapter.
+            market_tick_recorder: Explicit best-effort telemetry instance.
+            market_metrics_tracker: Explicit in-memory metrics instance.
+            market_metrics_warm_loader: Optional blocking history replay owned
+                by the composition root and launched on an engine worker.
         """
         self.orderbook = orderbook
         self.parent_persistence = parent_persistence
@@ -429,7 +411,9 @@ class OrderEngine:
         self._startup_claimed = False
         self._background_threads_started = False
         self._stop_cleanup_lock = threading.Lock()
-        self._market_tick_recorder = None
+        self._market_tick_recorder = market_tick_recorder
+        self._market_metrics_tracker = market_metrics_tracker
+        self._market_metrics_warm_loader = market_metrics_warm_loader
         self._shutdown_event = threading.Event()
         # Short blocking timeout used by event-worker queue.get() calls so
         # workers can periodically observe the shutdown event between events.
@@ -5370,11 +5354,11 @@ class OrderEngine:
                                         best_ask,
                                     )
 
-                                # Persist a downsampled copy for market analysis.
-                                # Best-effort: throttled to <=1 row/s/product
-                                # by the recorder; any DB error is logged inside
-                                # record() and never raised.
-                                tick_recorder = _get_market_tick_recorder()
+                                # Submit a downsampled copy for market analysis.
+                                # Best-effort: throttled to <=1 row/s/product;
+                                # queue saturation is telemetry-only loss and
+                                # database failures stay on the recorder worker.
+                                tick_recorder = self._market_tick_recorder
                                 if tick_recorder is not None and product_id and price > 0:
                                     tick_recorder.record(
                                         product_id=product_id,
@@ -5386,13 +5370,16 @@ class OrderEngine:
                                 # Fold into the in-memory Fibonacci-window
                                 # tracker consumed by dashboard state snapshots.
                                 # Pure in-process; no I/O.
-                                if MARKET_METRICS_AVAILABLE and price > 0 and product_id:
-                                    metrics_tracker = _get_market_metrics_tracker()
-                                    if metrics_tracker is not None:
-                                        metrics_tracker.record(
-                                            product_id=trading_product_id or product_id,
-                                            price=price,
-                                        )
+                                metrics_tracker = self._market_metrics_tracker
+                                if (
+                                    metrics_tracker is not None
+                                    and price > 0
+                                    and product_id
+                                ):
+                                    metrics_tracker.record(
+                                        product_id=trading_product_id or product_id,
+                                        price=price,
+                                    )
 
                                 # Feed adaptive volume regime in FeeManager.
                                 if self.fee_manager and trading_product_id:
@@ -5705,21 +5692,18 @@ class OrderEngine:
         # published only after the required launch sequence below returns.
         self._publish_engine_status(event_queue_depth=0)
 
-        # Initialise the market-tick recorder + retention sweeper. Idempotent;
-        # safe to call repeatedly. Tickers won't be persisted until this runs,
-        # so it must happen before the channel workers start below.
-        if MARKET_TICK_RECORDER_AVAILABLE:
+        # Start the explicitly composed bounded telemetry writer before ticker
+        # channel workers can submit samples. Telemetry remains best effort.
+        if self._market_tick_recorder is not None:
             try:
-                recorder = _init_market_tick_recorder(start_sweeper=False)
-                self._market_tick_recorder = recorder
                 self._commit_startup_activation(
-                    "market-tick-retention",
-                    recorder.start_retention_sweeper,
+                    "market-tick-recorder",
+                    self._market_tick_recorder.start,
                 )
             except Exception as e:
                 self.log_message(
                     "warning",
-                    f"market_tick recorder failed to initialise: {e}",
+                    f"market_tick recorder failed to start: {e}",
                 )
 
         self._raise_if_background_startup_stopped("market-tick recorder startup")
@@ -5735,15 +5719,12 @@ class OrderEngine:
         # windows (1d, 7d) have something to show from the first
         # broadcast. Runs in a daemon thread so a slow / large
         # market_tick query never delays engine startup. Safe even
-        # before the first live tick because tracker.record() is
-        # idempotent and order-tolerant.
-        if MARKET_METRICS_AVAILABLE:
+        # before the first live tick because replay cannot replace a newer
+        # tracker latest-price marker.
+        if self._market_metrics_warm_loader is not None:
             def _warm_load_metrics() -> None:
                 try:
-                    from business.market_metrics import (
-                        warm_load_from_market_tick,
-                    )
-                    n = warm_load_from_market_tick()
+                    n = self._market_metrics_warm_loader()
                     if n:
                         self.log_message(
                             "info",

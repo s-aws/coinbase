@@ -159,39 +159,32 @@ def test_snapshot_uses_resolved_preset_by_default(tracker, monkeypatch):
     assert minutes == set(STANDARD_WINDOWS_MINUTES)
 
 
-def test_singleton_returns_same_instance():
-    from business.market_metrics import get_market_metrics_tracker
-    a = get_market_metrics_tracker()
-    b = get_market_metrics_tracker()
-    assert a is b
-
-
-def test_warm_load_replays_rows_into_tracker(monkeypatch):
+def test_warm_load_replays_rows_into_explicit_tracker():
     """warm_load_from_market_tick should fold every persisted row into
     the singleton tracker without touching the live DB."""
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
     from business import market_metrics
 
-    fake_now = datetime.utcnow()
+    fake_now = datetime.now(timezone.utc)
     fake_rows = [
         {"product_id": "BTC-USDC", "ts": fake_now - timedelta(minutes=10), "price": 50_000.0},
         {"product_id": "BTC-USDC", "ts": fake_now - timedelta(minutes=5),  "price": 50_500.0},
         {"product_id": "BTC-USDC", "ts": fake_now,                          "price": 50_250.0},
     ]
 
-    class _FakeDB:
-        def execute_query(self, sql, params):
-            assert "market_tick" in sql.lower()
+    class _FakeHistoryReader:
+        def load_recent_market_ticks(self, lookback_minutes):
+            assert lookback_minutes == 10080
             return fake_rows
 
-        def disconnect(self):
-            pass
-
-    market_metrics._singleton = None  # force fresh singleton
-    n = market_metrics.warm_load_from_market_tick(db=_FakeDB())
+    explicit_tracker = market_metrics.MarketMetricsTracker()
+    n = market_metrics.warm_load_from_market_tick(
+        explicit_tracker,
+        _FakeHistoryReader(),
+    )
     assert n == len(fake_rows)
 
-    snap = market_metrics.get_market_metrics_tracker().snapshot(
+    snap = explicit_tracker.snapshot(
         windows_minutes=(1, 5, 15),
         now_ts=fake_now.timestamp(),
     )
@@ -203,13 +196,39 @@ def test_warm_load_replays_rows_into_tracker(monkeypatch):
 def test_warm_load_returns_zero_on_db_error():
     from business import market_metrics
 
-    class _BrokenDB:
-        def execute_query(self, sql, params):
+    class _BrokenHistoryReader:
+        def load_recent_market_ticks(self, lookback_minutes):
             raise RuntimeError("simulated DB outage")
 
-        def disconnect(self):
-            pass
-
-    market_metrics._singleton = None
     # Must not raise; returns 0 so the engine can start anyway.
-    assert market_metrics.warm_load_from_market_tick(db=_BrokenDB()) == 0
+    assert market_metrics.warm_load_from_market_tick(
+        market_metrics.MarketMetricsTracker(),
+        _BrokenHistoryReader(),
+    ) == 0
+
+
+def test_older_replay_cannot_replace_newer_live_latest_marker():
+    from datetime import datetime
+    from business import market_metrics
+
+    tracker = market_metrics.MarketMetricsTracker()
+    tracker.record("BTC-USDC", 200.0, ts=120.0)
+
+    class _HistoryReader:
+        def load_recent_market_ticks(self, lookback_minutes):
+            return [
+                {
+                    "product_id": "BTC-USDC",
+                    "ts": datetime.utcfromtimestamp(60.0),
+                    "price": 100.0,
+                }
+            ]
+
+    assert market_metrics.warm_load_from_market_tick(
+        tracker,
+        _HistoryReader(),
+    ) == 1
+    snapshot = tracker.snapshot(windows_minutes=(2,), now_ts=120.0)
+    assert snapshot["BTC-USDC"]["price"] == 200.0
+    assert snapshot["BTC-USDC"]["as_of"] == 120.0
+    assert snapshot["BTC-USDC"]["windows"][0]["avg"] == 150.0

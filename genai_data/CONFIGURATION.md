@@ -73,7 +73,10 @@ service/container supervisor must own it for durable operation.
 irreversibly drops the target's public tables before invoking the canonical
 bootstrap and must be run only as an explicitly intended manual reset. The
 `market_tick` and `market_candle_1m` analytics tables remain owned by their
-lazy telemetry paths. After required schema recreation, direct reset-script
+lazy telemetry paths. `market_tick` DDL, inserts, retention, and history reads
+run through `database/market_data_persistence.py`; the live recorder uses a
+fixed bounded in-process queue and adds no deployment prerequisite or schema
+migration. After required schema recreation, direct reset-script
 execution preserves the existing best-effort Coinbase candle backfill;
 per-product failures are logged and may leave optional history incomplete.
 
@@ -237,6 +240,9 @@ when a profitability check has no canonical exchange product id.
 Window presets:
 - `STANDARD_WINDOWS_MINUTES`
 - `FIBONACCI_WINDOWS_MINUTES`
+
+`main.py` constructs the tracker explicitly and injects its snapshot reader
+into the dashboard. There is no process-global tracker or recorder selector.
 
 ## 5) Per-Order Configuration Payloads
 

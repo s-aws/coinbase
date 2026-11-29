@@ -3,6 +3,12 @@
 ## Status
 
 - Last updated (ET): 2026-11-29.
+- Completed implementation objective: public market-data Stage 6.1. The
+  canonical runtime now composes one metrics tracker, one bounded telemetry
+  recorder, and one database adapter; dashboard reads and history hydration
+  are injected explicitly; ticker handling performs no telemetry database
+  transaction; and UTC replay cannot regress a newer live marker. Public-feed
+  ownership and continuity semantics remain separately gated.
 - Completed implementation objective: Execution Core stage 5.6. The retained
   `order.py` compatibility API is composed by `main.py` with the shared
   `ExecutionCore` and a narrow detached product-metadata reader. Span
@@ -111,41 +117,25 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: Execution Core stage 5.6 moves the retained `order.py`
-  compatibility functions behind the accepted facade and closes modular-
-  monolith checklist item 5.
-- Approval: on 2026-11-29 the operator approved the reviewed Stage 5.6 plan,
-  including direct composition, typed span delegation, narrow metadata access,
-  admission rejection behavior, stale diagnostic removal, complete validation,
-  documentation/graph reconciliation, and the task-ending commit.
-- Implemented behavior: `main.py` installs the same `ExecutionCore` in the
-  dashboard and compatibility adapter. `order.create_stealth_order_span()`
-  delegates a `CreateStealthOrderSpanRequest`; admitted calls preserve the span
-  aggregate and rejected calls raise a state-bearing `RuntimeError`.
-  `create_limit_order_span()` retains its legacy per-order success/error shape,
-  defaults, midpoint sizing, deprecations, and optional fail-soft camouflage.
-  Camouflage reads detached metadata through one narrow callable rather than
-  reaching through the bridge to its manager.
-- Scope: `order.py`, canonical composition, removal of the dashboard's hidden
-  compatibility-registration side effect, compatibility and composition tests,
-  two obsolete `genai_tools` diagnostics, living documentation, boundary
-  evidence, and repository graph.
-- Explicit non-goals: no facade method expansion, lifecycle/database/schema/
-  transaction/exchange change, dashboard-handler extraction, market-data
-  extraction, UI/protocol/CLI/deployment change, exchange activity, Git push,
-  or unrelated cleanup.
-- Baseline: branch `prod` and `origin/prod` matched at `32c96392`; the worktree
+- Active objective: none. Public market-data Stage 6.1 created the
+  instance-owned state and persistence foundation. It did not move public-feed
+  ownership or complete modular-monolith checklist item 6.
+- Approval: on 2026-11-29 the operator approved the reviewed Stage 6.1 plan:
+  explicit metrics/recorder instances, a database adapter, bounded telemetry
+  writes, timestamp-monotonic replay, dashboard reader injection, complete
+  validation, documentation/graph reconciliation, and a task-ending commit.
+- Scope: `main.py` composition, market metrics and recorder state, `market_tick`
+  persistence, temporary `OrderEngine` injection/start/stop, dashboard metrics
+  reads, focused regression coverage, living documentation, boundary evidence,
+  and repository graph.
+- Explicit non-goals: no public socket/parser/dedup/ticker-worker ownership
+  move, continuity or reconnect change, order/strategy/schema/UI/CLI/deployment/
+  bootstrap/reset change, candle-backfill change, process split, exchange
+  activity, Git push, or unrelated cleanup.
+- Baseline: branch `prod` and `origin/prod` matched at `614f97da`; the worktree
   was clean and the repository-graph check passed before implementation.
-- Validated boundary: eight reverse imports, zero runtime cycles, 23 broad
-  capabilities, and six reflection signatures.
-- Validation: the complete local non-external gate passed 1,881 tests with 17
-  skipped and 11 external tests deselected. Changed-Python compilation and
-  `git diff --check` passed. Repository-graph build/check reported 429 files,
-  8,812 symbols, 1,536 indexed tests, and 201 semantic records with no parse
-  findings, fatal errors, or mismatches.
-- Next gate: modular-monolith checklist item 6, public market-data ownership,
-  requires its own focused investigation, blast-radius review, and operator
-  approval before source changes.
+- Next gate after this stage: Stage 6.2 requires a refreshed focused search,
+  blast-radius review, and separate operator approval.
 
 ## Completed Automation Checklist
 
@@ -174,8 +164,8 @@
 ## Modular Monolith Boundary Checklist
 
 Items 1 through 5 are complete. The incomplete partial-fill strategy and
-synthetic execution-progress model are retired. Item 6 requires a separate
-focused review and operator approval before code changes.
+synthetic execution-progress model are retired. Item 6 is staged; its approved
+Stage 6.1 foundation is complete and no later stage is active.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
    complete and validated; canonical product-type coverage is retained.
@@ -206,7 +196,9 @@ focused review and operator approval before code changes.
    the frozen totals to 9/25/6. Stage 5.5 removes the engine's exchange import
    and raw credential capabilities through a required typed WebSocket factory,
    reducing the frozen totals to 8/23/6. The contract explicitly does not claim
-   to prove arbitrary runtime aliases or dynamic dispatch.
+   to prove arbitrary runtime aliases or dynamic dispatch. Public market-data
+   Stage 6.1 removes three market-data-to-persistence reverse imports and
+   reduces the current frozen totals to 5/23/6.
 5. Add an Execution Core command/query facade while retaining lifecycle and
    transactional writes under one owner. The reviewed proposal and staged blast
    radius are recorded in `design_specs/EXECUTION_CORE.md`; its status is
@@ -273,7 +265,15 @@ focused review and operator approval before code changes.
    dashboard's hidden registration side effect, and preserves legacy request
    and response shaping. Item 5 is complete; its empty debt group remains as a
    regression sentinel.
-6. Extract public market-data ownership into an in-process component.
+6. Extract public market-data ownership into an in-process component. The
+   reviewed design is recorded in
+   `design_specs/PUBLIC_MARKET_DATA_COMPONENT.md`. Stage 6.1 implemented and
+   validated the explicit tracker/recorder state, bounded best-effort
+   telemetry, injected
+   market persistence, monotonic history replay, and dashboard reader
+   injection. `OrderEngine` deliberately remains the temporary public-feed
+   owner; Stage 6.2 requires separate approval and is necessary to complete
+   this checklist item.
 7. Separate operator WebSocket transport from application commands and read
    projections. The approved console Stage 1 framing and Stage 2A complete
    bidirectional schema/producer-validation foundation are present, but
@@ -345,6 +345,16 @@ approval; completed items record their separately approved repairs:
 
 ## Validation and Maintenance
 
+- Public market-data Stage 6.1 replaces process singletons and ticker-path SQL
+  with explicitly composed tracker/recorder state, a bounded best-effort queue,
+  and one narrow persistence port backed by the database adapter. Historical
+  replay is timestamp-monotonic and treats naive `market_tick.ts` values as
+  UTC. The complete local non-external gate passed 1,881 tests with 17 skipped
+  and 11 external tests deselected. Changed-Python compilation and
+  `git diff --check` passed. Repository-graph build/check reported 432 files,
+  8,840 symbols, 1,536 indexed tests, and 202 semantic records with no parse
+  findings, fatal errors, or mismatches. The executable boundary passed at
+  5/0/23/6; item 6 retains only its two temporary engine-to-market imports.
 - Execution Core stage 5.5 moves Coinbase WebSocket construction behind one
   required consumer-owned factory. Public workers and private reconnects get
   fresh clients; public SDK retry remains enabled, private SDK retry is disabled
