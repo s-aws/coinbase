@@ -38,6 +38,7 @@ from operator_projection import (  # noqa: E402
 
 
 MIB = 1024 * 1024
+STATE_PUBLISH_INTERVAL_SECONDS = 0.25
 
 
 class FastDashboardClient:
@@ -75,6 +76,26 @@ def _fresh_operator_projection() -> OperatorProjectionStore:
     )
 
 
+def _fresh_operator_transport(
+    projection: OperatorProjectionStore,
+) -> dashboard_server.OperatorWebSocketTransport:
+    controller = RuntimeController()
+    controller.complete_startup()
+    unused_stealth_port = object()
+    execution_core = ExecutionCore(
+        runtime_controller=controller,
+        stealth_commands=unused_stealth_port,
+        stealth_queries=unused_stealth_port,
+    )
+    return dashboard_server.OperatorWebSocketTransport(
+        execution_core=execution_core,
+        operator_projection=projection,
+        host="127.0.0.1",
+        port=0,
+        state_publish_interval_seconds=STATE_PUBLISH_INTERVAL_SECONDS,
+    )
+
+
 def _current_rss_bytes() -> int:
     """Read current resident memory from Linux procfs."""
 
@@ -89,7 +110,11 @@ def _open_fd_count() -> int:
     return len(os.listdir("/proc/self/fd"))
 
 
-def _emit_cancellation_batch(batch_number: int, orders_per_batch: int) -> None:
+def _emit_cancellation_batch(
+    transport: dashboard_server.OperatorWebSocketTransport,
+    batch_number: int,
+    orders_per_batch: int,
+) -> None:
     status = OrderStatus.CANCELLED.value
     for index in range(orders_per_batch):
         client_order_id = str(
@@ -98,25 +123,28 @@ def _emit_cancellation_batch(batch_number: int, orders_per_batch: int) -> None:
                 f"dashboard-cancel-stress-{batch_number}-{index}",
             )
         )
-        dashboard_server.update_order(
+        transport.publish_order_update(
             client_order_id,
             {
                 "client_order_id": client_order_id,
                 "status": status,
             },
         )
-        dashboard_server.add_log_entry(
+        transport.publish_log_entry(
             "INFO",
             f"Synthetic cancellation {client_order_id}",
         )
 
 
-async def _wait_for_publisher(timeout_seconds: float) -> None:
+async def _wait_for_publisher(
+    transport: dashboard_server.OperatorWebSocketTransport,
+    timeout_seconds: float,
+) -> None:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
     while (
-        dashboard_server._state_publish_scheduled
-        or dashboard_server._state_publish_dirty
+        transport.state_publish_scheduled
+        or transport.state_publish_dirty
     ):
         if loop.time() >= deadline:
             raise TimeoutError("dashboard publisher did not quiesce")
@@ -166,25 +194,10 @@ def _build_parser() -> argparse.ArgumentParser:
 async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
     client = FastDashboardClient()
     projection = _fresh_operator_projection()
-    controller = RuntimeController()
-    controller.complete_startup()
-    unused_stealth_port = object()
-    execution_core = ExecutionCore(
-        runtime_controller=controller,
-        stealth_commands=unused_stealth_port,
-        stealth_queries=unused_stealth_port,
-    )
-    dashboard_server.configure_runtime_dependencies(
-        execution_core=execution_core,
-        operator_projection=projection,
-        state_publish_interval_seconds=(
-            dashboard_server.DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS
-        ),
-    )
-    dashboard_server.connected_clients = {client}
-    dashboard_server.server_event_loop = asyncio.get_running_loop()
-    dashboard_server._state_publish_scheduled = False
-    dashboard_server._state_publish_dirty = False
+    transport = _fresh_operator_transport(projection)
+    transport.connected_clients.add(client)
+    transport.has_clients.set()
+    transport.server_event_loop = asyncio.get_running_loop()
 
     tracemalloc.start()
 
@@ -197,8 +210,12 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
         - 1
     ) // args.orders_per_batch
     for warmup_batch in range(warmup_batches):
-        _emit_cancellation_batch(-(warmup_batch + 1), args.orders_per_batch)
-        await _wait_for_publisher(args.settle_timeout_seconds)
+        _emit_cancellation_batch(
+            transport,
+            -(warmup_batch + 1),
+            args.orders_per_batch,
+        )
+        await _wait_for_publisher(transport, args.settle_timeout_seconds)
     gc.collect()
 
     rss_before = _current_rss_bytes()
@@ -211,8 +228,12 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
     cpu_started = time.process_time()
     wall_started = time.perf_counter()
     for batch_number in range(args.batches):
-        _emit_cancellation_batch(batch_number, args.orders_per_batch)
-        await _wait_for_publisher(args.settle_timeout_seconds)
+        _emit_cancellation_batch(
+            transport,
+            batch_number,
+            args.orders_per_batch,
+        )
+        await _wait_for_publisher(transport, args.settle_timeout_seconds)
     wall_seconds = time.perf_counter() - wall_started
     cpu_seconds = time.process_time() - cpu_started
 
@@ -272,8 +293,8 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
         "thread_growth": threads_after - threads_before,
         "fd_growth": fds_after - fds_before,
         "publisher_messages": publisher_messages,
-        "publisher_scheduled": dashboard_server._state_publish_scheduled,
-        "publisher_dirty": dashboard_server._state_publish_dirty,
+        "publisher_scheduled": transport.state_publish_scheduled,
+        "publisher_dirty": transport.state_publish_dirty,
         "retained_orders": retained_orders,
         "retained_logs": retained_logs,
         "bytes_sent": client.bytes_sent,

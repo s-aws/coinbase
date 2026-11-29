@@ -149,6 +149,15 @@ uses the same explicit-client persistence path. The generic parent CRUD helper
 and `database/order_dashboard_helpers.py` are removed. Both item-7 reverse
 imports are therefore retired, and the empty debt group remains as a
 regression sentinel.
+Stage 7.3 replaces the remaining module-level operator listener, client sets,
+fanout coordination, event-loop handle, spread window, and dependency
+configuration with one `OperatorWebSocketTransport` composed by `main.py`.
+Execution and public-market owners receive only the typed
+`DashboardExecutionProjectionSink` publication protocol. The composition root
+keeps ingress alive through `DRAINING`, then stops and joins the transport after
+`STOPPED`; listener bind failure aborts startup. This changes ownership without
+adding an import edge, broad constructor capability, or reflection signature,
+so the frozen debt sets and totals remain unchanged.
 The separately approved terminal-follow-up checkpoint adds required
 `TerminalFollowUpPersistence` to `OrderEngine` and `StealthOrderManager`. The
 consumer-owned protocol and typed domain records stay in the execution/domain

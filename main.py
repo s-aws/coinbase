@@ -44,9 +44,7 @@ from core.startup_reconciler import run_startup_reconciliation
 from core.stealth_order_manager import StealthOrderManager
 from dashboard_server import (
     DashboardExecutionProjectionSink,
-    add_log_entry,
-    configure_runtime_dependencies as configure_dashboard_runtime_dependencies,
-    start_dashboard_server,
+    OperatorWebSocketTransport,
 )
 from database import order as order_db
 from database.execution_persistence import DatabaseOrderPersistenceAdapter
@@ -100,29 +98,10 @@ class ApplicationRuntime:
     stealth_bridge: StealthOrderBridge
     execution_core: ExecutionCore
     operator_projection: OperatorProjectionStore
+    operator_transport: OperatorWebSocketTransport
     engine: OrderEngine
     public_market_data: PublicMarketDataComponent
     controller: RuntimeController
-
-
-def configure_runtime_dependencies(
-    *,
-    orderbook: OrderBook,
-    execution_core: ExecutionCore,
-    operator_projection: OperatorProjectionStore,
-    state_publish_interval_seconds: float,
-) -> None:
-    """Install composed dependencies in retained operator adapters."""
-
-    configure_dashboard_runtime_dependencies(
-        execution_core=execution_core,
-        operator_projection=operator_projection,
-        state_publish_interval_seconds=state_publish_interval_seconds,
-    )
-    configure_order_runtime_dependencies(
-        execution_core=execution_core,
-        product_metadata_reader=orderbook.get_product_metadata,
-    )
 
 
 def _read_strict_boolean_env(
@@ -307,7 +286,16 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         },
         market_metrics_reader=market_metrics_tracker,
     )
-    projection_sink = DashboardExecutionProjectionSink(operator_projection)
+    operator_transport = OperatorWebSocketTransport(
+        execution_core=execution_core,
+        operator_projection=operator_projection,
+        host=settings.dashboard_host,
+        port=settings.dashboard_port,
+        state_publish_interval_seconds=(
+            settings.dashboard_state_publish_interval_seconds
+        ),
+    )
+    projection_sink = DashboardExecutionProjectionSink(operator_transport)
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=execution_persistence,
@@ -351,13 +339,9 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     stealth_bridge.order_engine = engine
     stealth_manager.profit_validator = engine.profit_validator
 
-    configure_runtime_dependencies(
-        orderbook=orderbook,
+    configure_order_runtime_dependencies(
         execution_core=execution_core,
-        operator_projection=operator_projection,
-        state_publish_interval_seconds=(
-            settings.dashboard_state_publish_interval_seconds
-        ),
+        product_metadata_reader=orderbook.get_product_metadata,
     )
 
     return ApplicationRuntime(
@@ -368,6 +352,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         stealth_bridge=stealth_bridge,
         execution_core=execution_core,
         operator_projection=operator_projection,
+        operator_transport=operator_transport,
         engine=engine,
         public_market_data=public_market_data,
         controller=controller,
@@ -496,8 +481,7 @@ def _run_application(
     engine: OrderEngine,
     public_market_data: PublicMarketDataComponent,
     rest_client: Any,
-    dashboard_host: str = "localhost",
-    dashboard_port: int = 8765,
+    operator_transport: OperatorWebSocketTransport,
 ) -> None:
     """Own the startup barrier from passive hydration to readiness."""
 
@@ -526,7 +510,7 @@ def _run_application(
         stealth_bridge.start()
         _raise_if_startup_is_stopping(controller, "stealth bridge hydration")
 
-        start_dashboard_server(dashboard_host, dashboard_port)
+        operator_transport.start()
         _run_reconciled_engine(
             stealth_bridge=stealth_bridge,
             controller=controller,
@@ -534,9 +518,16 @@ def _run_application(
             public_market_data=public_market_data,
             rest_client=rest_client,
         )
-    except Exception:
-        controller.drain_and_stop(timeout_seconds=30.0)
-        raise
+    finally:
+        try:
+            # A normal ``run_forever`` return means its blocking engine owner
+            # has stopped. Join an already-running administrative drain or
+            # initiate the same canonical drain if the loop exited unexpectedly.
+            controller.drain_and_stop(timeout_seconds=30.0)
+        finally:
+            # Operator ingress remains available for wind-down commands through
+            # DRAINING and closes only after the controller publishes STOPPED.
+            operator_transport.stop()
 
 
 def main(*, environ: Optional[Mapping[str, str]] = None) -> None:
@@ -549,7 +540,7 @@ def main(*, environ: Optional[Mapping[str, str]] = None) -> None:
     source = os.environ if environ is None else environ
     settings = load_runtime_settings(environ=source)
     runtime = build_application_runtime(settings)
-    set_backend(add_log_entry)
+    set_backend(runtime.operator_transport.publish_log_entry)
 
     _run_application(
         start_paused=_read_strict_boolean_env(
@@ -562,8 +553,7 @@ def main(*, environ: Optional[Mapping[str, str]] = None) -> None:
         engine=runtime.engine,
         public_market_data=runtime.public_market_data,
         rest_client=runtime.rest_client,
-        dashboard_host=settings.dashboard_host,
-        dashboard_port=settings.dashboard_port,
+        operator_transport=runtime.operator_transport,
     )
 
 

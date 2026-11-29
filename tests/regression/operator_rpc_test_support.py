@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
+import dashboard_server
 from core.enums import OperatorRpcMethod
 
 
@@ -36,3 +38,19 @@ def rpc_error(payload: dict[str, Any]) -> dict[str, Any]:
     assert payload["jsonrpc"] == "2.0"
     assert "result" not in payload
     return payload["error"]
+
+
+def operator_transport(
+    execution_core: Any,
+    operator_projection: Any | None = None,
+) -> dashboard_server.OperatorWebSocketTransport:
+    """Build one unstarted, isolated transport for RPC boundary tests."""
+
+    projection = operator_projection or Mock(name="operator_projection")
+    return dashboard_server.OperatorWebSocketTransport(
+        execution_core=execution_core,
+        operator_projection=projection,
+        host="127.0.0.1",
+        port=0,
+        state_publish_interval_seconds=0.01,
+    )

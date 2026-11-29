@@ -194,11 +194,14 @@ pushes Git state, or daemonizes itself.
 `main` is the sole process composition root. It loads settings, constructs one
 REST adapter and one shared `OrderBook`, and composes the engine, stealth,
 operator projection, compatibility adapter, and reconciliation components.
-The embedded dashboard receives only the shared `ExecutionCore`, operator
-projection, and publication interval. `main` then owns passive database
-hydration, startup reconciliation, decision activation, background workers,
-and readiness publication. `dashboard_server.py` exits with guidance when run
-directly.
+It also constructs one operator transport instance from the shared
+`ExecutionCore`, operator projection, listener settings, and publication
+interval; execution components receive only its narrow projection publisher.
+The listener must bind before reconciliation proceeds. `main` then owns passive
+database hydration, startup reconciliation, decision activation, background
+workers, readiness publication, runtime drain, and final transport shutdown.
+Operator ingress stays open through `DRAINING` and closes after `STOPPED`.
+`dashboard_server.py` exits with guidance when run directly.
 
 Expected state progression is:
 
@@ -349,7 +352,7 @@ and verifies terminal cleanup without retained per-order state.
 | `scripts/bootstrap_runtime_database.sh` | Guarded runtime identity/fresh-state check and schema deployment entry point |
 | `scripts/deploy_runtime.sh` | Foreground paused launcher with live dashboard health verification |
 | `operator_projection.py` | Instance-owned bounded operator presentation state plus fresh stealth/metrics reads |
-| `dashboard_server.py` | Embedded operator JSON-RPC dispatch and state-notification adapter; runtime dependencies are installed by `main.py` |
+| `dashboard_server.py` | Instance-owned embedded operator listener, JSON-RPC dispatch, bounded fanout, and state-notification adapter composed by `main.py` |
 | `order.py` | Legacy Python compatibility adapter; originating spans route through the shared `ExecutionCore` |
 | `operator_api/` | Strict JSON-RPC framing plus complete method-param/result and notification schemas with producer validation |
 

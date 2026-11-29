@@ -75,9 +75,10 @@ Dashboard transport is plain WebSocket via `dashboard_server.py`.
 The supported process entrypoint is `python -m main`; `dashboard_server.py`
 does not construct or run a partial standalone runtime. `main()` loads
 `DASHBOARD_SERVER_HOST` (fallback `HOSTNAME`, then `localhost`) and integer
-`DASHBOARD_SERVER_PORT` (default `8765`) and passes them explicitly to
-`start_dashboard_server()`.
-`run_websocket_server()` called directly still defaults to `localhost:8765`.
+`DASHBOARD_SERVER_PORT` (default `8765`) and constructs one explicit
+`OperatorWebSocketTransport`. Listener bind failure aborts startup. The
+transport remains available through runtime `DRAINING`; `main.py` stops and
+joins it only after the controller reaches `STOPPED`.
 Client URLs are selected separately. See `genai_data/CONFIGURATION.md` for
 listener precedence and browser endpoint limits. The operator API is
 unauthenticated, so bind explicitly to loopback for local-only access.

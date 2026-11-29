@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Stage 7.2 application boundary approved 2026-11-29 |
+| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core Stages 7.2-7.3 approved 2026-11-29 |
 | Checklist or objective | Replace the experimental browser UIs after the application command boundary is stable |
-| Last evidence review | 2026-11-29, current worktree |
-| Implementation | Stage 1 protocol normalization, Stage 2A schema completeness, and prerequisite Execution Core Stages 7.1-7.2 implemented; Stage 2B and console stages 3-6 not started |
+| Last evidence review | 2026-11-29, current worktree after instance-owned operator transport |
+| Implementation | Stage 1 protocol normalization, Stage 2A schema completeness, and prerequisite Execution Core Stages 7.1-7.3 implemented; Stage 2B and console stages 3-6 not started |
 
 > `ACCEPTED` records the reviewed target between implementation stages. Stages
 > 1 and 2A are complete; no remaining stage is active. The current HTML
@@ -22,8 +22,9 @@ also consume message names that are not consistently emitted by the server.
 Rearranging those pages before stabilizing the application boundary would have
 preserved the wrong design. Execution Core Stages 7.1-7.2 now move read
 projection ownership, application admission, mutation coordination, and runtime
-control behind explicit composed boundaries; WebSocket session and fanout
-ownership remain transport work for the later boundary stage.
+control behind explicit composed boundaries. Stage 7.3 supplies one explicitly
+composed WebSocket transport that owns its listener, session/fanout state,
+event loop, tasks, and retained thread.
 
 The replacement must optimize for safe operator decisions, not preserve the
 prototype layout or implementation. It must also be reproducible on a fresh
@@ -36,7 +37,10 @@ would not meet that requirement.
   transport with explicit JSON-RPC dispatch. Stage 7.1 moved bounded read state
   and fresh owner reads into an instance-owned `OperatorProjectionStore`;
   Stage 7.2 routes every mutation and runtime control through typed
-  `ExecutionCore` methods. Session and fanout remain transport globals.
+  `ExecutionCore` methods. Stage 7.3 gives one composed
+  `OperatorWebSocketTransport` ownership of its listener, thread, event loop,
+  sessions, fanout coordination, and periodic tasks; bind failure is a startup
+  error and shutdown preserves ingress through `DRAINING`.
 - `ui_stealth_orders_manager.html` and `ui_order_span_builder.html` are the only
   retained browser clients. Both are standalone HTML/JavaScript prototypes.
 - The repository currently has no `package.json`, lockfile, pinned Node
@@ -270,6 +274,6 @@ boundary after prerequisite and package validation.
 The prerequisite application boundary is also implemented: every retained
 mutation and runtime control reaches `ExecutionCore`, generic parent CRUD is
 removed, and the dashboard transport has no bridge, manager, persistence,
-orderbook, or runtime-controller capability. Instance-owned WebSocket
-session/fanout work remains outside the console stages and is tracked as
-modular-monolith Stage 7.3.
+orderbook, or runtime-controller capability. The separately implemented
+modular-monolith Stage 7.3 composes one instance-owned WebSocket transport and
+passes execution/market-data components only its narrow projection wrapper.

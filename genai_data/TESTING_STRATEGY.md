@@ -82,6 +82,9 @@ Examples include:
 - canonical composition of one shared set of projection/hook adapters,
   dashboard projection delegation, and preserved default-fill/event-stream
   callback order
+- instance-isolated operator listener/session/fanout state, fail-fast bind
+  errors, bounded response-before-close shutdown, thread/task cleanup, and
+  transport stop only after runtime `STOPPED`
 - stop races across fee refresh legs, sampled dashboard status publication,
   websocket factory composition, per-attempt client freshness, disconnect
   ownership, closed-connection translation, and retryable engine cleanup

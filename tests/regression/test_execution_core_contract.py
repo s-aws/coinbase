@@ -309,6 +309,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
     placement_hooks = object()
     stealth_lifecycle_hooks = object()
     projection_sink = object()
+    operator_transport = Mock(name="operator_transport")
     operator_projection = Mock(name="operator_projection")
     operator_projection_factory = Mock(
         name="OperatorProjectionStore",
@@ -327,6 +328,10 @@ def test_main_composes_one_execution_core_from_existing_owners(
     projection_sink_factory = Mock(
         name="DashboardExecutionProjectionSink",
         return_value=projection_sink,
+    )
+    operator_transport_factory = Mock(
+        name="OperatorWebSocketTransport",
+        return_value=operator_transport,
     )
     execution_persistence = object()
     persistence_factory = Mock(
@@ -368,7 +373,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
         name="ExecutionCore",
         return_value=execution_core,
     )
-    configure_dashboard = Mock(name="configure_runtime_dependencies")
+    configure_order = Mock(name="configure_order_runtime_dependencies")
     subscription = SimpleNamespace(
         product_ids=("BTC-USDC",),
         public_channels=("heartbeats", "ticker"),
@@ -383,6 +388,8 @@ def test_main_composes_one_execution_core_from_existing_owners(
         api_secret="test-secret",
         products=SimpleNamespace(ticker_to_trading={}),
         order_post_only=True,
+        dashboard_host="127.0.0.1",
+        dashboard_port=8765,
         dashboard_state_publish_interval_seconds=1.0,
     )
 
@@ -448,6 +455,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
     )
     monkeypatch.setattr(
         main,
+        "OperatorWebSocketTransport",
+        operator_transport_factory,
+    )
+    monkeypatch.setattr(
+        main,
         "OperatorProjectionStore",
         operator_projection_factory,
     )
@@ -482,8 +494,8 @@ def test_main_composes_one_execution_core_from_existing_owners(
     monkeypatch.setattr(main, "ExecutionCore", execution_core_factory)
     monkeypatch.setattr(
         main,
-        "configure_runtime_dependencies",
-        configure_dashboard,
+        "configure_order_runtime_dependencies",
+        configure_order,
     )
 
     runtime = main.build_application_runtime(settings)
@@ -497,7 +509,14 @@ def test_main_composes_one_execution_core_from_existing_owners(
         },
         market_metrics_reader=market_metrics_tracker,
     )
-    projection_sink_factory.assert_called_once_with(operator_projection)
+    operator_transport_factory.assert_called_once_with(
+        execution_core=execution_core,
+        operator_projection=operator_projection,
+        host="127.0.0.1",
+        port=8765,
+        state_publish_interval_seconds=1.0,
+    )
+    projection_sink_factory.assert_called_once_with(operator_transport)
     persistence_factory.assert_called_once_with(db_client)
     market_data_persistence_factory.assert_called_once_with(db_client)
     market_metrics_tracker_factory.assert_called_once_with()
@@ -585,48 +604,12 @@ def test_main_composes_one_execution_core_from_existing_owners(
     )
     assert runtime.execution_core is execution_core
     assert runtime.operator_projection is operator_projection
+    assert runtime.operator_transport is operator_transport
     assert runtime.controller is controller
     assert runtime.stealth_bridge is bridge
     assert runtime.public_market_data is public_market_data
     assert bridge.order_engine is engine
     assert manager.profit_validator is engine.profit_validator
-    configure_dashboard.assert_called_once_with(
-        orderbook=orderbook,
-        execution_core=execution_core,
-        operator_projection=operator_projection,
-        state_publish_interval_seconds=1.0,
-    )
-
-
-def test_main_configures_dashboard_and_order_adapters(monkeypatch) -> None:
-    orderbook = Mock(name="orderbook")
-    execution_core = Mock(name="execution_core")
-    operator_projection = Mock(name="operator_projection")
-    configure_dashboard = Mock(name="configure_dashboard")
-    configure_order = Mock(name="configure_order")
-    monkeypatch.setattr(
-        main,
-        "configure_dashboard_runtime_dependencies",
-        configure_dashboard,
-    )
-    monkeypatch.setattr(
-        main,
-        "configure_order_runtime_dependencies",
-        configure_order,
-    )
-
-    main.configure_runtime_dependencies(
-        orderbook=orderbook,
-        execution_core=execution_core,
-        operator_projection=operator_projection,
-        state_publish_interval_seconds=0.5,
-    )
-
-    configure_dashboard.assert_called_once_with(
-        execution_core=execution_core,
-        operator_projection=operator_projection,
-        state_publish_interval_seconds=0.5,
-    )
     configure_order.assert_called_once_with(
         execution_core=execution_core,
         product_metadata_reader=orderbook.get_product_metadata,
@@ -636,7 +619,7 @@ def test_main_configures_dashboard_and_order_adapters(monkeypatch) -> None:
 def test_dashboard_command_transport_has_no_owner_reach_through() -> None:
     source = inspect.getsource(dashboard_server)
     signature = inspect.signature(
-        dashboard_server.configure_runtime_dependencies
+        dashboard_server.OperatorWebSocketTransport
     )
 
     assert "orderbook" not in signature.parameters
@@ -648,16 +631,9 @@ def test_dashboard_command_transport_has_no_owner_reach_through() -> None:
 
 
 def test_dashboard_projection_adapter_updates_composed_store(
-    monkeypatch,
 ) -> None:
-    projection = Mock(name="operator_projection")
-    trigger = Mock()
-    publish_ticker = Mock()
-    record_spread = Mock()
-    monkeypatch.setattr(dashboard_server, "_trigger_broadcast", trigger)
-    monkeypatch.setattr(dashboard_server, "broadcast_ticker", publish_ticker)
-    monkeypatch.setattr(dashboard_server, "record_spread_tick", record_spread)
-    sink = dashboard_server.DashboardExecutionProjectionSink(projection)
+    publisher = Mock(name="operator_transport_publisher")
+    sink = dashboard_server.DashboardExecutionProjectionSink(publisher)
 
     sink.publish_order_update("client-order", {"status": "OPEN"})
     sink.publish_position_update("BTC-USD", {"amount": 1.0})
@@ -666,28 +642,31 @@ def test_dashboard_projection_adapter_updates_composed_store(
     sink.publish_ticker("BTC-USD", 100.0, 95.0, "2026-11-27T00:00:00Z")
     sink.record_spread("BTC-USD", 99.0, 101.0)
 
-    projection.update_order.assert_called_once_with(
+    publisher.publish_order_update.assert_called_once_with(
         "client-order",
         {"status": "OPEN"},
     )
-    projection.update_position.assert_called_once_with(
+    publisher.publish_position_update.assert_called_once_with(
         "BTC-USD",
         {"amount": 1.0},
     )
-    projection.update_engine_status.assert_called_once_with({"running": True})
-    projection.add_log_entry.assert_called_once_with(
+    publisher.publish_engine_status.assert_called_once_with({"running": True})
+    publisher.publish_log_entry.assert_called_once_with(
         "INFO",
         "ready",
         {"phase": "startup"},
     )
-    assert trigger.call_count == 4
-    publish_ticker.assert_called_once_with(
+    publisher.publish_ticker.assert_called_once_with(
         "BTC-USD",
         100.0,
         price_24h=95.0,
         cb_time="2026-11-27T00:00:00Z",
     )
-    record_spread.assert_called_once_with("BTC-USD", 99.0, 101.0)
+    publisher.record_spread.assert_called_once_with(
+        "BTC-USD",
+        99.0,
+        101.0,
+    )
 
 
 def test_event_stream_fill_subscriber_keeps_default_hook_order(

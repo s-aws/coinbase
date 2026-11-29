@@ -32,6 +32,7 @@ from tests.order_engine_support import (
     authoritative_summary,
     build_order_engine_test_double,
 )
+from tests.regression.operator_rpc_test_support import operator_transport
 
 
 pytestmark = pytest.mark.regression
@@ -55,25 +56,15 @@ def dashboard_burst_case(monkeypatch):
     client.send = AsyncMock()
     client.close = AsyncMock()
     projection = _fresh_operator_projection()
-    client.operator_projection = projection
-    monkeypatch.setattr(dashboard_server, "OPERATOR_PROJECTION", projection)
-    monkeypatch.setattr(dashboard_server, "connected_clients", {client})
-    monkeypatch.setattr(
-        dashboard_server,
-        "_bootstrap_pending_clients",
-        set(),
+    transport = operator_transport(Mock(name="execution_core"), projection)
+    transport.connected_clients.add(client)
+    transport.has_clients.set()
+    transport.server_event_loop = object()
+    return SimpleNamespace(
+        client=client,
+        projection=projection,
+        transport=transport,
     )
-    monkeypatch.setattr(dashboard_server, "server_event_loop", object())
-    monkeypatch.setattr(dashboard_server, "_state_publish_scheduled", False)
-    monkeypatch.setattr(dashboard_server, "_state_publish_dirty", False)
-    monkeypatch.setattr(dashboard_server, "_ticker_publish_scheduled", False)
-    monkeypatch.setattr(dashboard_server, "_pending_ticker_updates", {})
-    monkeypatch.setattr(
-        dashboard_server,
-        "DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS",
-        0,
-    )
-    return client
 
 
 def test_order_and_log_burst_schedules_one_state_publisher(
@@ -87,18 +78,19 @@ def test_order_and_log_burst_schedules_one_state_publisher(
         return Mock()
 
     monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", capture)
+    transport = dashboard_burst_case.transport
 
     for index in range(100):
-        dashboard_server.update_order(
+        transport.publish_order_update(
             f"order-{index}",
             {"status": OrderStatus.CANCELLED.value},
         )
-        dashboard_server.add_log_entry("INFO", f"cancelled {index}")
+        transport.publish_log_entry("INFO", f"cancelled {index}")
 
     assert len(scheduled) == 1
-    assert dashboard_server._state_publish_scheduled is True
-    assert dashboard_server._state_publish_dirty is True
-    state = dashboard_burst_case.operator_projection.snapshot_state(
+    assert transport.state_publish_scheduled is True
+    assert transport.state_publish_dirty is True
+    state = dashboard_burst_case.projection.snapshot_state(
         stealth_orders={}
     )
     assert len(state["orders"]) == 100
@@ -112,12 +104,13 @@ def test_state_mutation_during_send_gets_one_follow_up_snapshot(
     monkeypatch,
 ):
     calls = 0
+    transport = dashboard_burst_case.transport
 
-    async def broadcast_once():
+    async def broadcast_once(_transport):
         nonlocal calls
         calls += 1
         if calls == 1:
-            dashboard_server._trigger_broadcast()
+            dashboard_server._trigger_broadcast(transport)
 
     monkeypatch.setattr(dashboard_server, "_async_broadcast_state", broadcast_once)
     monkeypatch.setattr(
@@ -125,15 +118,15 @@ def test_state_mutation_during_send_gets_one_follow_up_snapshot(
         "run_coroutine_threadsafe",
         Mock(side_effect=AssertionError("a second publisher was scheduled")),
     )
-    dashboard_server._state_publish_scheduled = True
-    dashboard_server._state_publish_dirty = True
+    transport.state_publish_scheduled = True
+    transport.state_publish_dirty = True
 
     with asyncio.Runner() as runner:
-        runner.run(dashboard_server._drain_state_broadcasts())
+        runner.run(dashboard_server._drain_state_broadcasts(transport))
 
     assert calls == 2
-    assert dashboard_server._state_publish_scheduled is False
-    assert dashboard_server._state_publish_dirty is False
+    assert transport.state_publish_scheduled is False
+    assert transport.state_publish_dirty is False
 
 
 def test_state_publisher_batches_mutations_during_ui_frame(
@@ -142,18 +135,14 @@ def test_state_publisher_batches_mutations_during_ui_frame(
 ):
     broadcasts = AsyncMock()
     sleep_calls = 0
+    transport = dashboard_burst_case.transport
+    transport.state_publish_interval_seconds = 0.25
 
     async def mutate_during_frame(_seconds):
         nonlocal sleep_calls
         sleep_calls += 1
         if sleep_calls == 1:
-            dashboard_server._trigger_broadcast()
-
-    monkeypatch.setattr(
-        dashboard_server,
-        "DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS",
-        0.25,
-    )
+            dashboard_server._trigger_broadcast(transport)
     monkeypatch.setattr(asyncio, "sleep", mutate_during_frame)
     monkeypatch.setattr(dashboard_server, "_async_broadcast_state", broadcasts)
     monkeypatch.setattr(
@@ -161,24 +150,25 @@ def test_state_publisher_batches_mutations_during_ui_frame(
         "run_coroutine_threadsafe",
         Mock(side_effect=AssertionError("a second publisher was scheduled")),
     )
-    dashboard_server._state_publish_scheduled = True
-    dashboard_server._state_publish_dirty = True
+    transport.state_publish_scheduled = True
+    transport.state_publish_dirty = True
 
     with asyncio.Runner() as runner:
-        runner.run(dashboard_server._drain_state_broadcasts())
+        runner.run(dashboard_server._drain_state_broadcasts(transport))
 
     assert sleep_calls == 1
     broadcasts.assert_awaited_once()
-    assert dashboard_server._state_publish_scheduled is False
-    assert dashboard_server._state_publish_dirty is False
+    assert transport.state_publish_scheduled is False
+    assert transport.state_publish_dirty is False
 
 
 def test_lagging_dashboard_client_is_disconnected_after_send_timeout(
     dashboard_burst_case,
     monkeypatch,
 ):
-    client = dashboard_burst_case
-    dashboard_server._bootstrap_pending_clients.add(client)
+    transport = dashboard_burst_case.transport
+    client = dashboard_burst_case.client
+    transport.bootstrap_pending_clients.add(client)
     send_started = asyncio.Event()
 
     async def stalled_send(_message):
@@ -194,14 +184,18 @@ def test_lagging_dashboard_client_is_disconnected_after_send_timeout(
 
     async def exercise_timeout():
         with pytest.raises(asyncio.TimeoutError):
-            await dashboard_server._send_dashboard_message(client, "payload")
+            await dashboard_server._send_dashboard_message(
+                transport,
+                client,
+                "payload",
+            )
         assert send_started.is_set()
 
     with asyncio.Runner() as runner:
         runner.run(exercise_timeout())
 
-    assert client not in dashboard_server.connected_clients
-    assert client not in dashboard_server._bootstrap_pending_clients
+    assert client not in transport.connected_clients
+    assert client not in transport.bootstrap_pending_clients
     client.close.assert_awaited_once_with(
         code=1013,
         reason="Dashboard client could not keep up",
@@ -219,33 +213,34 @@ def test_ticker_burst_retains_only_latest_update_per_product(
         return Mock()
 
     monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", capture)
+    transport = dashboard_burst_case.transport
 
     for price in range(1, 101):
-        dashboard_server.broadcast_ticker("BTC-USDC", float(price))
-        dashboard_server.broadcast_ticker("ETH-USDC", float(price * 2))
+        transport.publish_ticker("BTC-USDC", float(price))
+        transport.publish_ticker("ETH-USDC", float(price * 2))
 
     assert len(scheduled) == 1
-    assert set(dashboard_server._pending_ticker_updates) == {
+    assert set(transport.pending_ticker_updates) == {
         "BTC-USDC",
         "ETH-USDC",
     }
-    assert dashboard_server._pending_ticker_updates["BTC-USDC"]["price"] == 100.0
-    assert dashboard_server._pending_ticker_updates["ETH-USDC"]["price"] == 200.0
+    assert transport.pending_ticker_updates["BTC-USDC"]["price"] == 100.0
+    assert transport.pending_ticker_updates["ETH-USDC"]["price"] == 200.0
 
     scheduled[0].close()
 
 
 def test_spread_samples_use_constant_space_without_dashboard_clients(monkeypatch):
-    monkeypatch.setattr(dashboard_server, "spread_data", {})
+    transport = operator_transport(Mock(name="execution_core"))
 
     for _ in range(100_000):
-        dashboard_server.record_spread_tick("BTC-USDC", 100.0, 102.0)
+        transport.record_spread("BTC-USDC", 100.0, 102.0)
 
-    accumulator = dashboard_server.spread_data["BTC-USDC"]
+    accumulator = transport.spread_data["BTC-USDC"]
     assert accumulator["sample_count"] == 100_000
     assert not any(isinstance(value, list) for value in accumulator.values())
 
-    assert dashboard_server._take_spread_snapshot() == [{
+    assert dashboard_server._take_spread_snapshot(transport) == [{
         "product_id": "BTC-USDC",
         "bid": 100.0,
         "ask": 102.0,
@@ -339,16 +334,15 @@ def test_bulk_parent_lookup_deduplicates_ids_and_uses_one_database_query(monkeyp
 
 def test_dashboard_retains_active_orders_and_bounds_terminal_history(monkeypatch):
     projection = _fresh_operator_projection()
-    monkeypatch.setattr(dashboard_server, "OPERATOR_PROJECTION", projection)
-    monkeypatch.setattr(dashboard_server, "connected_clients", set())
+    transport = operator_transport(Mock(name="execution_core"), projection)
 
     terminal_count = MAX_TERMINAL_OPERATOR_ORDERS + 100
     for index in range(terminal_count):
-        dashboard_server.update_order(
+        transport.publish_order_update(
             f"terminal-{index}",
             {"status": OrderStatus.CANCELLED.value},
         )
-    dashboard_server.update_order(
+    transport.publish_order_update(
         "still-open",
         {"status": OrderStatus.OPEN.value},
     )

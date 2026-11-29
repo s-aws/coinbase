@@ -14,6 +14,8 @@ The runtime is centered on a single `OrderEngine` instance (`core/order_engine.p
   ordered envelope reduction, bounded keyed dispatch, and feed metrics.
 - `dashboard_server.py` + `operator_api/`: versioned operator JSON-RPC
   transport, schema validation, explicit dispatch, and state notifications.
+  One composed transport instance owns the listener, sessions, fanout state,
+  periodic tasks, event loop, and retained thread.
 - `bridges/stealth_order_bridge.py` +
   `bridges/stealth_event_deadline_scheduler.py`: ordered stealth condition
   evaluation, deadline scheduling, and reveal orchestration.
@@ -28,7 +30,8 @@ The runtime is centered on a single `OrderEngine` instance (`core/order_engine.p
 and product-file settings; `build_application_runtime()` constructs one REST
 adapter, one shared `OrderBook`, the public-market component, the
 manager/bridge/engine graph, and the Execution Core, dashboard, persistence,
-and reconciliation adapters. It
+and reconciliation adapters. It also constructs the one operator transport and
+retains sole ownership of its start/stop lifecycle. It
 resolves the four
 existing hook registries once and injects the same placement and lifecycle
 instances wherever they are consumed. It also installs one synchronous
@@ -78,7 +81,8 @@ existing registries, including best-effort stealth lifecycle auditing.
   `OrderEngine.on_user_message` on a separate `WSUserClient` connection and are
   owned by its `UserFeedProcessor`.
 - Operator JSON-RPC requests flow through `operator_api.protocol` validation
-  into the explicit `dashboard_server.handle_client_message` dispatcher.
+  into the explicit `OperatorWebSocketTransport.handle_client_message`
+  dispatcher.
 - A newly registered operator socket is excluded from notification fanout until
   its validated bootstrap response is sent. It then receives fresh targeted
   runtime and stealth catch-up projections; direct correlated reads, including
@@ -797,19 +801,32 @@ deployment guard, and their existing rows do not make a trading target stale.
 
 ## Dashboard and Operator Interface
 
-`dashboard_server.py` runs a plain, unauthenticated WebSocket listener in a
-daemon thread inside the canonical process. `main()` reads
+`dashboard_server.py` defines an explicitly composed, plain, unauthenticated
+WebSocket transport. Its instance owns the listener, event loop, retained
+daemon thread, connected/bootstrap-pending sockets, bounded state/ticker
+fanout, spread window, and periodic publication tasks. `main()` reads
 `DASHBOARD_SERVER_HOST` (falling back to `HOSTNAME`, then `localhost`) and
 integer `DASHBOARD_SERVER_PORT` (default `8765`) and passes both explicitly to
-`start_dashboard_server()`. The transport imports passively and receives the
-state-publish interval, `ExecutionCore`, and instance-owned
-`OperatorProjectionStore` from the composition root. It receives no orderbook,
+the `OperatorWebSocketTransport` constructor. The transport imports passively
+and receives the state-publish interval, `ExecutionCore`, and instance-owned
+`OperatorProjectionStore` from the composition root. Listener bind failure is
+a startup failure rather than a detached thread error. It receives no orderbook,
 bridge, manager, persistence, or runtime-controller capability and no longer
 configures `order.py` as a side effect. Direct script
 execution exits with `python -m main` guidance. Browser clients choose their
 own endpoints; changing the listener does not reconfigure clients or serve
 HTML. See
 `CONFIGURATION.md` for the endpoint matrix and local-only binding guidance.
+
+The transport is started after passive stealth hydration and before startup
+reconciliation. It is not registered as an ordinary stop hook: operator cancel
+and guarded cleanup ingress remains reachable throughout `DRAINING`. The
+composition root first completes or joins the canonical controller drain, then
+stops the transport. Shutdown waits a bounded interval for active RPCs to emit
+their terminal response before closing sockets, cancels periodic/fanout tasks,
+clears instance state, and joins the retained thread. `OrderEngine` and
+`PublicMarketDataComponent` receive only `DashboardExecutionProjectionSink`, a
+narrow publication wrapper that does not expose transport commands or lifecycle.
 
 `dashboard_server.py` accepts only the methods declared by
 `OperatorRpcMethod` and `operator_api/schema.json`. One explicit dispatch map

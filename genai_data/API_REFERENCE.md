@@ -194,6 +194,16 @@ unauthenticated, so supported deployments bind it to loopback. Client endpoint
 selection remains independent of listener configuration; see
 [CONFIGURATION.md](CONFIGURATION.md#dashboard-websocket-listener-dashboard_serverpy).
 
+`main.py` composes one `OperatorWebSocketTransport`. That instance owns its
+listener, event loop, retained thread, socket/bootstrap sets, bounded state and
+ticker fanout, spread window, and periodic publication tasks. A listener bind
+failure aborts startup. Operator ingress remains available through runtime
+`DRAINING`; after the controller reaches `STOPPED`, the composition root gives
+active requests a bounded response window, closes sockets and tasks, and joins
+the transport thread. Execution and market-data components receive only the
+narrow `DashboardExecutionProjectionSink`, not command/session/lifecycle
+capabilities.
+
 The executable protocol schema is committed at `operator_api/schema.json`.
 `core.enums.OperatorRpcMethod`, `OperatorNotificationMethod`,
 `OperatorOutcome`, `OperatorErrorReason`, and `OperatorRpcErrorCode` own

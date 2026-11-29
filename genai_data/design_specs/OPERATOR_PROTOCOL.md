@@ -186,6 +186,10 @@ Not in scope:
   `dashboard_server.py`; or
 - replay/deduplication for generic requests.
 
+The later, separately approved Execution Core Stage 7.3 has since made that
+session/fanout state instance-owned without changing this protocol contract,
+its schemas, bootstrap ordering, or request/notification vocabulary.
+
 ## Acceptance Evidence
 
 - Schema method inventory, protocol enums, and explicit dispatch are equal.

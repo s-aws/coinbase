@@ -13,14 +13,20 @@ import json
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from threading import Thread, Lock
-from typing import Any, Awaitable, Callable, Dict, Optional, Set
+from threading import Event, Lock, Thread, current_thread
+from types import MappingProxyType
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Mapping,
+    Optional,
+    Protocol,
+    Set,
+)
 import websockets
 from websockets.server import WebSocketServerProtocol
-
-DASHBOARD_SERVER_HOST = "localhost"
-DASHBOARD_SERVER_PORT = 8765
-DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS = 0.25
 
 # Use custom logging service
 from logging_service import get_logger
@@ -104,13 +110,6 @@ _EXPORT_FIELDS = (
 
 logger = get_logger("DashboardServer")
 
-# Transitional transport state. Stage 7.3 will make the WebSocket transport
-# itself instance-owned; Stage 7.1 installs one explicit projection owner and
-# does not retain a second stealth-order cache here.
-connected_clients: Set[WebSocketServerProtocol] = set()
-_bootstrap_pending_clients: Set[WebSocketServerProtocol] = set()
-OPERATOR_PROJECTION: Optional[OperatorProjectionStore] = None
-
 # Dashboard delivery is a lossy latest-state view. Trading state remains
 # authoritative in the engine/database, so queuing one full snapshot per
 # mutation only creates stale work during bursts. Keep one state publisher
@@ -118,90 +117,274 @@ OPERATOR_PROJECTION: Optional[OperatorProjectionStore] = None
 # client send so a stalled browser cannot retain messages indefinitely.
 _DASHBOARD_CLIENT_SEND_TIMEOUT_SECONDS = 2.0
 _DASHBOARD_CLIENT_CLOSE_TIMEOUT_SECONDS = 0.5
-_state_publish_lock = Lock()
-_state_publish_scheduled = False
-_state_publish_dirty = False
+_DASHBOARD_START_TIMEOUT_SECONDS = 5.0
+_DASHBOARD_STOP_TIMEOUT_SECONDS = 5.0
+_DASHBOARD_ACTIVE_REQUEST_DRAIN_TIMEOUT_SECONDS = 3.0
+_DASHBOARD_THREAD_JOIN_TIMEOUT_SECONDS = (
+    _DASHBOARD_ACTIVE_REQUEST_DRAIN_TIMEOUT_SECONDS
+    + _DASHBOARD_STOP_TIMEOUT_SECONDS
+    + 1.0
+)
 
 # Ticker consumers need the newest price for each product, not every stale
 # relay attempt. The pending map therefore has a fixed upper bound equal to
 # the configured product count even when a client is slower than Coinbase.
-_ticker_publish_lock = Lock()
-_ticker_publish_scheduled = False
-_pending_ticker_updates: Dict[str, Dict[str, Any]] = {}
+class OperatorWebSocketTransport:
+    """One explicitly composed operator WebSocket transport instance.
 
-# Event loop reference (set when server starts)
-server_event_loop = None
+    The transport owns WebSocket sessions, fanout queues, its event loop,
+    background tasks, and thread lifecycle. Authoritative application and
+    strategy behavior remain behind ``ExecutionCore``; bounded presentation
+    state remains in the injected ``OperatorProjectionStore``.
+    """
 
-EXECUTION_CORE: Optional[ExecutionCore] = None
+    def __init__(
+        self,
+        *,
+        execution_core: ExecutionCore,
+        operator_projection: OperatorProjectionStore,
+        host: str,
+        port: int,
+        state_publish_interval_seconds: float,
+    ) -> None:
+        if execution_core is None:
+            raise ValueError("execution_core is required")
+        if operator_projection is None:
+            raise ValueError("operator_projection is required")
+
+        self.execution_core = execution_core
+        self.operator_projection = operator_projection
+        self.host = str(host)
+        self.port = int(port)
+        self.state_publish_interval_seconds = max(
+            0.01,
+            float(state_publish_interval_seconds),
+        )
+
+        # These collections are event-loop-owned. Cross-thread publishers use
+        # the scheduling locks and the client-presence Event below rather than
+        # mutating either collection.
+        self.connected_clients: Set[WebSocketServerProtocol] = set()
+        self.bootstrap_pending_clients: Set[WebSocketServerProtocol] = set()
+        self.has_clients = Event()
+
+        self.state_publish_lock = Lock()
+        self.state_publish_scheduled = False
+        self.state_publish_dirty = False
+
+        self.ticker_publish_lock = Lock()
+        self.ticker_publish_scheduled = False
+        self.pending_ticker_updates: Dict[str, Dict[str, Any]] = {}
+
+        self.spread_lock = Lock()
+        self.spread_data: Dict[str, Dict[str, Any]] = {}
+
+        self.lifecycle_lock = Lock()
+        self.ready = Event()
+        self.stopping = Event()
+        self.startup_error: Optional[BaseException] = None
+        self.server_event_loop: Optional[asyncio.AbstractEventLoop] = None
+        self.server: Any = None
+        self.thread: Optional[Thread] = None
+        self.async_stop_event: Optional[asyncio.Event] = None
+        self.active_requests_zero: Optional[asyncio.Event] = None
+        self.active_request_count = 0
+        self.background_tasks: Set[asyncio.Task[Any]] = set()
+
+    def start(self) -> None:
+        """Bind the listener and return only after startup succeeds."""
+
+        with self.lifecycle_lock:
+            if self.thread is not None and self.thread.is_alive():
+                return
+            if self.stopping.is_set():
+                raise RuntimeError("Operator WebSocket transport cannot restart")
+            self.ready.clear()
+            self.startup_error = None
+            self.thread = Thread(
+                target=self._run_thread,
+                daemon=True,
+                name="operator-websocket-transport",
+            )
+            thread = self.thread
+
+        try:
+            thread.start()
+        except BaseException:
+            self.stopping.set()
+            raise
+
+        if not self.ready.wait(_DASHBOARD_START_TIMEOUT_SECONDS):
+            self.stop()
+            raise RuntimeError(
+                "Operator WebSocket listener did not become ready within "
+                f"{_DASHBOARD_START_TIMEOUT_SECONDS:.1f}s"
+            )
+        if self.startup_error is not None:
+            thread.join(timeout=_DASHBOARD_STOP_TIMEOUT_SECONDS)
+            raise RuntimeError(
+                f"Could not bind operator WebSocket listener at "
+                f"ws://{self.host}:{self.port}"
+            ) from self.startup_error
+
+    def stop(self) -> None:
+        """Cooperatively stop this instance and join its retained thread."""
+
+        self.stopping.set()
+        loop = self.server_event_loop
+        stop_event = self.async_stop_event
+        if loop is not None and stop_event is not None:
+            try:
+                loop.call_soon_threadsafe(stop_event.set)
+            except RuntimeError:
+                pass
+
+        thread = self.thread
+        if thread is None or thread is current_thread():
+            return
+        thread.join(timeout=_DASHBOARD_THREAD_JOIN_TIMEOUT_SECONDS)
+        if thread.is_alive():
+            logger.warning(
+                "Operator WebSocket transport did not stop within %.1fs; "
+                "daemon-thread process-exit fallback remains active",
+                _DASHBOARD_THREAD_JOIN_TIMEOUT_SECONDS,
+            )
+
+    def _run_thread(self) -> None:
+        try:
+            asyncio.run(_run_transport(self))
+        except BaseException as exc:
+            if not self.ready.is_set():
+                self.startup_error = exc
+            elif not self.stopping.is_set():
+                logger.exception("Operator WebSocket transport failed")
+        finally:
+            self.ready.set()
+
+    async def handle_client_message(
+        self,
+        websocket: WebSocketServerProtocol,
+        message: str,
+    ) -> None:
+        self.active_request_count += 1
+        if self.active_requests_zero is not None:
+            self.active_requests_zero.clear()
+        try:
+            await _handle_client_message(self, websocket, message)
+        finally:
+            self.active_request_count -= 1
+            if (
+                self.active_request_count == 0
+                and self.active_requests_zero is not None
+            ):
+                self.active_requests_zero.set()
+
+    def publish_order_update(
+        self,
+        client_order_id: str,
+        order_data: Dict[str, Any],
+    ) -> None:
+        self.operator_projection.update_order(client_order_id, order_data)
+        _trigger_broadcast(self)
+
+    def publish_position_update(
+        self,
+        product_id: str,
+        position_data: Dict[str, Any],
+    ) -> None:
+        self.operator_projection.update_position(product_id, position_data)
+        _trigger_broadcast(self)
+
+    def publish_engine_status(self, status_data: Dict[str, Any]) -> None:
+        self.operator_projection.update_engine_status(status_data)
+        _trigger_broadcast(self)
+
+    def publish_log_entry(
+        self,
+        level: str,
+        message: str,
+        context: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self.operator_projection.add_log_entry(level, message, context)
+        _trigger_broadcast(self)
+
+    def publish_ticker(
+        self,
+        product_id: str,
+        price: float,
+        price_24h: Optional[float] = None,
+        cb_time: Any = None,
+    ) -> None:
+        _broadcast_ticker(
+            self,
+            product_id,
+            price,
+            price_24h=price_24h,
+            cb_time=cb_time,
+        )
+
+    def record_spread(
+        self,
+        product_id: str,
+        bid: float,
+        ask: float,
+    ) -> None:
+        _record_spread_tick(self, product_id, bid, ask)
 
 
-def configure_runtime_dependencies(
-    *,
-    execution_core: ExecutionCore,
-    operator_projection: OperatorProjectionStore,
-    state_publish_interval_seconds: float,
-) -> None:
-    """Install the live adapters owned and constructed by ``main.py``."""
-
-    if execution_core is None:
-        raise ValueError("execution_core is required")
-    if operator_projection is None:
-        raise ValueError("operator_projection is required")
-    interval = max(0.01, float(state_publish_interval_seconds))
-
-    global DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS
-    global EXECUTION_CORE
-    global OPERATOR_PROJECTION
-    EXECUTION_CORE = execution_core
-    OPERATOR_PROJECTION = operator_projection
-    DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS = interval
-
-
-def _require_operator_projection() -> OperatorProjectionStore:
-    """Return the projection owner installed by the composition root."""
-
-    if OPERATOR_PROJECTION is None:
-        raise RuntimeError("Operator projection is not initialized")
-    return OPERATOR_PROJECTION
-
-
-def _build_market_metrics_payload() -> Dict[str, Any]:
+def _build_market_metrics_payload(
+    transport: OperatorWebSocketTransport,
+) -> Dict[str, Any]:
     """Snapshot the in-memory Fibonacci-window tracker for broadcast.
 
     Returns ``{}`` if the tracker is unavailable or empty so consumers
     can treat the field as always-present-but-possibly-empty (the same
     contract as ``stealth_orders``).
     """
-    return _require_operator_projection().snapshot_market_metrics()
+    return transport.operator_projection.snapshot_market_metrics()
 
 
 def _discard_dashboard_client(
+    transport: OperatorWebSocketTransport,
     websocket: WebSocketServerProtocol,
 ) -> None:
     """Remove one socket from transport and notification eligibility."""
 
-    connected_clients.discard(websocket)
-    _bootstrap_pending_clients.discard(websocket)
+    transport.connected_clients.discard(websocket)
+    transport.bootstrap_pending_clients.discard(websocket)
+    if not transport.connected_clients:
+        transport.has_clients.clear()
 
 
-async def register_client(websocket: WebSocketServerProtocol):
+async def _register_client(
+    transport: OperatorWebSocketTransport,
+    websocket: WebSocketServerProtocol,
+) -> None:
     """Register a socket behind the initial-bootstrap notification barrier."""
 
-    connected_clients.add(websocket)
-    _bootstrap_pending_clients.add(websocket)
-    logger.info(f"Client connected. Total clients: {len(connected_clients)}")
+    transport.connected_clients.add(websocket)
+    transport.bootstrap_pending_clients.add(websocket)
+    transport.has_clients.set()
+    logger.info(
+        "Client connected. Total clients: %d",
+        len(transport.connected_clients),
+    )
 
 
-def _load_products_payload() -> Dict[str, Any]:
+def _load_products_payload(
+    transport: OperatorWebSocketTransport,
+) -> Dict[str, Any]:
     """Return the product catalog composed into the live runtime."""
 
-    return _require_operator_projection().snapshot_products()
+    return transport.operator_projection.snapshot_products()
 
 
-def _runtime_status_payload() -> Dict[str, Any]:
+def _runtime_status_payload(
+    transport: OperatorWebSocketTransport,
+) -> Dict[str, Any]:
     """Return the application boundary's authoritative runtime projection."""
 
-    status = _require_execution_core().runtime_status()
+    status = transport.execution_core.runtime_status()
     return {
         "engine_state": status.state.value,
         "is_admitting": status.is_admitting,
@@ -213,13 +396,20 @@ def _runtime_status_payload() -> Dict[str, Any]:
     }
 
 
-async def unregister_client(websocket: WebSocketServerProtocol):
+async def _unregister_client(
+    transport: OperatorWebSocketTransport,
+    websocket: WebSocketServerProtocol,
+) -> None:
     """Unregister a disconnected client."""
-    _discard_dashboard_client(websocket)
-    logger.info(f"Client disconnected. Total clients: {len(connected_clients)}")
+    _discard_dashboard_client(transport, websocket)
+    logger.info(
+        "Client disconnected. Total clients: %d",
+        len(transport.connected_clients),
+    )
 
 
 async def _send_dashboard_message(
+    transport: OperatorWebSocketTransport,
     client: WebSocketServerProtocol,
     message: str,
 ) -> None:
@@ -231,7 +421,7 @@ async def _send_dashboard_message(
             timeout=_DASHBOARD_CLIENT_SEND_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError:
-        _discard_dashboard_client(client)
+        _discard_dashboard_client(transport, client)
         logger.warning("Dropping dashboard client after send timeout")
         try:
             await asyncio.wait_for(
@@ -245,35 +435,39 @@ async def _send_dashboard_message(
             pass
         raise
     except websockets.exceptions.ConnectionClosed:
-        _discard_dashboard_client(client)
+        _discard_dashboard_client(transport, client)
         raise
     except Exception as exc:
-        _discard_dashboard_client(client)
+        _discard_dashboard_client(transport, client)
         logger.debug(f"Dashboard client broadcast failed: {exc}")
         raise
 
 
 async def _send_dashboard_notification(
+    transport: OperatorWebSocketTransport,
     client: WebSocketServerProtocol,
     message: str,
 ) -> bool:
     """Send a notification only after this socket completes bootstrap."""
 
     if (
-        client not in connected_clients
-        or client in _bootstrap_pending_clients
+        client not in transport.connected_clients
+        or client in transport.bootstrap_pending_clients
     ):
         return False
-    await _send_dashboard_message(client, message)
+    await _send_dashboard_message(transport, client, message)
     return True
 
 
-async def _broadcast_dashboard_message(message: str) -> None:
+async def _broadcast_dashboard_message(
+    transport: OperatorWebSocketTransport,
+    message: str,
+) -> None:
     """Fan one serialized message out through the bounded send path."""
 
-    for client in connected_clients.copy():
+    for client in transport.connected_clients.copy():
         try:
-            await _send_dashboard_notification(client, message)
+            await _send_dashboard_notification(transport, client, message)
         except Exception:
             # One dead or lagging browser must not block other clients.
             pass
@@ -316,17 +510,19 @@ def _normalize_stealth_orders_for_operator(
     return normalized
 
 
-def _build_state_update_message() -> str:
+def _build_state_update_message(
+    transport: OperatorWebSocketTransport,
+) -> str:
     """Capture one internally consistent runtime projection notification."""
 
     raw_stealth_orders = (
-        _require_operator_projection().snapshot_stealth_orders()
+        transport.operator_projection.snapshot_stealth_orders()
     )
     normalized_stealth_orders = _normalize_stealth_orders_for_operator(
         raw_stealth_orders
     )
-    runtime_status = _runtime_status_payload()
-    state_snapshot = _require_operator_projection().snapshot_state(
+    runtime_status = _runtime_status_payload(transport)
+    state_snapshot = transport.operator_projection.snapshot_state(
         stealth_orders=normalized_stealth_orders
     )
     state_snapshot["engine_status"].update(runtime_status)
@@ -339,77 +535,85 @@ def _build_state_update_message() -> str:
     )
 
 
-async def _async_broadcast_state():
+async def _async_broadcast_state(
+    transport: OperatorWebSocketTransport,
+) -> None:
     """Broadcast one full latest-state snapshot to every current client."""
 
-    message = _build_state_update_message()
-    await _broadcast_dashboard_message(message)
+    message = _build_state_update_message(transport)
+    await _broadcast_dashboard_message(transport, message)
 
 
-async def _drain_state_broadcasts() -> None:
+async def _drain_state_broadcasts(
+    transport: OperatorWebSocketTransport,
+) -> None:
     """Publish rate-limited latest state while coalescing burst mutations."""
-
-    global _state_publish_dirty, _state_publish_scheduled
 
     while True:
         # The authenticated feed may deliver hundreds of distinct order
         # transitions per second. Waiting for one short UI frame batches those
         # transitions into a single latest-state snapshot instead of repeatedly
         # serializing and transmitting the same bounded order history.
-        await asyncio.sleep(DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS)
+        await asyncio.sleep(transport.state_publish_interval_seconds)
 
         # Mutations received before this point are represented by the snapshot
         # we are about to build. A mutation during serialization or send sets
         # the bit again and earns exactly one follow-up snapshot.
-        with _state_publish_lock:
-            _state_publish_dirty = False
+        with transport.state_publish_lock:
+            transport.state_publish_dirty = False
 
         try:
-            await _async_broadcast_state()
+            await _async_broadcast_state(transport)
         except Exception:
             logger.exception("Dashboard state broadcast failed")
 
-        with _state_publish_lock:
-            if _state_publish_dirty:
+        with transport.state_publish_lock:
+            if transport.state_publish_dirty:
                 continue
-            _state_publish_scheduled = False
+            transport.state_publish_scheduled = False
             return
 
 
-def _trigger_broadcast():
+def _trigger_broadcast(transport: OperatorWebSocketTransport) -> None:
     """Mark state dirty and schedule at most one publisher coroutine."""
 
-    global _state_publish_dirty, _state_publish_scheduled
-
-    loop = server_event_loop
-    if not loop or not connected_clients:
+    loop = transport.server_event_loop
+    if (
+        not loop
+        or transport.stopping.is_set()
+        or not transport.has_clients.is_set()
+    ):
         return
 
-    with _state_publish_lock:
-        _state_publish_dirty = True
-        if _state_publish_scheduled:
+    with transport.state_publish_lock:
+        transport.state_publish_dirty = True
+        if transport.state_publish_scheduled:
             return
-        _state_publish_scheduled = True
+        transport.state_publish_scheduled = True
 
-    coroutine = _drain_state_broadcasts()
+    coroutine = _drain_state_broadcasts(transport)
     try:
         asyncio.run_coroutine_threadsafe(coroutine, loop)
     except Exception as exc:
         coroutine.close()
-        with _state_publish_lock:
-            _state_publish_scheduled = False
+        with transport.state_publish_lock:
+            transport.state_publish_scheduled = False
         logger.error(f"Failed to trigger dashboard state broadcast: {exc}")
 
 
-async def broadcast_state(websocket: WebSocketServerProtocol = None):
+async def _broadcast_state(
+    transport: OperatorWebSocketTransport,
+    websocket: Optional[WebSocketServerProtocol] = None,
+) -> None:
     """Broadcast current engine state to all connected clients."""
     if websocket:
         await _send_dashboard_notification(
+            transport,
             websocket,
-            _build_state_update_message(),
+            _build_state_update_message(transport),
         )
     else:
-        await _async_broadcast_state()
+        await _async_broadcast_state(transport)
 
 
 def _create_stealth_order_request(
@@ -458,7 +662,10 @@ def _create_stealth_order_request(
     )
 
 
-def _admitted_value(outcome: Any) -> Any:
+def _admitted_value(
+    transport: OperatorWebSocketTransport,
+    outcome: Any,
+) -> Any:
     """Return a guarded value or raise a structured lifecycle error."""
 
     rejection = outcome.rejection
@@ -480,7 +687,7 @@ def _admitted_value(outcome: Any) -> Any:
             f"Engine is {rejection.state.value}; new orders are not "
             f"being accepted. Resume the engine to place new orders."
         )
-    add_log_entry(
+    transport.publish_log_entry(
         "WARNING",
         "Rejected operator command: engine state "
         f"{rejection.state.value}",
@@ -505,7 +712,7 @@ class _RpcDispatchResult:
 
 
 _RpcHandler = Callable[
-    [Dict[str, Any]],
+    [OperatorWebSocketTransport, Dict[str, Any]],
     Awaitable[_RpcDispatchResult],
 ]
 
@@ -546,13 +753,14 @@ def _rpc_result(
 
 
 async def _publish_requested_rpc_projections(
+    transport: OperatorWebSocketTransport,
     dispatch_result: _RpcDispatchResult,
 ) -> None:
     """Best-effort each projection requested by a completed RPC handler."""
 
     if dispatch_result.broadcast_runtime:
         try:
-            await broadcast_state()
+            await _broadcast_state(transport)
         except Exception:
             logger.exception(
                 "Operator RPC runtime projection publication failed"
@@ -560,7 +768,7 @@ async def _publish_requested_rpc_projections(
 
     if dispatch_result.broadcast_stealth_orders:
         try:
-            await _broadcast_stealth_orders_projection()
+            await _broadcast_stealth_orders_projection(transport)
         except Exception:
             logger.exception(
                 "Operator RPC stealth-order projection publication failed"
@@ -589,31 +797,22 @@ def _rpc_application_error(
     )
 
 
-def _require_execution_core() -> ExecutionCore:
-    if EXECUTION_CORE is None:
-        raise _rpc_application_error(
-            "Execution core is not initialized",
-            reason=OperatorErrorReason.UNAVAILABLE,
-            code=OperatorRpcErrorCode.APPLICATION_FAILED,
-            data={"retryable": True},
-        )
-    return EXECUTION_CORE
-
-
 async def _rpc_session_bootstrap(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     del params
     raw_stealth_orders = (
-        _require_operator_projection().snapshot_stealth_orders()
+        transport.operator_projection.snapshot_stealth_orders()
     )
     stealth_projection = _stealth_orders_snapshot_payload(
+        transport,
         raw_stealth_orders
     )
-    dashboard_state = _require_operator_projection().snapshot_state(
+    dashboard_state = transport.operator_projection.snapshot_state(
         stealth_orders=stealth_projection["orders"]
     )
-    runtime_status = _runtime_status_payload()
+    runtime_status = _runtime_status_payload(transport)
     dashboard_state["engine_status"].update(runtime_status)
     return _rpc_result({
         "protocol_version": 1,
@@ -628,33 +827,38 @@ async def _rpc_session_bootstrap(
             "generic_idempotent_replay": False,
         },
         "runtime": runtime_status,
-        "products": _load_products_payload(),
+        "products": _load_products_payload(transport),
         "stealth_orders": stealth_projection,
         "dashboard_state": dashboard_state,
     })
 
 
 async def _rpc_runtime_status(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     del params
-    return _rpc_result(_runtime_status_payload())
+    return _rpc_result(_runtime_status_payload(transport))
 
 
 async def _rpc_runtime_pause(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     del params
-    transition = _require_execution_core().pause_runtime()
+    transition = transport.execution_core.pause_runtime()
     changed = transition.accepted
     if changed:
         if transition.runtime.state is EngineState.STARTING:
-            add_log_entry(
+            transport.publish_log_entry(
                 "WARNING",
                 "Engine pause requested during startup via operator RPC",
             )
         else:
-            add_log_entry("WARNING", "Engine paused via operator RPC")
+            transport.publish_log_entry(
+                "WARNING",
+                "Engine paused via operator RPC",
+            )
     return _rpc_result(
         {
             "changed": changed,
@@ -668,13 +872,14 @@ async def _rpc_runtime_pause(
 
 
 async def _rpc_runtime_resume(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     del params
-    transition = _require_execution_core().resume_runtime()
+    transition = transport.execution_core.resume_runtime()
     changed = transition.accepted
     if changed:
-        add_log_entry("INFO", "Engine resumed via operator RPC")
+        transport.publish_log_entry("INFO", "Engine resumed via operator RPC")
     return _rpc_result(
         {
             "changed": changed,
@@ -688,10 +893,11 @@ async def _rpc_runtime_resume(
 
 
 async def _rpc_runtime_shutdown(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     try:
-        result = _require_execution_core().shutdown_runtime(
+        result = transport.execution_core.shutdown_runtime(
             ShutdownRuntimeRequest(
                 timeout_seconds=params.get("timeout_seconds", 30.0)
             )
@@ -710,7 +916,7 @@ async def _rpc_runtime_shutdown(
             },
         ) from exc
 
-    add_log_entry(
+    transport.publish_log_entry(
         "WARNING",
         "Engine shutdown requested "
         f"(timeout={result.timeout_seconds}s)",
@@ -727,19 +933,21 @@ async def _rpc_runtime_shutdown(
 
 
 async def _rpc_stealth_list(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     del params
-    return _rpc_result(_stealth_orders_snapshot_payload())
+    return _rpc_result(_stealth_orders_snapshot_payload(transport))
 
 
 async def _rpc_stealth_export(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     del params
 
     try:
-        orders = _require_operator_projection().snapshot_stealth_orders()
+        orders = transport.operator_projection.snapshot_stealth_orders()
         exported: list[dict[str, Any]] = []
         for client_order_id, order in orders.items():
             if not isinstance(order, dict):
@@ -776,7 +984,7 @@ async def _rpc_stealth_export(
             "count": len(exported),
             "orders": exported,
         }
-        add_log_entry(
+        transport.publish_log_entry(
             "INFO",
             f"Exported {len(exported)} active stealth orders for backup",
         )
@@ -811,9 +1019,10 @@ def _normalize_import_order(
 
 
 async def _rpc_stealth_import(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
-    core = _require_execution_core()
+    core = transport.execution_core
     document = params["document"]
     document_version = int(document.get("version", 1))
     if document_version == STEALTH_EXPORT_VERSION:
@@ -902,6 +1111,7 @@ async def _rpc_stealth_import(
             }
 
     import_result = _admitted_value(
+        transport,
         core.import_stealth_orders(
             ImportStealthOrdersRequest(orders=tuple(parsed_orders))
         )
@@ -925,7 +1135,7 @@ async def _rpc_stealth_import(
     ]
     success_count = import_result.imported_count
     total = len(orders_to_import)
-    add_log_entry(
+    transport.publish_log_entry(
         "INFO",
         f"Imported {success_count}/{total} stealth orders",
     )
@@ -946,12 +1156,14 @@ async def _rpc_stealth_import(
 
 
 async def _rpc_stealth_create_span(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
-    core = _require_execution_core()
+    core = transport.execution_core
     span_id = params.get("span_id")
     try:
         result = _admitted_value(
+            transport,
             core.create_stealth_order_span(
                 CreateStealthOrderSpanRequest(span=params)
             )
@@ -980,7 +1192,7 @@ async def _rpc_stealth_create_span(
         if status == StealthSpanResultStatus.PARTIAL.value
         else OperatorOutcome.SUCCEEDED
     )
-    add_log_entry(
+    transport.publish_log_entry(
         "INFO" if outcome is OperatorOutcome.SUCCEEDED else "WARNING",
         "Stealth order span "
         f"{status}: {result.get('created_count', 0)} created, "
@@ -995,20 +1207,22 @@ async def _rpc_stealth_create_span(
 
 
 async def _rpc_stealth_create(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
-    core = _require_execution_core()
+    core = transport.execution_core
     try:
         client_order_id = _admitted_value(
+            transport,
             core.create_stealth_order(
                 _create_stealth_order_request(params)
             )
         )
         client_order_id = str(client_order_id)
         projected_orders = _normalize_stealth_orders_for_operator(
-            _require_operator_projection().snapshot_stealth_orders()
+            transport.operator_projection.snapshot_stealth_orders()
         )
-        add_log_entry(
+        transport.publish_log_entry(
             "INFO",
             "Stealth order created: "
             f"{params['product_id']} {params['side']} "
@@ -1037,12 +1251,14 @@ async def _rpc_stealth_create(
 
 
 async def _rpc_stealth_cancel(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     client_order_id = params["client_order_id"]
     try:
         result = _admitted_value(
-            _require_execution_core().cancel_stealth_order(
+            transport,
+            transport.execution_core.cancel_stealth_order(
                 CancelStealthOrderRequest(
                     client_order_id=client_order_id,
                 )
@@ -1096,12 +1312,14 @@ async def _rpc_stealth_cancel(
 
 
 async def _rpc_stealth_rehide(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     client_order_id = params["client_order_id"]
-    core = _require_execution_core()
+    core = transport.execution_core
     try:
         accepted = _admitted_value(
+            transport,
             core.rehide_stealth_order(
                 RehideStealthOrderRequest(
                     client_order_id=client_order_id
@@ -1133,7 +1351,7 @@ async def _rpc_stealth_rehide(
         "Rehide requested; exchange withdrawal confirmation is pending. "
         "The same order may reveal again when its condition is satisfied."
     )
-    add_log_entry(
+    transport.publish_log_entry(
         "INFO",
         f"Stealth order rehide requested: {client_order_id}",
     )
@@ -1149,12 +1367,14 @@ async def _rpc_stealth_rehide(
 
 
 async def _rpc_stealth_reprice_now(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     client_order_id = params["client_order_id"]
-    core = _require_execution_core()
+    core = transport.execution_core
     try:
         processed = _admitted_value(
+            transport,
             core.reprice_stealth_order_now(
                 RepriceStealthOrderRequest(
                     client_order_id=client_order_id
@@ -1192,7 +1412,7 @@ async def _rpc_stealth_reprice_now(
             },
         ) from exc
 
-    add_log_entry(
+    transport.publish_log_entry(
         "INFO",
         "Manual reprice triggered for "
         f"{client_order_id}: processed={processed}",
@@ -1207,12 +1427,13 @@ async def _rpc_stealth_reprice_now(
 
 
 async def _rpc_stealth_move_revealed(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     from core.exceptions import StealthMoveError
 
     client_order_id = params["client_order_id"]
-    core = _require_execution_core()
+    core = transport.execution_core
     reason = (
         StealthMoveReason(params["reason"])
         if params.get("reason")
@@ -1226,6 +1447,7 @@ async def _rpc_stealth_move_revealed(
 
     try:
         move_result = _admitted_value(
+            transport,
             core.move_revealed_stealth_order(
                 MoveRevealedStealthOrderRequest(
                     client_order_id=client_order_id,
@@ -1267,7 +1489,7 @@ async def _rpc_stealth_move_revealed(
             },
         ) from exc
 
-    add_log_entry(
+    transport.publish_log_entry(
         "INFO",
         f"Stealth order moved: {client_order_id} "
         f"@ {plan.new_configured_limit_price} "
@@ -1290,6 +1512,7 @@ async def _rpc_stealth_move_revealed(
 
 
 async def _rpc_stealth_update_price_condition(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     client_order_id = params["client_order_id"]
@@ -1297,7 +1520,8 @@ async def _rpc_stealth_update_price_condition(
     hold_seconds = params.get("hold_duration_seconds")
     try:
         result = _admitted_value(
-            _require_execution_core().update_price_condition(
+            transport,
+            transport.execution_core.update_price_condition(
                 UpdatePriceConditionRequest(
                     client_order_id=client_order_id,
                     price_threshold=threshold,
@@ -1305,7 +1529,7 @@ async def _rpc_stealth_update_price_condition(
                 )
             )
         )
-        add_log_entry(
+        transport.publish_log_entry(
             "INFO",
             f"Stealth threshold updated: {client_order_id} -> "
             f"{threshold}"
@@ -1366,6 +1590,7 @@ async def _rpc_stealth_update_price_condition(
 
 
 async def _rpc_strategy_update_target(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     parent_client_order_id = params["parent_client_order_id"]
@@ -1375,7 +1600,8 @@ async def _rpc_strategy_update_target(
     )
     try:
         result = _admitted_value(
-            _require_execution_core().update_root_target(
+            transport,
+            transport.execution_core.update_root_target(
                 UpdateRootTargetRequest(
                     parent_client_order_id=parent_client_order_id,
                     target_movement=target_movement,
@@ -1383,7 +1609,7 @@ async def _rpc_strategy_update_target(
                 )
             )
         )
-        add_log_entry(
+        transport.publish_log_entry(
             "INFO",
             "Parent order target_movement updated: "
             f"{parent_client_order_id} = {target_movement}"
@@ -1430,12 +1656,14 @@ async def _rpc_strategy_update_target(
 
 
 async def _rpc_stealth_clear_all(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     del params
     try:
         result = _admitted_value(
-            _require_execution_core().clear_stealth_orders()
+            transport,
+            transport.execution_core.clear_stealth_orders()
         )
         if not result.success:
             if result.blocked:
@@ -1464,7 +1692,7 @@ async def _rpc_stealth_clear_all(
                 data={"retryable": False},
             )
 
-        add_log_entry(
+        transport.publish_log_entry(
             "INFO",
             f"All stealth orders cleared - {result.rows_deleted} "
             f"DB rows, {result.in_memory_cancelled} in-memory cancelled, "
@@ -1494,20 +1722,22 @@ async def _rpc_stealth_clear_all(
 
 
 async def _rpc_strategy_update_replacement_limit(
+    transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     parent_client_order_id = params["parent_client_order_id"]
     max_order_replacements = int(params["max_order_replacements"])
     try:
         result = _admitted_value(
-            _require_execution_core().update_root_replacement_limit(
+            transport,
+            transport.execution_core.update_root_replacement_limit(
                 UpdateRootReplacementLimitRequest(
                     parent_client_order_id=parent_client_order_id,
                     max_order_replacements=max_order_replacements,
                 )
             )
         )
-        add_log_entry(
+        transport.publish_log_entry(
             "INFO",
             "Parent replacement limit updated: "
             f"{result.parent_client_order_id} = "
@@ -1554,7 +1784,7 @@ async def _rpc_strategy_update_replacement_limit(
         ) from exc
 
 
-_RPC_HANDLERS: Dict[OperatorRpcMethod, _RpcHandler] = {
+_RPC_HANDLERS: Mapping[OperatorRpcMethod, _RpcHandler] = MappingProxyType({
     OperatorRpcMethod.SESSION_BOOTSTRAP: _rpc_session_bootstrap,
     OperatorRpcMethod.RUNTIME_STATUS: _rpc_runtime_status,
     OperatorRpcMethod.RUNTIME_PAUSE: _rpc_runtime_pause,
@@ -1581,35 +1811,37 @@ _RPC_HANDLERS: Dict[OperatorRpcMethod, _RpcHandler] = {
     OperatorRpcMethod.STRATEGY_UPDATE_REPLACEMENT_LIMIT: (
         _rpc_strategy_update_replacement_limit
     ),
-}
+})
 
 
 async def _activate_bootstrapped_client(
+    transport: OperatorWebSocketTransport,
     websocket: WebSocketServerProtocol,
 ) -> None:
     """Send fresh catch-up, then open live notifications after bootstrap."""
 
-    if websocket not in connected_clients:
+    if websocket not in transport.connected_clients:
         return
 
     catch_up_notifications = (
         (
             "runtime",
-            _build_state_update_message,
+            lambda: _build_state_update_message(transport),
         ),
         (
             "stealth-order",
             lambda: encode_notification(
                 OperatorNotificationMethod.STEALTH_ORDERS_PROJECTION,
-                _stealth_orders_snapshot_payload(),
+                _stealth_orders_snapshot_payload(transport),
             ),
         ),
     )
     for projection_name, build_message in catch_up_notifications:
-        if websocket not in connected_clients:
+        if websocket not in transport.connected_clients:
             return
         try:
             await _send_dashboard_message(
+                transport,
                 websocket,
                 build_message(),
             )
@@ -1619,11 +1851,12 @@ async def _activate_bootstrapped_client(
                 projection_name,
             )
 
-    if websocket in connected_clients:
-        _bootstrap_pending_clients.discard(websocket)
+    if websocket in transport.connected_clients:
+        transport.bootstrap_pending_clients.discard(websocket)
 
 
-async def handle_client_message(
+async def _handle_client_message(
+    transport: OperatorWebSocketTransport,
     websocket: WebSocketServerProtocol,
     message: str,
 ) -> None:
@@ -1633,7 +1866,7 @@ async def handle_client_message(
     try:
         request = decode_request(message)
         handler_function = _RPC_HANDLERS[request.method]
-        dispatch_result = await handler_function(request.params)
+        dispatch_result = await handler_function(transport, request.params)
     except OperatorRpcError as exc:
         request_id = (
             request.request_id
@@ -1641,6 +1874,7 @@ async def handle_client_message(
             else exc.request_id
         )
         await _send_dashboard_message(
+            transport,
             websocket,
             _encode_rpc_error_response(request_id, exc),
         )
@@ -1654,6 +1888,7 @@ async def handle_client_message(
             data={"retryable": False},
         )
         await _send_dashboard_message(
+            transport,
             websocket,
             _encode_rpc_error_response(
                 request.request_id if request is not None else None,
@@ -1682,65 +1917,53 @@ async def handle_client_message(
             data={"retryable": False},
         )
         await _send_dashboard_message(
+            transport,
             websocket,
             _encode_rpc_error_response(request.request_id, error),
         )
-        await _publish_requested_rpc_projections(dispatch_result)
+        await _publish_requested_rpc_projections(transport, dispatch_result)
         return
 
     await _send_dashboard_message(
+        transport,
         websocket,
         response_message,
     )
 
     if request.method is OperatorRpcMethod.SESSION_BOOTSTRAP:
-        await _activate_bootstrapped_client(websocket)
+        await _activate_bootstrapped_client(transport, websocket)
 
-    await _publish_requested_rpc_projections(dispatch_result)
+    await _publish_requested_rpc_projections(transport, dispatch_result)
 
 
-async def handler(websocket: WebSocketServerProtocol, path: str):
+async def _connection_handler(
+    transport: OperatorWebSocketTransport,
+    websocket: WebSocketServerProtocol,
+    path: str,
+) -> None:
     """Main WebSocket connection handler."""
-    await register_client(websocket)
-    
+    del path
+    if transport.stopping.is_set():
+        await websocket.close(code=1001, reason="Runtime stopped")
+        return
+    await _register_client(transport, websocket)
+
     try:
         async for message in websocket:
-            await handle_client_message(websocket, message)
+            if transport.stopping.is_set():
+                await websocket.close(code=1001, reason="Runtime stopped")
+                break
+            await transport.handle_client_message(websocket, message)
     except websockets.exceptions.ConnectionClosed:
         pass
     finally:
-        await unregister_client(websocket)
+        await _unregister_client(transport, websocket)
 
 
-def update_order(client_order_id: str, order_data: Dict[str, Any]):
-    """Update order in dashboard state."""
-    _require_operator_projection().update_order(
-        client_order_id,
-        order_data,
-    )
-    _trigger_broadcast()
-
-
-def update_position(product_id: str, position_data: Dict[str, Any]):
-    """Update position in dashboard state."""
-    _require_operator_projection().update_position(product_id, position_data)
-    _trigger_broadcast()
-
-
-def update_engine_status(status_data: Dict[str, Any]):
-    """Update engine status in dashboard state."""
-    _require_operator_projection().update_engine_status(status_data)
-    _trigger_broadcast()
-
-
-def add_log_entry(level: str, message: str, context: Dict[str, Any] = None):
-    """Add one bounded log entry to the operator projection."""
-
-    _require_operator_projection().add_log_entry(level, message, context)
-    _trigger_broadcast()
-
-
-async def _async_broadcast_ticker(ticker_data: Dict[str, Any]):
+async def _async_broadcast_ticker(
+    transport: OperatorWebSocketTransport,
+    ticker_data: Dict[str, Any],
+) -> None:
     """Broadcast one latest-per-product ticker update."""
     message = encode_notification(
         OperatorNotificationMethod.MARKET_TICKER,
@@ -1749,30 +1972,31 @@ async def _async_broadcast_ticker(ticker_data: Dict[str, Any]):
             "timestamp": datetime.now(timezone.utc).isoformat(),
         },
     )
-    await _broadcast_dashboard_message(message)
+    await _broadcast_dashboard_message(transport, message)
 
 
-async def _drain_ticker_broadcasts() -> None:
+async def _drain_ticker_broadcasts(
+    transport: OperatorWebSocketTransport,
+) -> None:
     """Drain bounded latest-per-product ticker updates."""
 
-    global _ticker_publish_scheduled
-
     while True:
-        with _ticker_publish_lock:
-            updates = tuple(_pending_ticker_updates.values())
-            _pending_ticker_updates.clear()
+        with transport.ticker_publish_lock:
+            updates = tuple(transport.pending_ticker_updates.values())
+            transport.pending_ticker_updates.clear()
 
         for ticker_data in updates:
-            await _async_broadcast_ticker(ticker_data)
+            await _async_broadcast_ticker(transport, ticker_data)
 
-        with _ticker_publish_lock:
-            if _pending_ticker_updates:
+        with transport.ticker_publish_lock:
+            if transport.pending_ticker_updates:
                 continue
-            _ticker_publish_scheduled = False
+            transport.ticker_publish_scheduled = False
             return
 
 
-def broadcast_ticker(
+def _broadcast_ticker(
+    transport: OperatorWebSocketTransport,
     product_id: str,
     price: float,
     price_24h: float = None,
@@ -1793,16 +2017,15 @@ def broadcast_ticker(
             failure — telemetry must never block a price broadcast.
 
     Example:
-        >>> broadcast_ticker('BTC-USDC', 42500.50, 41200.00,
+        >>> transport.publish_ticker('BTC-USDC', 42500.50, 41200.00,
         ...                  cb_time='2026-05-01T16:07:21.234567Z')
     """
-    global _ticker_publish_scheduled
-    
-    if not server_event_loop:
+    loop = transport.server_event_loop
+    if loop is None or transport.stopping.is_set():
         # Server not started yet or stopping, silently skip
         return
     
-    if not connected_clients:
+    if not transport.has_clients.is_set():
         # No clients connected, nothing to broadcast
         return
     
@@ -1837,19 +2060,19 @@ def broadcast_ticker(
             if cb_ms is not None:
                 ticker_data["cb_time_ms"] = cb_ms
 
-        with _ticker_publish_lock:
-            _pending_ticker_updates[product_id] = ticker_data
-            if _ticker_publish_scheduled:
+        with transport.ticker_publish_lock:
+            transport.pending_ticker_updates[product_id] = ticker_data
+            if transport.ticker_publish_scheduled:
                 return
-            _ticker_publish_scheduled = True
+            transport.ticker_publish_scheduled = True
 
-        coroutine = _drain_ticker_broadcasts()
+        coroutine = _drain_ticker_broadcasts(transport)
         try:
-            asyncio.run_coroutine_threadsafe(coroutine, server_event_loop)
+            asyncio.run_coroutine_threadsafe(coroutine, loop)
         except Exception:
             coroutine.close()
-            with _ticker_publish_lock:
-                _ticker_publish_scheduled = False
+            with transport.ticker_publish_lock:
+                transport.ticker_publish_scheduled = False
             raise
     except Exception as e:
         logger.debug(f"Failed to broadcast ticker: {e}")
@@ -1892,14 +2115,12 @@ def _coerce_cb_time_to_epoch_ms(value: Any) -> Optional[int]:
     return None
 
 
-# Spread monitoring for arbitrage detection. Keep aggregates rather than raw
-# per-tick lists so memory remains O(products) if the dashboard has no clients
-# or its event loop is delayed.
-spread_data = {}
-spread_lock = Lock()
-
-
-def record_spread_tick(product_id: str, bid: float, ask: float):
+def _record_spread_tick(
+    transport: OperatorWebSocketTransport,
+    product_id: str,
+    bid: float,
+    ask: float,
+) -> None:
     """Record a bid/ask tick for spread monitoring.
     
     Args:
@@ -1908,58 +2129,92 @@ def record_spread_tick(product_id: str, bid: float, ask: float):
         ask: Best ask price
     
     Example:
-        >>> record_spread_tick('BTC-USDC', 42500.00, 42501.50)
+        >>> transport.record_spread('BTC-USDC', 42500.00, 42501.50)
     """
-    global spread_data
-    
-    with spread_lock:
-        if product_id not in spread_data:
-            spread_data[product_id] = {
+
+    with transport.spread_lock:
+        if product_id not in transport.spread_data:
+            transport.spread_data[product_id] = {
                 'bid_total': 0.0,
                 'ask_total': 0.0,
                 'sample_count': 0,
                 'last_window': datetime.utcnow().timestamp(),
             }
 
-        data = spread_data[product_id]
+        data = transport.spread_data[product_id]
         data['bid_total'] += float(bid)
         data['ask_total'] += float(ask)
         data['sample_count'] += 1
 
 
-class DashboardExecutionProjectionSink:
-    """Execution projection adapter over one composed operator store.
+class _DashboardProjectionPublisher(Protocol):
+    """Narrow publication capability exposed to execution components."""
 
-    Every method stays synchronous and bounded: state publishers mutate the
-    protected projection and ticker delivery only schedules work on
-    the dashboard event loop.  ``OrderEngine`` may call these methods while
-    holding its own short lifecycle or ticker locks.
+    def publish_order_update(
+        self,
+        client_order_id: str,
+        order_data: Dict[str, Any],
+    ) -> None: ...
+
+    def publish_position_update(
+        self,
+        product_id: str,
+        position_data: Dict[str, Any],
+    ) -> None: ...
+
+    def publish_engine_status(self, status_data: Dict[str, Any]) -> None: ...
+
+    def publish_log_entry(
+        self,
+        level: str,
+        message: str,
+        context: Optional[Dict[str, Any]] = None,
+    ) -> None: ...
+
+    def publish_ticker(
+        self,
+        product_id: str,
+        price: float,
+        price_24h: Optional[float] = None,
+        cb_time: Any = None,
+    ) -> None: ...
+
+    def record_spread(
+        self,
+        product_id: str,
+        bid: float,
+        ask: float,
+    ) -> None: ...
+
+
+class DashboardExecutionProjectionSink:
+    """Narrow execution adapter over one operator transport publisher.
+
+    The wrapper prevents ``OrderEngine`` and public market data from receiving
+    the transport's command, session, or lifecycle capabilities.
     """
 
-    def __init__(self, projection: OperatorProjectionStore) -> None:
-        if projection is None:
-            raise ValueError("projection is required")
-        self._projection = projection
+    def __init__(self, publisher: _DashboardProjectionPublisher) -> None:
+        if publisher is None:
+            raise ValueError("publisher is required")
+        self._publisher = publisher
 
     def publish_order_update(
         self,
         client_order_id: str,
         order_data: Dict[str, Any],
     ) -> None:
-        self._projection.update_order(client_order_id, order_data)
-        _trigger_broadcast()
+        self._publisher.publish_order_update(client_order_id, order_data)
 
     def publish_position_update(
         self,
         product_id: str,
         position_data: Dict[str, Any],
     ) -> None:
-        self._projection.update_position(product_id, position_data)
-        _trigger_broadcast()
+        self._publisher.publish_position_update(product_id, position_data)
 
     def publish_engine_status(self, status_data: Dict[str, Any]) -> None:
-        self._projection.update_engine_status(status_data)
-        _trigger_broadcast()
+        self._publisher.publish_engine_status(status_data)
 
     def publish_log_entry(
         self,
@@ -1967,8 +2222,7 @@ class DashboardExecutionProjectionSink:
         message: str,
         context: Optional[Dict[str, Any]] = None,
     ) -> None:
-        self._projection.add_log_entry(level, message, context)
-        _trigger_broadcast()
+        self._publisher.publish_log_entry(level, message, context)
 
     def publish_ticker(
         self,
@@ -1977,7 +2231,7 @@ class DashboardExecutionProjectionSink:
         price_24h: Optional[float] = None,
         cb_time: Any = None,
     ) -> None:
-        broadcast_ticker(
+        self._publisher.publish_ticker(
             product_id,
             price,
             price_24h=price_24h,
@@ -1990,15 +2244,17 @@ class DashboardExecutionProjectionSink:
         bid: float,
         ask: float,
     ) -> None:
-        record_spread_tick(product_id, bid, ask)
+        self._publisher.record_spread(product_id, bid, ask)
 
 
-def _take_spread_snapshot() -> list:
+def _take_spread_snapshot(
+    transport: OperatorWebSocketTransport,
+) -> list:
     """Return and reset the current spread window in bounded memory."""
 
     snapshot = []
-    with spread_lock:
-        for product_id, data in spread_data.items():
+    with transport.spread_lock:
+        for product_id, data in transport.spread_data.items():
             sample_count = int(data['sample_count'])
             if sample_count <= 0:
                 continue
@@ -2019,7 +2275,10 @@ def _take_spread_snapshot() -> list:
     return snapshot
 
 
-async def _async_broadcast_spread(spread_snapshot: list):
+async def _async_broadcast_spread(
+    transport: OperatorWebSocketTransport,
+    spread_snapshot: list,
+) -> None:
     """Async version of broadcast_spread for scheduling from event loop."""
     message = encode_notification(
         OperatorNotificationMethod.MARKET_SPREAD_SNAPSHOT,
@@ -2028,17 +2287,18 @@ async def _async_broadcast_spread(spread_snapshot: list):
             "timestamp": datetime.now(timezone.utc).isoformat(),
         },
     )
-    await _broadcast_dashboard_message(message)
+    await _broadcast_dashboard_message(transport, message)
 
 
 def _stealth_orders_snapshot_payload(
+    transport: OperatorWebSocketTransport,
     orders_snapshot: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build the fresh canonical stealth-order projection."""
 
     if orders_snapshot is None:
         orders_snapshot = (
-            _require_operator_projection().snapshot_stealth_orders()
+            transport.operator_projection.snapshot_stealth_orders()
         )
     return {
         "orders": _normalize_stealth_orders_for_operator(
@@ -2051,27 +2311,34 @@ def _stealth_orders_snapshot_payload(
     }
 
 
-async def send_stealth_orders_snapshot(websocket: WebSocketServerProtocol):
+async def _send_stealth_orders_snapshot(
+    transport: OperatorWebSocketTransport,
+    websocket: WebSocketServerProtocol,
+) -> None:
     """Send the current canonical stealth-order projection notification."""
     try:
         await _send_dashboard_notification(
+            transport,
             websocket,
             encode_notification(
                 OperatorNotificationMethod.STEALTH_ORDERS_PROJECTION,
-                _stealth_orders_snapshot_payload(),
+                _stealth_orders_snapshot_payload(transport),
             ),
         )
     except Exception as e:
         logger.error(f"Failed to send stealth orders snapshot: {e}")
 
 
-async def _broadcast_stealth_orders_projection() -> None:
+async def _broadcast_stealth_orders_projection(
+    transport: OperatorWebSocketTransport,
+) -> None:
     """Broadcast the current canonical stealth-order projection."""
 
     await _broadcast_dashboard_message(
+        transport,
         encode_notification(
             OperatorNotificationMethod.STEALTH_ORDERS_PROJECTION,
-            _stealth_orders_snapshot_payload(),
+            _stealth_orders_snapshot_payload(transport),
         )
     )
 
@@ -2120,58 +2387,123 @@ def _calculate_repricing_statistics(orders: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-async def _stealth_orders_refresh_loop():
+async def _stealth_orders_refresh_loop(
+    transport: OperatorWebSocketTransport,
+) -> None:
     """Publish a fresh authoritative projection every 30 seconds."""
     while True:
         try:
             await asyncio.sleep(30)
-            await _broadcast_stealth_orders_projection()
+            await _broadcast_stealth_orders_projection(transport)
         except Exception as e:
             logger.debug(f"Stealth orders refresh loop error: {e}")
 
 
-async def _spread_broadcast_loop():
+async def _spread_broadcast_loop(
+    transport: OperatorWebSocketTransport,
+) -> None:
     """Background task to broadcast spread snapshots every second."""
     while True:
         try:
             await asyncio.sleep(1)
-            snapshot = _take_spread_snapshot()
-            if snapshot and connected_clients:
-                await _async_broadcast_spread(snapshot)
+            snapshot = _take_spread_snapshot(transport)
+            if snapshot and transport.connected_clients:
+                await _async_broadcast_spread(transport, snapshot)
         except Exception as e:
             logger.debug(f"Spread broadcast loop error: {e}")
 
 
-async def run_websocket_server(host: str = "localhost", port: int = 8765):
-    """Start configured WebSocket transport on ``host`` and ``port``."""
-    global server_event_loop
-    server_event_loop = asyncio.get_event_loop()
-    
-    logger.info(f"Starting WebSocket server on ws://{host}:{port}")
-    
-    # Start spread broadcast loop as background task
-    asyncio.create_task(_spread_broadcast_loop())
-    
-    # Start stealth orders refresh loop as background task
-    asyncio.create_task(_stealth_orders_refresh_loop())
-    
-    async with websockets.serve(handler, host, port):
-        logger.info(f"WebSocket server running. Connect dashboard.html to ws://{host}:{port}")
-        await asyncio.Event().wait()  # Run forever
+async def _run_transport(transport: OperatorWebSocketTransport) -> None:
+    """Own one transport event loop from successful bind through cleanup."""
 
+    loop = asyncio.get_running_loop()
+    transport.server_event_loop = loop
+    transport.async_stop_event = asyncio.Event()
+    transport.active_requests_zero = asyncio.Event()
+    transport.active_requests_zero.set()
 
-def start_dashboard_server(host: str = DASHBOARD_SERVER_HOST, port: int = DASHBOARD_SERVER_PORT):
-    """Start the configured transport in a daemon thread."""
-    
-    def run():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        loop.run_until_complete(run_websocket_server(host, port))
-    
-    thread = Thread(target=run, daemon=True)
-    thread.start()
-    logger.info("Dashboard server thread started")
-    return thread
+    async def connection_handler(
+        websocket: WebSocketServerProtocol,
+        path: str,
+    ) -> None:
+        await _connection_handler(transport, websocket, path)
+
+    logger.info(
+        "Starting operator WebSocket server on ws://%s:%s",
+        transport.host,
+        transport.port,
+    )
+
+    try:
+        transport.server = await websockets.serve(
+            connection_handler,
+            transport.host,
+            transport.port,
+        )
+        transport.background_tasks = {
+            asyncio.create_task(_spread_broadcast_loop(transport)),
+            asyncio.create_task(_stealth_orders_refresh_loop(transport)),
+        }
+        logger.info(
+            "Operator WebSocket server bound at ws://%s:%s",
+            transport.host,
+            transport.port,
+        )
+        transport.ready.set()
+        if transport.stopping.is_set():
+            transport.async_stop_event.set()
+
+        await transport.async_stop_event.wait()
+
+        if (
+            transport.active_request_count
+            and transport.active_requests_zero is not None
+        ):
+            try:
+                await asyncio.wait_for(
+                    transport.active_requests_zero.wait(),
+                    timeout=(
+                        _DASHBOARD_ACTIVE_REQUEST_DRAIN_TIMEOUT_SECONDS
+                    ),
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Closing operator transport with %d active request(s)",
+                    transport.active_request_count,
+                )
+
+        transport.server.close()
+        try:
+            await asyncio.wait_for(
+                transport.server.wait_closed(),
+                timeout=_DASHBOARD_STOP_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Timed out waiting for operator clients to close")
+    finally:
+        for task in tuple(transport.background_tasks):
+            task.cancel()
+        if transport.background_tasks:
+            await asyncio.gather(
+                *transport.background_tasks,
+                return_exceptions=True,
+            )
+        transport.background_tasks.clear()
+        transport.connected_clients.clear()
+        transport.bootstrap_pending_clients.clear()
+        transport.has_clients.clear()
+        with transport.state_publish_lock:
+            transport.state_publish_dirty = False
+            transport.state_publish_scheduled = False
+        with transport.ticker_publish_lock:
+            transport.pending_ticker_updates.clear()
+            transport.ticker_publish_scheduled = False
+        with transport.spread_lock:
+            transport.spread_data.clear()
+        transport.server = None
+        transport.async_stop_event = None
+        transport.active_requests_zero = None
+        transport.server_event_loop = None
 
 
 if __name__ == "__main__":

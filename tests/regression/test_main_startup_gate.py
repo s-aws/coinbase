@@ -250,6 +250,7 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
     public_market_data = Mock(name="public_market_data")
+    operator_transport = Mock(name="operator_transport")
     periodic = Mock(name="periodic")
 
     bridge.start.side_effect = lambda: events.append("bridge_hydrated")
@@ -261,7 +262,7 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
         lambda _controller: events.append("signals_installed"),
     )
 
-    def start_dashboard(_host, _port):
+    def start_dashboard():
         assert controller.state is EngineState.STARTING
         assert controller.is_admitting() is False
         events.append("dashboard_exposed")
@@ -277,7 +278,12 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
         on_background_threads_started()
         events.append(f"ready_{controller.state.value}")
 
-    monkeypatch.setattr(main, "start_dashboard_server", start_dashboard)
+    operator_transport.start.side_effect = start_dashboard
+    operator_transport.stop.side_effect = lambda: (
+        events.append("dashboard_stopped")
+        if controller.state is EngineState.STOPPED
+        else pytest.fail("operator transport stopped before runtime STOPPED")
+    )
     monkeypatch.setattr(main, "run_startup_reconciliation", reconcile)
     monkeypatch.setattr(main, "PeriodicReconciler", Mock(return_value=periodic))
     engine.run_forever.side_effect = run_forever
@@ -295,6 +301,7 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
         engine=engine,
         public_market_data=public_market_data,
         rest_client=TEST_REST_CLIENT,
+        operator_transport=operator_transport,
     )
 
     assert events == [
@@ -308,9 +315,11 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
         "background_threads_started",
         "public_market_data_started",
         f"ready_{expected_state.value}",
+        "dashboard_stopped",
     ]
-    assert controller.state is expected_state
-    assert controller.is_admitting() is (expected_state is EngineState.RUNNING)
+    assert controller.state is EngineState.STOPPED
+    assert controller.is_admitting() is False
+    operator_transport.stop.assert_called_once_with()
 
 
 def test_signal_intent_closes_admission_before_drain_thread_runs(
@@ -344,8 +353,8 @@ def test_admin_pause_during_reconciliation_survives_readiness(monkeypatch) -> No
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
     public_market_data = Mock(name="public_market_data")
+    operator_transport = Mock(name="operator_transport")
 
-    monkeypatch.setattr(main, "start_dashboard_server", Mock())
     monkeypatch.setattr(main, "_install_shutdown_signal_handlers", Mock())
     monkeypatch.setattr(
         main,
@@ -366,10 +375,12 @@ def test_admin_pause_during_reconciliation_survives_readiness(monkeypatch) -> No
         engine=engine,
         public_market_data=public_market_data,
         rest_client=TEST_REST_CLIENT,
+        operator_transport=operator_transport,
     )
 
-    assert controller.state is EngineState.PAUSED
+    assert controller.state is EngineState.STOPPED
     assert controller.is_admitting() is False
+    operator_transport.stop.assert_called_once_with()
 
 
 def test_startup_failure_drains_every_started_component(monkeypatch) -> None:
@@ -377,6 +388,7 @@ def test_startup_failure_drains_every_started_component(monkeypatch) -> None:
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
     public_market_data = Mock(name="public_market_data")
+    operator_transport = Mock(name="operator_transport")
     stop_order = []
     engine.prepare_for_global_drain.side_effect = (
         lambda: stop_order.append("engine_quiesce")
@@ -387,7 +399,6 @@ def test_startup_failure_drains_every_started_component(monkeypatch) -> None:
     bridge.stop.side_effect = lambda: stop_order.append("stealth_bridge")
     engine.stop.side_effect = lambda: stop_order.append("order_engine")
 
-    monkeypatch.setattr(main, "start_dashboard_server", Mock())
     monkeypatch.setattr(main, "_install_shutdown_signal_handlers", Mock())
     monkeypatch.setattr(
         main,
@@ -403,6 +414,7 @@ def test_startup_failure_drains_every_started_component(monkeypatch) -> None:
             engine=engine,
             public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
+            operator_transport=operator_transport,
         )
 
     assert controller.state is EngineState.STOPPED
@@ -415,6 +427,8 @@ def test_startup_failure_drains_every_started_component(monkeypatch) -> None:
         "stealth_bridge",
         "order_engine",
     ]
+    operator_transport.start.assert_called_once_with()
+    operator_transport.stop.assert_called_once_with()
     bridge.activate_decisions.assert_not_called()
     engine.run_forever.assert_not_called()
 
@@ -426,12 +440,11 @@ def test_hydration_failure_never_exposes_dashboard_or_later_stages(
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
     public_market_data = Mock(name="public_market_data")
+    operator_transport = Mock(name="operator_transport")
     bridge.start.side_effect = RuntimeError("hydration failed")
-    dashboard = Mock(name="start_dashboard_server")
     reconcile = Mock(name="run_startup_reconciliation")
     periodic_factory = Mock(name="PeriodicReconciler")
 
-    monkeypatch.setattr(main, "start_dashboard_server", dashboard)
     monkeypatch.setattr(main, "_install_shutdown_signal_handlers", Mock())
     monkeypatch.setattr(main, "run_startup_reconciliation", reconcile)
     monkeypatch.setattr(main, "PeriodicReconciler", periodic_factory)
@@ -444,10 +457,12 @@ def test_hydration_failure_never_exposes_dashboard_or_later_stages(
             engine=engine,
             public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
+            operator_transport=operator_transport,
         )
 
     assert controller.state is EngineState.STOPPED
-    dashboard.assert_not_called()
+    operator_transport.start.assert_not_called()
+    operator_transport.stop.assert_called_once_with()
     reconcile.assert_not_called()
     bridge.activate_decisions.assert_not_called()
     periodic_factory.assert_not_called()
@@ -464,9 +479,9 @@ def test_background_thread_start_failure_never_publishes_readiness(
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
     public_market_data = Mock(name="public_market_data")
+    operator_transport = Mock(name="operator_transport")
     periodic = Mock(name="periodic")
 
-    monkeypatch.setattr(main, "start_dashboard_server", Mock())
     monkeypatch.setattr(main, "_install_shutdown_signal_handlers", Mock())
     monkeypatch.setattr(
         main,
@@ -484,6 +499,7 @@ def test_background_thread_start_failure_never_publishes_readiness(
             engine=engine,
             public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
+            operator_transport=operator_transport,
         )
 
     assert controller.state is EngineState.STOPPED
@@ -491,6 +507,7 @@ def test_background_thread_start_failure_never_publishes_readiness(
     bridge.stop.assert_called_once_with()
     engine.stop.assert_called_once_with()
     periodic.stop.assert_called_once_with()
+    operator_transport.stop.assert_called_once_with()
 
 
 def test_shutdown_before_worker_readiness_cannot_reopen_admission(
@@ -538,8 +555,8 @@ def test_startup_exception_finishes_drain_even_if_state_is_already_draining(
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
     public_market_data = Mock(name="public_market_data")
+    operator_transport = Mock(name="operator_transport")
 
-    monkeypatch.setattr(main, "start_dashboard_server", Mock())
     monkeypatch.setattr(main, "_install_shutdown_signal_handlers", Mock())
     monkeypatch.setattr(
         main,
@@ -563,12 +580,14 @@ def test_startup_exception_finishes_drain_even_if_state_is_already_draining(
             engine=engine,
             public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
+            operator_transport=operator_transport,
         )
 
     assert controller.state is EngineState.STOPPED
     public_market_data.stop.assert_called_once_with()
     bridge.stop.assert_called_once_with()
     engine.stop.assert_called_once_with()
+    operator_transport.stop.assert_called_once_with()
 
 
 def test_order_engine_callback_runs_only_after_background_start() -> None:

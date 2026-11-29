@@ -86,10 +86,12 @@ per-product failures are logged and may leave optional history incomplete.
 The supported `python -m main` path resolves listener settings while loading
 `RuntimeSettings`, then passes them explicitly to the embedded dashboard
 transport. `dashboard_server.py` does not read the environment or construct a
-standalone runtime. `main.py` also installs the one composed `ExecutionCore` in
-the dashboard and legacy `order.py` adapter; the latter additionally receives
-the shared detached product-metadata reader. Originating calls fail closed if
-the facade dependency is absent:
+standalone runtime. `main.py` constructs one `OperatorWebSocketTransport` with
+the composed `ExecutionCore`, `OperatorProjectionStore`, host, port, and publish
+interval. The same `ExecutionCore` is installed in the legacy `order.py`
+adapter; that adapter additionally receives the shared detached
+product-metadata reader. Originating calls fail closed if the facade dependency
+is absent:
 
 | Setting | Resolution | Notes |
 | --- | --- | --- |
@@ -98,13 +100,12 @@ the facade dependency is absent:
 | State publish interval | `float(DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS)`; `0.25` if absent | Full latest-state snapshots are emitted at most once per interval during bursts. Values below `0.01` are clamped to `0.01`; invalid values raise `ValueError` while loading settings. Ticker messages use their separate latest-value publisher. |
 
 Set these variables before launching the process. A `RuntimeSettings` snapshot
-does not change after loading. `main()` forwards its host and port to
-`start_dashboard_server()`, which forwards them to `run_websocket_server`.
-Calling `run_websocket_server()` directly without arguments still uses its own
-literal `localhost:8765` defaults, but this is not a supported trading-process
-entrypoint. Startup logs show the supplied host and port; a wildcard bind
-address is not a usable browser destination, and port `0` does not report its
-OS-assigned port.
+does not change after loading. The composed transport binds its configured
+listener after stealth hydration and before startup reconciliation. A bind
+failure aborts startup and the normal runtime drain cleans up every component
+that was started. There is no module-level listener or direct server helper.
+Startup logs show the supplied host and port; a wildcard bind address is not a
+usable browser destination, and port `0` does not report its OS-assigned port.
 
 The listener uses plain `ws` and has no application authentication. A
 `HOSTNAME` fallback may select a non-loopback interface; use an explicit

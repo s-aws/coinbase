@@ -26,6 +26,7 @@ import core.runtime_controller as runtime_controller_module
 from core.runtime_controller import INFLIGHT_APPLICATION_COMMAND
 from core.runtime_controller import RuntimeController
 from tests.regression.operator_rpc_test_support import (
+    operator_transport,
     rpc_error,
     rpc_request,
     rpc_result,
@@ -89,6 +90,7 @@ def test_every_originating_message_is_rejected_while_starting() -> None:
         "move_revealed_stealth_order",
     ):
         getattr(application_core, method_name).return_value = rejection
+    transport = operator_transport(application_core)
 
     params = {
         OperatorRpcMethod.STEALTH_CREATE: {
@@ -135,7 +137,7 @@ def test_every_originating_message_is_rejected_while_starting() -> None:
             key=lambda item: item.value,
         ):
             websocket = _websocket()
-            await dashboard_server.handle_client_message(
+            await transport.handle_client_message(
                 websocket,
                 rpc_request(method, params[method]),
             )
@@ -153,41 +155,32 @@ def test_every_originating_message_is_rejected_while_starting() -> None:
             )
             assert error["data"]["engine_state"] == EngineState.STARTING.value
 
-    with patch.object(
-        dashboard_server,
-        "EXECUTION_CORE",
-        application_core,
-    ), patch.object(dashboard_server, "add_log_entry"):
-        _run(exercise())
+    _run(exercise())
 
 
 def test_admin_pause_is_visible_and_sticky_during_startup() -> None:
     controller = RuntimeController()
     application_core = _application_core(controller)
+    transport = operator_transport(application_core)
     status_ws = _websocket()
     pause_ws = _websocket()
     resume_ws = _websocket()
 
     async def exercise() -> None:
-        await dashboard_server.handle_client_message(
+        await transport.handle_client_message(
             status_ws,
             rpc_request(OperatorRpcMethod.RUNTIME_STATUS),
         )
-        await dashboard_server.handle_client_message(
+        await transport.handle_client_message(
             pause_ws,
             rpc_request(OperatorRpcMethod.RUNTIME_PAUSE),
         )
-        await dashboard_server.handle_client_message(
+        await transport.handle_client_message(
             resume_ws,
             rpc_request(OperatorRpcMethod.RUNTIME_RESUME),
         )
 
-    with patch.object(
-        dashboard_server,
-        "EXECUTION_CORE",
-        application_core,
-    ), patch.object(dashboard_server, "add_log_entry"):
-        _run(exercise())
+    _run(exercise())
 
     status = rpc_result(_payloads(status_ws)[0])
     assert status["engine_state"] == EngineState.STARTING.value
@@ -219,6 +212,7 @@ def test_admin_pause_is_visible_and_sticky_during_startup() -> None:
 def test_admin_shutdown_closes_startup_before_acknowledging() -> None:
     controller = RuntimeController()
     application_core = _application_core(controller)
+    transport = operator_transport(application_core)
     websocket = _websocket()
     drain_thread = Mock(name="drain_thread")
     thread_factory = Mock(name="Thread", return_value=drain_thread)
@@ -231,16 +225,12 @@ def test_admin_shutdown_closes_startup_before_acknowledging() -> None:
     websocket.send.side_effect = assert_closed_before_send
 
     with patch.object(
-        dashboard_server,
-        "EXECUTION_CORE",
-        application_core,
-    ), patch.object(
         runtime_controller_module.threading,
         "Thread",
         thread_factory,
-    ), patch.object(dashboard_server, "add_log_entry"):
+    ):
         _run(
-            dashboard_server.handle_client_message(
+            transport.handle_client_message(
                 websocket,
                 rpc_request(
                     OperatorRpcMethod.RUNTIME_SHUTDOWN,
@@ -264,22 +254,19 @@ def test_admin_shutdown_closes_startup_before_acknowledging() -> None:
 def test_admin_shutdown_starts_cleanup_even_if_acknowledgement_fails() -> None:
     controller = RuntimeController()
     application_core = _application_core(controller)
+    transport = operator_transport(application_core)
     websocket = _websocket()
     websocket.send.side_effect = RuntimeError("dashboard disconnected")
     drain_thread = Mock(name="drain_thread")
 
     with patch.object(
-        dashboard_server,
-        "EXECUTION_CORE",
-        application_core,
-    ), patch.object(
         runtime_controller_module.threading,
         "Thread",
         return_value=drain_thread,
-    ), patch.object(dashboard_server, "add_log_entry"):
+    ):
         with pytest.raises(RuntimeError, match="dashboard disconnected"):
             _run(
-                dashboard_server.handle_client_message(
+                transport.handle_client_message(
                     websocket,
                     rpc_request(OperatorRpcMethod.RUNTIME_SHUTDOWN),
                 )
@@ -292,6 +279,7 @@ def test_admin_shutdown_starts_cleanup_even_if_acknowledgement_fails() -> None:
 def test_admin_shutdown_drains_synchronously_if_worker_cannot_start() -> None:
     controller = RuntimeController()
     application_core = _application_core(controller)
+    transport = operator_transport(application_core)
     websocket = _websocket()
     stop_hook = Mock(name="stop_hook")
     controller.register_stop_hook("owned-component", stop_hook)
@@ -299,16 +287,12 @@ def test_admin_shutdown_drains_synchronously_if_worker_cannot_start() -> None:
     drain_thread.start.side_effect = RuntimeError("cannot create thread")
 
     with patch.object(
-        dashboard_server,
-        "EXECUTION_CORE",
-        application_core,
-    ), patch.object(
         runtime_controller_module.threading,
         "Thread",
         return_value=drain_thread,
-    ), patch.object(dashboard_server, "add_log_entry"):
+    ):
         _run(
-            dashboard_server.handle_client_message(
+            transport.handle_client_message(
                 websocket,
                 rpc_request(OperatorRpcMethod.RUNTIME_SHUTDOWN),
             )
@@ -322,21 +306,18 @@ def test_admin_shutdown_drains_synchronously_if_worker_cannot_start() -> None:
 def test_admin_shutdown_drains_synchronously_if_worker_cannot_be_created() -> None:
     controller = RuntimeController()
     application_core = _application_core(controller)
+    transport = operator_transport(application_core)
     websocket = _websocket()
     stop_hook = Mock(name="stop_hook")
     controller.register_stop_hook("owned-component", stop_hook)
 
     with patch.object(
-        dashboard_server,
-        "EXECUTION_CORE",
-        application_core,
-    ), patch.object(
         runtime_controller_module.threading,
         "Thread",
         side_effect=RuntimeError("cannot construct thread"),
-    ), patch.object(dashboard_server, "add_log_entry"):
+    ):
         _run(
-            dashboard_server.handle_client_message(
+            transport.handle_client_message(
                 websocket,
                 rpc_request(OperatorRpcMethod.RUNTIME_SHUTDOWN),
             )
@@ -355,21 +336,15 @@ def test_admin_shutdown_rejects_invalid_timeout_without_closing_runtime(
 ) -> None:
     controller = RuntimeController()
     application_core = _application_core(controller)
+    transport = operator_transport(application_core)
     websocket = _websocket()
 
     with patch.object(
-        dashboard_server,
-        "EXECUTION_CORE",
-        application_core,
-    ), patch.object(
         runtime_controller_module.threading,
         "Thread",
-    ) as thread_factory, patch.object(
-        dashboard_server,
-        "add_log_entry",
-    ):
+    ) as thread_factory:
         _run(
-            dashboard_server.handle_client_message(
+            transport.handle_client_message(
                 websocket,
                 rpc_request(
                     OperatorRpcMethod.RUNTIME_SHUTDOWN,

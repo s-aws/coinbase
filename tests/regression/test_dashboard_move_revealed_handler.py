@@ -30,6 +30,7 @@ from core.enums import OperatorRpcErrorCode, OperatorRpcMethod
 from core.execution_core import ExecutionCore
 from core.runtime_controller import RuntimeController
 from tests.regression.operator_rpc_test_support import (
+    operator_transport,
     rpc_error,
     rpc_request,
     rpc_result,
@@ -116,6 +117,8 @@ def test_handler_happy_path_returns_success_and_broadcasts():
         new_submitted_price=101.5,
     ))
     controller = _admitting_controller()
+    transport = operator_transport(_execution_core(controller, bridge))
+    transport.connected_clients.update({ws, other_client})
 
     message = rpc_request(OperatorRpcMethod.STEALTH_MOVE_REVEALED, {
         "client_order_id": "sid_happy",
@@ -124,13 +127,12 @@ def test_handler_happy_path_returns_success_and_broadcasts():
         "notes": "ui-test",
     })
 
-    with patch.object(dashboard_server, "EXECUTION_CORE",
-                      _execution_core(controller, bridge)), \
-         patch.object(dashboard_server, "connected_clients", {ws, other_client}), \
-         patch.object(dashboard_server, "_broadcast_stealth_orders_projection",
-                      new=AsyncMock()) as broadcast, \
-         patch.object(dashboard_server, "add_log_entry"):
-        _run(dashboard_server.handle_client_message(ws, message))
+    with patch.object(
+        dashboard_server,
+        "_broadcast_stealth_orders_projection",
+        new=AsyncMock(),
+    ) as broadcast:
+        _run(transport.handle_client_message(ws, message))
 
     # The application boundary reaches one explicit bridge mutation method.
     bridge.move_revealed_stealth_order.assert_called_once()
@@ -142,7 +144,7 @@ def test_handler_happy_path_returns_success_and_broadcasts():
     # publication is a separate named server notification.
     assert ws.send.await_count == 1
     other_client.send.assert_not_awaited()
-    broadcast.assert_awaited_once_with()
+    broadcast.assert_awaited_once_with(transport)
     payloads = _sent_payloads(ws)
     assert len(payloads) == 1
     body = rpc_result(payloads[0])
@@ -182,17 +184,14 @@ def test_handler_surfaces_stealth_move_error_stage_to_ui(stage):
         stage=stage,
     )
     controller = _admitting_controller()
+    transport = operator_transport(_execution_core(controller, bridge))
 
     message = rpc_request(OperatorRpcMethod.STEALTH_MOVE_REVEALED, {
         "client_order_id": "sid_fail",
         "new_limit_price": 100.0,
     })
 
-    with patch.object(dashboard_server, "EXECUTION_CORE",
-                      _execution_core(controller, bridge)), \
-         patch.object(dashboard_server, "connected_clients", {ws}), \
-         patch.object(dashboard_server, "add_log_entry"):
-        _run(dashboard_server.handle_client_message(ws, message))
+    _run(transport.handle_client_message(ws, message))
 
     payloads = _sent_payloads(ws)
     assert len(payloads) == 1
@@ -227,6 +226,7 @@ def test_handler_rejects_unknown_reason_with_validate_stage():
         "move_revealed_stealth_order must NOT be called when reason is invalid"
     )
     controller = _admitting_controller()
+    transport = operator_transport(_execution_core(controller, bridge))
 
     message = rpc_request(OperatorRpcMethod.STEALTH_MOVE_REVEALED, {
         "client_order_id": "sid_bad_reason",
@@ -234,11 +234,7 @@ def test_handler_rejects_unknown_reason_with_validate_stage():
         "reason": "totally_made_up",
     })
 
-    with patch.object(dashboard_server, "EXECUTION_CORE",
-                      _execution_core(controller, bridge)), \
-         patch.object(dashboard_server, "connected_clients", {ws}), \
-         patch.object(dashboard_server, "add_log_entry"):
-        _run(dashboard_server.handle_client_message(ws, message))
+    _run(transport.handle_client_message(ws, message))
 
     payloads = _sent_payloads(ws)
     assert len(payloads) == 1
@@ -267,12 +263,9 @@ def test_handler_rejects_missing_required_fields(missing):
     }
     payload.pop(missing)
     controller = _admitting_controller()
+    transport = operator_transport(_execution_core(controller, bridge))
 
-    with patch.object(dashboard_server, "EXECUTION_CORE",
-                      _execution_core(controller, bridge)), \
-         patch.object(dashboard_server, "connected_clients", {ws}), \
-         patch.object(dashboard_server, "add_log_entry"):
-        _run(dashboard_server.handle_client_message(
+    _run(transport.handle_client_message(
             ws,
             rpc_request(OperatorRpcMethod.STEALTH_MOVE_REVEALED, payload),
         ))
@@ -367,6 +360,7 @@ def test_smoke_handler_drives_real_build_and_execute_end_to_end():
     bridge = object.__new__(StealthOrderBridge)
     bridge.stealth_manager = mgr
     controller = _admitting_controller()
+    transport = operator_transport(_execution_core(controller, bridge))
 
     ws = _make_websocket()
 
@@ -377,12 +371,8 @@ def test_smoke_handler_drives_real_build_and_execute_end_to_end():
         "notes": "smoke-test",
     })
 
-    with patch.object(dashboard_server, "EXECUTION_CORE",
-                      _execution_core(controller, bridge)), \
-         patch.object(dashboard_server, "connected_clients", {ws}), \
-         patch.object(dashboard_server, "_broadcast_stealth_orders_projection",
+    with patch.object(dashboard_server, "_broadcast_stealth_orders_projection",
                       new=AsyncMock()), \
-         patch.object(dashboard_server, "add_log_entry"), \
          patch.object(mgr, "_get_stealth_order", return_value=order), \
          patch.object(mgr, "_update_stealth_order") as update_mock, \
          patch.object(mgr, "_record_reveal_event"), \
@@ -402,7 +392,7 @@ def test_smoke_handler_drives_real_build_and_execute_end_to_end():
             "success_response": {"order_id": "new_ex_smoke"},
         }
 
-        _run(dashboard_server.handle_client_message(ws, message))
+        _run(transport.handle_client_message(ws, message))
 
     # --- WS contract -----------------------------------------------------
     payloads = _sent_payloads(ws)

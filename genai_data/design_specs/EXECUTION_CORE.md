@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5, 5.5, 5.6, 7.1, and 7.2 approved 2026-11-29 |
+| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5, 5.5, 5.6, and 7.1-7.3 approved 2026-11-29 |
 | Checklist or objective | Modular-monolith boundary checklist item 5 plus item-7 read and command slices |
-| Last evidence review | 2026-11-29, Stage 7.2 operator mutation routing, lifecycle guards, root strategy authority, persistence boundary, protocol break, and tests reviewed against the current worktree |
-| Implementation | Stages 5.1-5.6 and 7.1-7.2 implemented; checklist item 5 complete; item 7 remains open for transport ownership and closeout |
+| Last evidence review | 2026-11-29, Stage 7.3 operator listener/session/fanout ownership, startup failure, shutdown ordering, capability narrowing, and lifecycle coverage reviewed against the current worktree |
+| Implementation | Stages 5.1-5.6 and 7.1-7.3 implemented; checklist item 5 complete; item 7 remains open only for Stage 7.4 closeout |
 
 > This spec records the implemented item-5 design. Current behavior is
 > established only by the implementation mapping and tests below. The
@@ -50,7 +50,7 @@ rules.
   admission-and-registration boundary. Stage 5.2 routes all six supported
   dashboard-originating strategy commands through it under one application
   command category; the unsupported raw-placement path remains removed.
-- `dashboard_server.py` currently handles 17 supported request types; six are
+- `dashboard_server.py` currently handles 18 supported request types; six are
   classified locally as originating work.
 - `module_boundaries.toml` assigns no remaining reverse import to checklist
   item 5. At the Stage 5.6 closeout checkpoint, the repository-wide frozen
@@ -770,9 +770,9 @@ Stage 5.3 adds:
 - `StealthOrderManager` dispatches placement and best-effort lifecycle audit
   callbacks through injected capabilities. Existing registry implementations
   and the event-stream subscriber remain unchanged.
-- The dashboard adapter delegates to the six established publisher functions;
-  it creates no parallel state or serialization path. Calls remain synchronous
-  and bounded because some engine call sites hold lifecycle or ticker locks.
+- The dashboard adapter delegates to six narrow publisher methods; it creates no
+  parallel state or serialization path. Calls remain synchronous and bounded
+  because some engine call sites hold lifecycle or ticker locks.
 - The executable boundary baseline removes exactly seven item-5 reverse imports
   and one broad constructor capability. The resulting frozen totals are 16
   reverse imports, zero runtime import cycles, 34 broad capabilities, and seven
@@ -1058,6 +1058,50 @@ Validation evidence: the complete local non-external gate passed 1,949 tests
 with 17 skipped and 11 external tests deselected. The cancellation publication,
 pipeline, and recovery stress regressions passed inside that gate.
 
+## Stage 7.3 - Instance-Owned Operator Transport
+
+Stage 7.3 implements the approved operator transport ownership boundary:
+
+- `main.py` constructs one explicit `OperatorWebSocketTransport` from the shared
+  `ExecutionCore`, `OperatorProjectionStore`, host, port, and state-publication
+  interval. No module dependency installer or mutable transport singleton
+  remains.
+- The instance owns its listener, event loop, retained daemon thread,
+  connected/bootstrap-pending clients, client-presence event, bounded state and
+  latest-per-product ticker coordination, spread window, active-request
+  barrier, and periodic publication tasks.
+- `start()` returns only after the listener binds. Bind failure is raised to
+  `main.py` and aborts startup instead of leaving the engine alive without its
+  operator endpoint.
+- `main.py` starts the listener after passive stealth hydration and before
+  startup reconciliation. It deliberately does not register the transport as
+  a runtime stop hook: cancel and guarded cleanup ingress remains available
+  through `DRAINING`.
+- The composition root completes or joins `RuntimeController.drain_and_stop()`
+  first, then stops the transport. Shutdown gives already-active RPCs a bounded
+  opportunity to emit their one terminal response before the listener closes,
+  cancels remaining publication tasks, clears instance state, and joins the
+  retained thread.
+- `DashboardExecutionProjectionSink` wraps a narrow six-method publication
+  protocol. `OrderEngine` and `PublicMarketDataComponent` therefore cannot
+  receive command dispatch, socket/session, or transport lifecycle capability.
+- Protocol framing, method schemas, bootstrap ordering, payloads, database and
+  exchange behavior, deployment, UI, authentication, and admission semantics
+  are unchanged. The executable dependency-debt sets do not widen.
+
+Regression coverage binds and tears down a real ephemeral listener, proves bind
+failure is synchronous, proves two transport instances do not share projection
+or fanout state, proves active RPC response-before-close behavior, and proves
+the composition root stops the transport only after runtime `STOPPED`.
+
+Stage 7.3 validation: the complete local non-external gate passed 1,952 tests
+with 17 skipped and 11 external tests deselected. Changed-source compilation,
+schema parsing, diff validation, living documentation, and repository-graph
+evidence are reconciled in the same change.
+
+Stage 7.4 remains the separately gated checklist closeout; Stage 7.3 does not
+authorize that next stage.
+
 Relevant current navigation:
 
 - `genai_data/MODULE_DEPENDENCIES.md`
@@ -1076,4 +1120,4 @@ Relevant current navigation:
 - `order.py::create_stealth_order_span`
 - `order.py::create_limit_order_span`
 - `business/move_manager.py::MoveManager`
-- `dashboard_server.py::handle_client_message`
+- `dashboard_server.py::OperatorWebSocketTransport.handle_client_message`

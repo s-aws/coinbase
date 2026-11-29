@@ -110,6 +110,7 @@ from scripts.stress_cancel_burst import (  # noqa: E402
     FastDashboardClient,
     _current_rss_bytes,
     _fresh_operator_projection,
+    _fresh_operator_transport,
     _open_fd_count,
     _positive_float,
     _positive_int,
@@ -171,6 +172,7 @@ class OfflineWebSocketClientFactory:
 
 def build_pipeline_engine(
     *,
+    operator_transport: dashboard_server.OperatorWebSocketTransport,
     orderbook: PipelineOrderBook | None = None,
     max_workers: int = 16,
     queue_maxsize: int = 1_000,
@@ -204,7 +206,7 @@ def build_pipeline_engine(
         queue_maxsize=queue_maxsize,
         websocket_hooks=WebSocketHookRegistry(),
         projection_sink=dashboard_server.DashboardExecutionProjectionSink(
-            dashboard_server._require_operator_projection()
+            operator_transport
         ),
     )
     engine.logging_flags = {key: False for key in engine.logging_flags}
@@ -284,6 +286,7 @@ def _feed_envelope(
 
 async def _wait_for_engine_quiescence(
     engine: OrderEngine,
+    operator_transport: dashboard_server.OperatorWebSocketTransport,
     timeout_seconds: float,
 ) -> None:
     loop = asyncio.get_running_loop()
@@ -301,12 +304,13 @@ async def _wait_for_engine_quiescence(
         if loop.time() >= deadline:
             raise TimeoutError("order pipeline did not quiesce")
         await asyncio.sleep(0.005)
-    await _wait_for_publisher(timeout_seconds)
+    await _wait_for_publisher(operator_transport, timeout_seconds)
 
 
 async def _run_batch(
     engine: OrderEngine,
     *,
+    operator_transport: dashboard_server.OperatorWebSocketTransport,
     generation: int,
     sequence_num: int,
     run_id: str,
@@ -329,7 +333,11 @@ async def _run_batch(
             "orders": orders,
         },
     )
-    await _wait_for_engine_quiescence(engine, timeout_seconds)
+    await _wait_for_engine_quiescence(
+        engine,
+        operator_transport,
+        timeout_seconds,
+    )
 
 
 def _database_counts(client_order_ids: list[str]) -> dict[str, int]:
@@ -376,14 +384,14 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
 
     client = FastDashboardClient()
     projection = _fresh_operator_projection()
-    dashboard_server.OPERATOR_PROJECTION = projection
-    dashboard_server.connected_clients = {client}
-    dashboard_server.server_event_loop = asyncio.get_running_loop()
-    dashboard_server._state_publish_scheduled = False
-    dashboard_server._state_publish_dirty = False
+    operator_transport = _fresh_operator_transport(projection)
+    operator_transport.connected_clients.add(client)
+    operator_transport.has_clients.set()
+    operator_transport.server_event_loop = asyncio.get_running_loop()
 
     max_workers = min(16, max(args.orders_per_batch, args.warmup_orders))
     engine, orderbook = build_pipeline_engine(
+        operator_transport=operator_transport,
         max_workers=max_workers,
         queue_maxsize=max(1_000, args.orders_per_batch * 2),
     )
@@ -407,6 +415,7 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
 
         await _run_batch(
             engine,
+            operator_transport=operator_transport,
             generation=generation,
             sequence_num=2,
             run_id=run_id,
@@ -430,6 +439,7 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
         for batch in range(args.batches):
             await _run_batch(
                 engine,
+                operator_transport=operator_transport,
                 generation=generation,
                 sequence_num=batch + 3,
                 run_id=run_id,
@@ -496,10 +506,10 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
             "pending_asyncio_tasks": pending_tasks,
             "publisher_messages": client.messages_sent - messages_before,
             "dashboard_publish_interval_seconds": (
-                dashboard_server.DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS
+                operator_transport.state_publish_interval_seconds
             ),
-            "publisher_scheduled": dashboard_server._state_publish_scheduled,
-            "publisher_dirty": dashboard_server._state_publish_dirty,
+            "publisher_scheduled": operator_transport.state_publish_scheduled,
+            "publisher_dirty": operator_transport.state_publish_dirty,
             "retained_dashboard_orders": retained_orders,
             "pending_authoritative_parent_entries": len(
                 orderbook.parent_order_ids
@@ -534,7 +544,7 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
             "pending_asyncio_tasks": 0,
             "publisher_messages": math.ceil(
                 wall_seconds
-                / dashboard_server.DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS
+                / operator_transport.state_publish_interval_seconds
             ) + 1,
             "dashboard_bytes_per_cancellation": (
                 args.max_dashboard_bytes_per_cancellation
@@ -577,9 +587,9 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
             violations.append(
                 f"user_feed_phase: expected live, measured {engine._user_feed_phase.value}"
             )
-        if dashboard_server._state_publish_scheduled:
+        if operator_transport.state_publish_scheduled:
             violations.append("dashboard publisher remained scheduled")
-        if dashboard_server._state_publish_dirty:
+        if operator_transport.state_publish_dirty:
             violations.append("dashboard publisher remained dirty")
 
         for table in (
@@ -617,7 +627,8 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
         }
     finally:
         tracemalloc.stop()
-        dashboard_server.connected_clients = set()
+        operator_transport.connected_clients.clear()
+        operator_transport.has_clients.clear()
         engine.stop()
         engine.event_executor.shutdown(wait=True, cancel_futures=False)
         _cleanup_database(generated_ids)

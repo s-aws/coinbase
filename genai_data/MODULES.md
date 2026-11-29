@@ -69,18 +69,21 @@ Bootstraps:
   snapshot reader
 - explicit REST, metadata, product-resolution, and position readers for
   execution, dashboard, and reconciliation consumers
-- one instance-owned operator projection store, dashboard execution projection
-  sink, and the shared WebSocket, fill, placement, and stealth-lifecycle hook
+- one instance-owned operator projection store and one instance-owned operator
+  WebSocket transport; execution and market-data owners receive only the narrow
+  dashboard execution projection sink
+- the shared private-WebSocket, fill, placement, and stealth-lifecycle hook
   registries
 - initial non-admitting runtime state and default-on startup-pause latch
 - stealth bridge
 - order engine
 - ordered runtime stop hooks and lock-free signal intent before hydration
 - passive stealth hydration before dashboard exposure
-- dashboard server while admission remains `STARTING`
+- fail-fast operator-listener bind while admission remains `STARTING`
 - startup reconciliation
 - periodic reconciler
 - post-worker readiness publication
+- canonical runtime drain followed by operator transport stop/join
 
 It deliberately does not create or migrate the full database schema. Normal
 deployment enters through `scripts/deploy_runtime.sh`, which validates the
@@ -119,8 +122,11 @@ New connections remain outside all notification fanout until their bootstrap
 success is on the wire, then receive targeted runtime and stealth catch-up
 projections. Correlated administrative reads remain available while barred.
 It is an embedded transport, not a process composition root: `main.py`
-installs the publish interval, `ExecutionCore`, and
-`OperatorProjectionStore`. Bootstrap, list,
+constructs one `OperatorWebSocketTransport` from the listener settings,
+publish interval, `ExecutionCore`, and `OperatorProjectionStore`. The instance
+owns its event loop, retained daemon thread, listener, client/bootstrap sets,
+state/ticker fanout coordination, spread window, and periodic publication
+tasks. Listener bind failure aborts startup. Bootstrap, list,
 export, catch-up, requested, runtime, and periodic stealth publications share
 the same fresh owner-read path; the 30-second task is only a safety publication
 cadence. Every mutation and runtime lifecycle operation is parsed into an
@@ -129,13 +135,15 @@ manager, database, or runtime-controller capability and does not perform a
 check-then-act admission precheck.
 `DashboardExecutionProjectionSink` updates the composed store for order,
 position, engine-status, and log publications and retains the established
-ticker/spread scheduling; it adds no second stealth projection path.
-Direct
-script execution exits with canonical
-entrypoint guidance. `main()` owns environment resolution and passes the host
-and port explicitly; direct `run_websocket_server()` defaults remain
-`localhost:8765`. See `CONFIGURATION.md` for listener and independent client
-endpoint settings.
+ticker/spread scheduling; the wrapper exposes no command, session, or transport
+lifecycle capability and adds no second stealth projection path. The transport
+is deliberately not an ordinary runtime stop hook: operator wind-down commands
+remain reachable through `DRAINING`. After `RuntimeController` publishes
+`STOPPED`, `main.py` gives active RPCs a bounded response window, closes the
+listener/tasks, and joins the thread. Direct script execution exits with
+canonical entrypoint guidance. `main()` owns environment resolution and passes
+the host and port explicitly. See `CONFIGURATION.md` for listener and
+independent client endpoint settings.
 
 ### `operator_api/`
 Transport-only JSON-RPC framing. `protocol.py` validates canonical caller UUID

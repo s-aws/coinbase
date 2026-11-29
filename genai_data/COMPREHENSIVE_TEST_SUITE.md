@@ -82,6 +82,9 @@ test cases unless the user explicitly requests them.
   exception-release cases
 - projection/hook port composition, established dashboard publisher delegation,
   and default-fill-before-event-stream callback ordering
+- instance-owned operator transport isolation, listener bind failure, retained
+  thread/task cleanup, active-RPC response-before-close, and post-`STOPPED`
+  lifecycle ordering
 - operator JSON-RPC framing and method-specific validation, exact method and
   dispatch inventory, closed result contracts for all methods, fail-closed
   malformed/invalid-format producer results, fixed-vocabulary parity,

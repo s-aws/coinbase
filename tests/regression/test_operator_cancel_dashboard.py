@@ -21,6 +21,7 @@ from core.execution_core import ExecutionCore
 from core.runtime_controller import RuntimeController
 from core.stealth_order_manager import StealthOrderManager
 from tests.regression.operator_rpc_test_support import (
+    operator_transport,
     rpc_error,
     rpc_request,
     rpc_result,
@@ -81,9 +82,8 @@ def command_case(monkeypatch):
         stealth_queries=bridge,
     )
     websocket = Mock(send=AsyncMock())
-    monkeypatch.setattr(dashboard_server, "EXECUTION_CORE", execution_core)
-    monkeypatch.setattr(dashboard_server, "connected_clients", {websocket})
-    monkeypatch.setattr(dashboard_server, "add_log_entry", Mock())
+    transport = operator_transport(execution_core)
+    transport.connected_clients.add(websocket)
     monkeypatch.setattr(
         dashboard_server,
         "_broadcast_stealth_orders_projection",
@@ -92,7 +92,7 @@ def command_case(monkeypatch):
 
     def invoke(method, params=None):
         with asyncio.Runner() as runner:
-            runner.run(dashboard_server.handle_client_message(
+            runner.run(transport.handle_client_message(
                 websocket,
                 rpc_request(method, params),
             ))

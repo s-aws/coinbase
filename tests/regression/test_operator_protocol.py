@@ -52,7 +52,11 @@ from operator_api.protocol import (
     validate_notification_params,
 )
 from operator_projection import OperatorProjectionStore
-from tests.regression.operator_rpc_test_support import rpc_request, rpc_result
+from tests.regression.operator_rpc_test_support import (
+    operator_transport,
+    rpc_request,
+    rpc_result,
+)
 
 
 pytestmark = pytest.mark.regression
@@ -812,28 +816,17 @@ def test_runtime_status_returns_one_correlated_terminal_response():
         captured_at=datetime.fromisoformat(TIMESTAMP),
     )
     request_id = str(uuid4())
-    pending_clients = {websocket}
+    transport = operator_transport(core)
+    transport.connected_clients.add(websocket)
+    transport.bootstrap_pending_clients.add(websocket)
 
-    with patch.object(
-        dashboard_server,
-        "EXECUTION_CORE",
-        core,
-    ), patch.object(
-        dashboard_server,
-        "connected_clients",
-        {websocket},
-    ), patch.object(
-        dashboard_server,
-        "_bootstrap_pending_clients",
-        pending_clients,
-    ):
-        asyncio.run(dashboard_server.handle_client_message(
-            websocket,
-            rpc_request(
-                OperatorRpcMethod.RUNTIME_STATUS,
-                request_id=request_id,
-            ),
-        ))
+    asyncio.run(transport.handle_client_message(
+        websocket,
+        rpc_request(
+            OperatorRpcMethod.RUNTIME_STATUS,
+            request_id=request_id,
+        ),
+    ))
 
     websocket.send.assert_awaited_once()
     payload = json.loads(websocket.send.await_args.args[0])
@@ -841,7 +834,7 @@ def test_runtime_status_returns_one_correlated_terminal_response():
     result = rpc_result(payload)
     assert result["outcome"] == OperatorOutcome.SUCCEEDED.value
     assert result["engine_state"] == EngineState.PAUSED.value
-    assert websocket in pending_clients
+    assert websocket in transport.bootstrap_pending_clients
 
 
 def test_bootstrap_response_precedes_activation_and_catch_up_notifications():
@@ -869,12 +862,16 @@ def test_bootstrap_response_precedes_activation_and_catch_up_notifications():
         ),
     ))
     request_id = str(uuid4())
+    transport = operator_transport(Mock(name="execution_core"))
+    transport.connected_clients.update({pending_client, ready_client})
+    transport.bootstrap_pending_clients.add(pending_client)
 
     async def exercise_barrier():
         await dashboard_server._broadcast_dashboard_message(
+            transport,
             runtime_notification
         )
-        await dashboard_server.handle_client_message(
+        await transport.handle_client_message(
             pending_client,
             rpc_request(
                 OperatorRpcMethod.SESSION_BOOTSTRAP,
@@ -882,18 +879,13 @@ def test_bootstrap_response_precedes_activation_and_catch_up_notifications():
             ),
         )
         await dashboard_server._broadcast_dashboard_message(
+            transport,
             runtime_notification
         )
 
+    handlers = dict(dashboard_server._RPC_HANDLERS)
+    handlers[OperatorRpcMethod.SESSION_BOOTSTRAP] = handler
     with patch.object(
-        dashboard_server,
-        "connected_clients",
-        {pending_client, ready_client},
-    ), patch.object(
-        dashboard_server,
-        "_bootstrap_pending_clients",
-        {pending_client},
-    ), patch.object(
         dashboard_server,
         "_build_state_update_message",
         return_value=runtime_notification,
@@ -901,13 +893,14 @@ def test_bootstrap_response_precedes_activation_and_catch_up_notifications():
         dashboard_server,
         "_stealth_orders_snapshot_payload",
         return_value=_stealth_projection(),
-    ), patch.dict(
-        dashboard_server._RPC_HANDLERS,
-        {OperatorRpcMethod.SESSION_BOOTSTRAP: handler},
+    ), patch.object(
+        dashboard_server,
+        "_RPC_HANDLERS",
+        handlers,
     ):
         asyncio.run(exercise_barrier())
 
-        assert pending_client not in dashboard_server._bootstrap_pending_clients
+    assert pending_client not in transport.bootstrap_pending_clients
 
     assert events == [
         "bootstrap_response",
@@ -934,17 +927,16 @@ def test_bootstrap_reads_hydrated_stealth_projection_once_from_owner():
         product_catalog=_product_catalog(),
         market_metrics_reader=metrics_reader,
     )
+    transport = operator_transport(Mock(name="execution_core"), projection)
 
     with patch.object(
-        dashboard_server,
-        "OPERATOR_PROJECTION",
-        projection,
-    ), patch.object(
         dashboard_server,
         "_runtime_status_payload",
         return_value=_runtime_status(),
     ):
-        dispatch = asyncio.run(dashboard_server._rpc_session_bootstrap({}))
+        dispatch = asyncio.run(
+            dashboard_server._rpc_session_bootstrap(transport, {})
+        )
 
     reader.snapshot_stealth_order_projection.assert_called_once_with()
     assert dispatch.payload["products"] == _product_catalog()
@@ -969,14 +961,10 @@ def test_stealth_list_reads_fresh_owner_state_on_every_request():
         product_catalog={},
         market_metrics_reader=metrics_reader,
     )
+    transport = operator_transport(Mock(name="execution_core"), projection)
 
-    with patch.object(
-        dashboard_server,
-        "OPERATOR_PROJECTION",
-        projection,
-    ):
-        first = asyncio.run(dashboard_server._rpc_stealth_list({}))
-        second = asyncio.run(dashboard_server._rpc_stealth_list({}))
+    first = asyncio.run(dashboard_server._rpc_stealth_list(transport, {}))
+    second = asyncio.run(dashboard_server._rpc_stealth_list(transport, {}))
 
     assert set(first.payload["orders"]) == {"first"}
     assert set(second.payload["orders"]) == {"second"}
@@ -998,31 +986,30 @@ def test_failed_bootstrap_keeps_client_behind_notification_barrier():
         reason=OperatorErrorReason.UNAVAILABLE,
         data={"retryable": True},
     ))
+    transport = operator_transport(Mock(name="execution_core"))
+    transport.connected_clients.add(websocket)
+    transport.bootstrap_pending_clients.add(websocket)
 
     async def exercise_failed_bootstrap():
-        await dashboard_server.handle_client_message(
+        await transport.handle_client_message(
             websocket,
             rpc_request(OperatorRpcMethod.SESSION_BOOTSTRAP),
         )
         await dashboard_server._broadcast_dashboard_message(
+            transport,
             runtime_notification
         )
 
+    handlers = dict(dashboard_server._RPC_HANDLERS)
+    handlers[OperatorRpcMethod.SESSION_BOOTSTRAP] = handler
     with patch.object(
         dashboard_server,
-        "connected_clients",
-        {websocket},
-    ), patch.object(
-        dashboard_server,
-        "_bootstrap_pending_clients",
-        {websocket},
-    ), patch.dict(
-        dashboard_server._RPC_HANDLERS,
-        {OperatorRpcMethod.SESSION_BOOTSTRAP: handler},
+        "_RPC_HANDLERS",
+        handlers,
     ):
         asyncio.run(exercise_failed_bootstrap())
 
-        assert websocket in dashboard_server._bootstrap_pending_clients
+        assert websocket in transport.bootstrap_pending_clients
 
     websocket.send.assert_awaited_once()
     payload = json.loads(websocket.send.await_args.args[0])
@@ -1037,12 +1024,16 @@ def test_invalid_handler_result_returns_one_correlated_internal_error():
     handler = AsyncMock(return_value=dashboard_server._rpc_result({
         "value": float("inf"),
     }))
+    transport = operator_transport(Mock(name="execution_core"))
+    handlers = dict(dashboard_server._RPC_HANDLERS)
+    handlers[OperatorRpcMethod.RUNTIME_STATUS] = handler
 
-    with patch.dict(
-        dashboard_server._RPC_HANDLERS,
-        {OperatorRpcMethod.RUNTIME_STATUS: handler},
+    with patch.object(
+        dashboard_server,
+        "_RPC_HANDLERS",
+        handlers,
     ):
-        asyncio.run(dashboard_server.handle_client_message(
+        asyncio.run(transport.handle_client_message(
             websocket,
             rpc_request(
                 OperatorRpcMethod.RUNTIME_STATUS,
@@ -1066,11 +1057,11 @@ def test_invalid_handler_result_sends_error_before_requested_projections():
     async def record_response(_message):
         events.append("response")
 
-    async def fail_runtime_projection():
+    async def fail_runtime_projection(_transport):
         events.append("runtime")
         raise RuntimeError("runtime projection failed")
 
-    async def record_stealth_projection():
+    async def record_stealth_projection(_transport):
         events.append("stealth_orders")
 
     websocket = Mock(send=AsyncMock(side_effect=record_response))
@@ -1082,20 +1073,24 @@ def test_invalid_handler_result_sends_error_before_requested_projections():
     ))
     runtime_projection = AsyncMock(side_effect=fail_runtime_projection)
     stealth_projection = AsyncMock(side_effect=record_stealth_projection)
+    transport = operator_transport(Mock(name="execution_core"))
+    handlers = dict(dashboard_server._RPC_HANDLERS)
+    handlers[OperatorRpcMethod.RUNTIME_STATUS] = handler
 
-    with patch.dict(
-        dashboard_server._RPC_HANDLERS,
-        {OperatorRpcMethod.RUNTIME_STATUS: handler},
+    with patch.object(
+        dashboard_server,
+        "_RPC_HANDLERS",
+        handlers,
     ), patch.object(
         dashboard_server,
-        "broadcast_state",
+        "_broadcast_state",
         runtime_projection,
     ), patch.object(
         dashboard_server,
         "_broadcast_stealth_orders_projection",
         stealth_projection,
     ):
-        asyncio.run(dashboard_server.handle_client_message(
+        asyncio.run(transport.handle_client_message(
             websocket,
             rpc_request(
                 OperatorRpcMethod.RUNTIME_STATUS,
@@ -1105,8 +1100,8 @@ def test_invalid_handler_result_sends_error_before_requested_projections():
 
     assert events == ["response", "runtime", "stealth_orders"]
     websocket.send.assert_awaited_once()
-    runtime_projection.assert_awaited_once_with()
-    stealth_projection.assert_awaited_once_with()
+    runtime_projection.assert_awaited_once_with(transport)
+    stealth_projection.assert_awaited_once_with(transport)
     payload = json.loads(websocket.send.await_args.args[0])
     assert payload["id"] == request_id
     assert payload["error"]["code"] == OperatorRpcErrorCode.INTERNAL_ERROR
@@ -1136,25 +1131,19 @@ def test_current_notification_builders_match_method_specific_contracts():
         "logical-order": _operator_order()
     }
     projection.snapshot_state.return_value = dashboard_state
+    transport = operator_transport(Mock(name="execution_core"), projection)
     with patch.object(
-        dashboard_server,
-        "OPERATOR_PROJECTION",
-        projection,
-    ), patch.object(
         dashboard_server,
         "_runtime_status_payload",
         return_value=_runtime_status(),
     ):
         runtime_message = json.loads(
-            dashboard_server._build_state_update_message()
+            dashboard_server._build_state_update_message(transport)
         )
 
-    with patch.object(
-        dashboard_server,
-        "OPERATOR_PROJECTION",
-        projection,
-    ):
-        stealth_params = dashboard_server._stealth_orders_snapshot_payload()
+    stealth_params = dashboard_server._stealth_orders_snapshot_payload(
+        transport
+    )
 
     ticker_broadcast = AsyncMock()
     with patch.object(
@@ -1162,13 +1151,16 @@ def test_current_notification_builders_match_method_specific_contracts():
         "_broadcast_dashboard_message",
         ticker_broadcast,
     ):
-        asyncio.run(dashboard_server._async_broadcast_ticker({
-            "product_id": "BTC-USD",
-            "price": 100.0,
-            "time": 1.0,
-            "server_time_ms": 1000,
-        }))
-    ticker_message = json.loads(ticker_broadcast.await_args.args[0])
+        asyncio.run(dashboard_server._async_broadcast_ticker(
+            transport,
+            {
+                "product_id": "BTC-USD",
+                "price": 100.0,
+                "time": 1.0,
+                "server_time_ms": 1000,
+            },
+        ))
+    ticker_message = json.loads(ticker_broadcast.await_args.args[1])
 
     spread_broadcast = AsyncMock()
     with patch.object(
@@ -1176,13 +1168,16 @@ def test_current_notification_builders_match_method_specific_contracts():
         "_broadcast_dashboard_message",
         spread_broadcast,
     ):
-        asyncio.run(dashboard_server._async_broadcast_spread([{
-            "product_id": "BTC-USD",
-            "bid": 99.0,
-            "ask": 101.0,
-            "mid": 100.0,
-        }]))
-    spread_message = json.loads(spread_broadcast.await_args.args[0])
+        asyncio.run(dashboard_server._async_broadcast_spread(
+            transport,
+            [{
+                "product_id": "BTC-USD",
+                "bid": 99.0,
+                "ask": 101.0,
+                "mid": 100.0,
+            }],
+        ))
+    spread_message = json.loads(spread_broadcast.await_args.args[1])
 
     fixtures = {
         OperatorNotificationMethod.RUNTIME_PROJECTION: runtime_message[
@@ -1230,19 +1225,12 @@ def _export_projection():
 def test_export_v2_round_trips_hotpoint_replication_without_loss():
     websocket = Mock(send=AsyncMock())
     projection = _export_projection()
+    transport = operator_transport(Mock(name="execution_core"), projection)
 
-    with patch.object(
-        dashboard_server,
-        "OPERATOR_PROJECTION",
-        projection,
-    ), patch.object(
-        dashboard_server,
-        "add_log_entry",
-    ):
-        asyncio.run(dashboard_server.handle_client_message(
-            websocket,
-            rpc_request(OperatorRpcMethod.STEALTH_EXPORT),
-        ))
+    asyncio.run(transport.handle_client_message(
+        websocket,
+        rpc_request(OperatorRpcMethod.STEALTH_EXPORT),
+    ))
 
     export_result = rpc_result(json.loads(websocket.send.await_args.args[0]))
     document = export_result["document"]
@@ -1261,15 +1249,13 @@ def test_export_v2_round_trips_hotpoint_replication_without_loss():
         value=ImportStealthOrdersResult(orders=(imported,)),
     )
     import_websocket = Mock(send=AsyncMock())
-    with patch.object(dashboard_server, "EXECUTION_CORE", core), patch.object(
+    import_transport = operator_transport(core)
+    with patch.object(
         dashboard_server,
         "_broadcast_stealth_orders_projection",
         new=AsyncMock(),
-    ), patch.object(
-        dashboard_server,
-        "add_log_entry",
     ):
-        asyncio.run(dashboard_server.handle_client_message(
+        asyncio.run(import_transport.handle_client_message(
             import_websocket,
             rpc_request(
                 OperatorRpcMethod.STEALTH_IMPORT,
@@ -1313,15 +1299,13 @@ def test_version_one_import_defaults_unrepresented_hotpoint_flag_with_warning():
         value=ImportStealthOrdersResult(orders=(imported,)),
     )
     websocket = Mock(send=AsyncMock())
-    with patch.object(dashboard_server, "EXECUTION_CORE", core), patch.object(
+    transport = operator_transport(core)
+    with patch.object(
         dashboard_server,
         "_broadcast_stealth_orders_projection",
         new=AsyncMock(),
-    ), patch.object(
-        dashboard_server,
-        "add_log_entry",
     ):
-        asyncio.run(dashboard_server.handle_client_message(
+        asyncio.run(transport.handle_client_message(
             websocket,
             rpc_request(
                 OperatorRpcMethod.STEALTH_IMPORT,

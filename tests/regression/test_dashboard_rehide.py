@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 import json
-from unittest.mock import AsyncMock, Mock, call, patch
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -22,6 +22,7 @@ from core.execution_core import AdmissionRejection, OriginatingCommandResult
 from core.runtime_controller import EngineNotAdmittingError
 from core.runtime_controller import INFLIGHT_APPLICATION_COMMAND
 from tests.regression.operator_rpc_test_support import (
+    operator_transport,
     rpc_error,
     rpc_request,
     rpc_result,
@@ -46,39 +47,34 @@ def _invoke(bridge, *, state=EngineState.RUNNING, stealth_id=STEALTH_ID):
         },
     }
     original = deepcopy(cache)
-    application_core = None
-    if bridge is not None:
-        application_core = Mock(name="execution_core")
-        if state is EngineState.RUNNING:
-            application_core.rehide_stealth_order.side_effect = (
-                lambda request: OriginatingCommandResult(
-                    value=bridge.rehide_stealth_order(
-                        request.client_order_id
-                    )
+    application_core = Mock(name="execution_core")
+    if state is EngineState.RUNNING:
+        application_core.rehide_stealth_order.side_effect = (
+            lambda request: OriginatingCommandResult(
+                value=bridge.rehide_stealth_order(
+                    request.client_order_id
                 )
-            )
-        else:
-            application_core.rehide_stealth_order.return_value = (
-                OriginatingCommandResult(
-                    rejection=AdmissionRejection(
-                        state=state,
-                        category=INFLIGHT_APPLICATION_COMMAND,
-                    )
-                )
-            )
-    with (
-        patch.object(dashboard_server, "EXECUTION_CORE", application_core),
-        patch.object(dashboard_server, "add_log_entry"),
-    ):
-        asyncio.run(
-            dashboard_server.handle_client_message(
-                websocket,
-                rpc_request(
-                    OperatorRpcMethod.STEALTH_REHIDE,
-                    {"client_order_id": stealth_id},
-                ),
             )
         )
+    else:
+        application_core.rehide_stealth_order.return_value = (
+            OriginatingCommandResult(
+                rejection=AdmissionRejection(
+                    state=state,
+                    category=INFLIGHT_APPLICATION_COMMAND,
+                )
+            )
+        )
+    transport = operator_transport(application_core)
+    asyncio.run(
+        transport.handle_client_message(
+            websocket,
+            rpc_request(
+                OperatorRpcMethod.STEALTH_REHIDE,
+                {"client_order_id": stealth_id},
+            ),
+        )
+    )
     assert cache == original, "The command handler must not infer HIDDEN or change cached identity"
     responses = [json.loads(item.args[0]) for item in websocket.send.await_args_list]
     assert len(responses) == 1
@@ -126,12 +122,15 @@ def test_rehide_rejects_invalid_identity_before_bridge_call(stealth_id):
     assert error["data"]["reason"] == OperatorErrorReason.INVALID_PARAMS.value
 
 
-def test_rehide_rejects_missing_bridge():
-    response = _invoke(None)
-
-    error = rpc_error(response)
-    assert error["code"] == int(OperatorRpcErrorCode.APPLICATION_FAILED)
-    assert "not initialized" in error["message"]
+def test_transport_requires_execution_core():
+    with pytest.raises(ValueError, match="execution_core is required"):
+        dashboard_server.OperatorWebSocketTransport(
+            execution_core=None,
+            operator_projection=Mock(),
+            host="127.0.0.1",
+            port=0,
+            state_publish_interval_seconds=0.01,
+        )
 
 
 @pytest.mark.parametrize(

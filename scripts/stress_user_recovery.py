@@ -32,6 +32,7 @@ from scripts.stress_cancel_burst import (
     FastDashboardClient,
     _current_rss_bytes,
     _fresh_operator_projection,
+    _fresh_operator_transport,
     _open_fd_count,
     _positive_float,
     _positive_int,
@@ -115,6 +116,7 @@ def _stop_engine(engine) -> None:
 async def _send_live_batches(
     engine,
     *,
+    operator_transport: dashboard_server.OperatorWebSocketTransport,
     generation: int,
     first_sequence: int,
     orders: list[dict[str, Any]],
@@ -132,7 +134,11 @@ async def _send_live_batches(
                 "orders": batch,
             },
         )
-        await _wait_for_engine_quiescence(engine, timeout_seconds)
+        await _wait_for_engine_quiescence(
+            engine,
+            operator_transport,
+            timeout_seconds,
+        )
         sequence += 1
     return sequence
 
@@ -179,11 +185,11 @@ def _hydrate_snapshot(
 async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
     initialize_database_schema()
     client = FastDashboardClient()
-    dashboard_server.OPERATOR_PROJECTION = _fresh_operator_projection()
-    dashboard_server.connected_clients = {client}
-    dashboard_server.server_event_loop = asyncio.get_running_loop()
-    dashboard_server._state_publish_scheduled = False
-    dashboard_server._state_publish_dirty = False
+    projection = _fresh_operator_projection()
+    operator_transport = _fresh_operator_transport(projection)
+    operator_transport.connected_clients.add(client)
+    operator_transport.has_clients.set()
+    operator_transport.server_event_loop = asyncio.get_running_loop()
 
     run_id = str(uuid4())
     open_orders = [_open_order(run_id, index) for index in range(args.restart_orders)]
@@ -209,6 +215,7 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
     wall_started = time.perf_counter()
     try:
         engine, orderbook = build_pipeline_engine(
+            operator_transport=operator_transport,
             max_workers=min(16, args.restart_orders),
             queue_maxsize=max(1_000, args.restart_orders * 2),
         )
@@ -255,6 +262,7 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
 
         next_sequence = await _send_live_batches(
             engine,
+            operator_transport=operator_transport,
             generation=generation,
             first_sequence=2,
             orders=open_orders,
@@ -275,6 +283,7 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
 
         recovery_started = time.perf_counter()
         restart_engine, restart_orderbook = build_pipeline_engine(
+            operator_transport=operator_transport,
             max_workers=min(16, args.restart_orders),
             queue_maxsize=max(1_000, args.restart_orders * 2),
         )
@@ -311,13 +320,17 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
 
         await _send_live_batches(
             restart_engine,
+            operator_transport=operator_transport,
             generation=restart_generation,
             first_sequence=next_sequence,
             orders=cancelled_orders,
             orders_per_envelope=args.orders_per_envelope,
             timeout_seconds=args.settle_timeout_seconds,
         )
-        await _wait_for_publisher(args.settle_timeout_seconds)
+        await _wait_for_publisher(
+            operator_transport,
+            args.settle_timeout_seconds,
+        )
         if _pending_execution_count(client_order_ids) != args.restart_orders:
             raise RuntimeError(
                 "recovered terminal observations did not persist exact work"
@@ -356,7 +369,10 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
         # pool also shuts down. Measure threads only after releasing it.
         _stop_engine(restart_engine)
         restart_engine = None
-        await _wait_for_publisher(args.settle_timeout_seconds)
+        await _wait_for_publisher(
+            operator_transport,
+            args.settle_timeout_seconds,
+        )
         del restart_orderbook
         gc.collect()
         rss_after = _current_rss_bytes()
@@ -394,8 +410,8 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
             "retained_follow_up_claims": follow_up_claims,
             "retained_coid_locks": retained_coid_locks,
             "retained_generation_inflight": retained_generation_inflight,
-            "publisher_scheduled": dashboard_server._state_publish_scheduled,
-            "publisher_dirty": dashboard_server._state_publish_dirty,
+            "publisher_scheduled": operator_transport.state_publish_scheduled,
+            "publisher_dirty": operator_transport.state_publish_dirty,
             "publisher_messages": client.messages_sent,
             "bytes_sent": client.bytes_sent,
         }
@@ -456,9 +472,9 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
                 "user_feed_phase: expected live, measured "
                 f"{user_feed_phase.value}"
             )
-        if dashboard_server._state_publish_scheduled:
+        if operator_transport.state_publish_scheduled:
             violations.append("dashboard publisher remained scheduled")
-        if dashboard_server._state_publish_dirty:
+        if operator_transport.state_publish_dirty:
             violations.append("dashboard publisher remained dirty")
 
         report = {
@@ -476,7 +492,8 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
             "violations": violations,
         }
     finally:
-        dashboard_server.connected_clients = set()
+        operator_transport.connected_clients.clear()
+        operator_transport.has_clients.clear()
         _stop_engine(engine)
         _stop_engine(restart_engine)
         _cleanup_database(client_order_ids)

@@ -3,6 +3,14 @@
 ## Status
 
 - Completed implementation objective: modular-monolith checklist item 7,
+  Stage 7.3 instance-owned operator WebSocket transport. `main.py` now composes
+  and owns the single transport instance; listener bind failure aborts startup;
+  operator ingress remains available through runtime draining; bounded active
+  RPC completion precedes socket closure; and execution owners receive only the
+  narrow dashboard projection sink. Module-level mutable transport state and
+  compatibility lifecycle paths are removed. Stage 7.4 checklist closeout
+  remains separately gated.
+- Completed implementation objective: modular-monolith checklist item 7,
   Stage 7.2 typed operator mutations and atomic strategy maintenance. Every
   operator mutation and runtime control now crosses `ExecutionCore`; strategy
   edits are atomically admitted only in `RUNNING`/`PAUSED`; cancel and guarded
@@ -152,44 +160,36 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: modular-monolith checklist item 7, Stage 7.2 typed
-  operator-command migration and generic parent-CRUD removal.
-- Approved behavior: every operator mutation and runtime lifecycle operation
-  reaches one explicit typed `ExecutionCore` method; originating work remains
-  `RUNNING`-only; root strategy maintenance is atomically admitted in
-  `RUNNING`/`PAUSED`; cancel and guarded cleanup remain wind-down work through
-  `DRAINING`; and shutdown drain-thread ownership belongs to
-  `RuntimeController`.
-- Approved strategy contract: original roots own strategy definitions while
-  children remain independent execution units. Target and replacement-limit
-  changes affect future planning only and never rewrite committed children,
-  fills, or the current replacement count. Root price-condition edits continue
-  to materialize eligible hidden/pending child thresholds under deterministic
-  locks.
-- Approved protocol break: remove `v1.strategy.update_parent` without an alias
-  and expose only `v1.strategy.update_replacement_limit`; no size, price,
-  status, or replacement-counter CRUD remains.
-- Approved implementation boundary: dashboard parsing/serialization and
-  projection ordering remain intact, while bridge/manager/persistence/runtime
-  reach-through is removed; existing manager ports and the explicit-client
-  adapter own persistence; both item-7 reverse imports and the obsolete
-  dashboard CRUD helper are deleted.
-- Explicit non-goals: no WebSocket session/fanout ownership, authentication,
-  UI redesign, TypeScript/build-chain, CLI, database schema/data migration,
-  exchange behavior, deployment, production-database, or Git-push change. The
-  known pre-reveal cancel/parent-projection hazard remains separately tracked.
-- Approval: the operator approved the reviewed Stage 7.2 recommendation,
-  focused blast radius, clean protocol break, and atomic maintenance guard on
-  2026-11-29.
-- Validation: the complete project gate passed with 1,949 tests, 17 skipped,
-  and 11 external tests deselected. Repository-graph build/check passed with
-  206 semantic records and no mismatch. Changed-Python compilation, executable
-  schema parsing, and final diff whitespace checks passed. No new frozen
-  dependency or capability debt was accepted; both item-7 reverse imports were
-  retired.
-- Next gate: separately review Stage 7.3 instance-owned operator transport.
-  Stage 7.4 item closeout remains later; no later stage is approved by this
-  state.
+- Completed objective: modular-monolith checklist item 7, Stage 7.3
+  instance-owned operator WebSocket transport.
+- Approved behavior: `main.py` composes one explicit transport instance that
+  owns its listener, event loop, retained thread, client/bootstrap sets,
+  bounded state/ticker fanout queues, spread projection, and background tasks.
+  Listener bind failure aborts startup. Operator ingress remains available
+  through `DRAINING`; after the runtime reaches `STOPPED`, the composition root
+  stops and joins the transport. Active RPC work gets a bounded opportunity to
+  emit its terminal response before sockets close.
+- Approved capability boundary: execution owners receive only the narrow
+  dashboard projection sink, never the full transport. JSON-RPC framing,
+  schemas, method behavior, bootstrap ordering, projection payloads, and
+  `ExecutionCore` admission semantics remain unchanged. Module-level mutable
+  transport state and compatibility configuration paths are removed rather
+  than retained in parallel.
+- Explicit non-goals: no authentication, UI redesign, TypeScript/build-chain,
+  CLI, protocol/schema, database/schema/data, exchange, deployment,
+  production-database, or Git-push change. Stage 7.4 checklist closeout remains
+  separately gated.
+- Approval: the operator approved the focused Stage 7.3 plan and its lifecycle
+  ordering after blast-radius review on 2026-11-29.
+- Validation: lifecycle/isolation/startup-failure and response-before-close
+  coverage is implemented. The complete local non-external gate passed with
+  1,952 tests, 17 skipped, and 11 external tests deselected. Changed-source
+  compilation, executable schema parsing, diff checks, living-documentation
+  reconciliation, and repository graph build/check all passed. The reconciled
+  graph contains 443 files, 9,098 symbols, 1,591 indexed tests, and 206 semantic
+  records with no fatal errors, parse findings, or check mismatches.
+- Next gate: Stage 7.4 item-7 checklist closeout. It is not approved for
+  implementation.
 
 ## Completed Automation Checklist
 
@@ -352,8 +352,12 @@ are complete and validated.
    schema/producer-validation foundation remain present. Stage 7.2 is complete:
    every mutation/control crosses `ExecutionCore`, the maintenance/wind-down
    guards are atomic, generic parent CRUD is removed, and item-7 import debt is
-   empty. Stage 7.3 instance-owned transport and Stage 7.4 closeout remain
-   separately gated, so the modular boundary item is not complete.
+   empty. Stage 7.3 is complete and validated: `main.py` owns one explicit
+   transport instance and its listener/thread/task shutdown; bind failure is a
+   startup failure; operator ingress survives `DRAINING`; active RPCs get a
+   bounded response-before-close window; and execution owners receive only a
+   narrow projection sink. Only Stage 7.4 checklist closeout remains separately
+   gated, so the modular boundary item is not complete.
 8. Isolate reconciliation and historical auditing behind injected readers and
    explicit repair commands.
 9. Reassess process boundaries and durable messaging only after the in-process

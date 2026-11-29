@@ -19,7 +19,11 @@ from business.stealth_order_span import (
 from core.execution_core import ExecutionCore
 from core.enums import OperatorRpcMethod
 from core.runtime_controller import RuntimeController
-from tests.regression.operator_rpc_test_support import rpc_request, rpc_result
+from tests.regression.operator_rpc_test_support import (
+    operator_transport,
+    rpc_request,
+    rpc_result,
+)
 
 
 pytestmark = pytest.mark.regression
@@ -328,22 +332,16 @@ def test_dashboard_span_message_returns_one_aggregate_result():
         stealth_commands=bridge,
         stealth_queries=bridge,
     )
+    transport = operator_transport(execution_core)
 
     with patch.object(
         dashboard_server,
-        "EXECUTION_CORE",
-        execution_core,
-    ), patch.object(
-        dashboard_server,
         "_broadcast_stealth_orders_projection",
         new=AsyncMock(),
-    ) as broadcast, patch.object(
-        dashboard_server,
-        "add_log_entry",
-    ):
+    ) as broadcast:
         span_request = _request(span_id="span-id", order_count=1, total_size=1)
         asyncio.run(
-            dashboard_server.handle_client_message(
+            transport.handle_client_message(
                 websocket,
                 rpc_request(
                     OperatorRpcMethod.STEALTH_CREATE_SPAN,
@@ -356,7 +354,7 @@ def test_dashboard_span_message_returns_one_aggregate_result():
     assert len(payloads) == 1
     assert rpc_result(payloads[0])["span"] == bridge.create_stealth_order_span.return_value
     bridge.create_stealth_order_span.assert_called_once_with(span_request)
-    broadcast.assert_awaited_once_with()
+    broadcast.assert_awaited_once_with(transport)
     assert (
         dashboard_server._RPC_HANDLERS[OperatorRpcMethod.STEALTH_CREATE_SPAN]
         is dashboard_server._rpc_stealth_create_span
