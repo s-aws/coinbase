@@ -61,8 +61,9 @@ This is a multithreaded Coinbase trading engine with:
   validation, a response-first bootstrap notification barrier, and two current
   prototype browser consumers.
 - Instance-owned market metrics plus bounded best-effort `market_tick`
-  persistence, with `market_candle_1m` candle backfill retained for future
-  analysis.
+  persistence and passive fixed-size public-replica generation/sequence/
+  heartbeat health, with `market_candle_1m` candle backfill retained for future
+  analysis. Public counter observations have no strategy authority.
 - Cross-venue support libraries remain under `market_intel/` and `external/`,
   but currently have no supported operator entrypoint.
 
@@ -162,4 +163,4 @@ rebuilt using `codex_repo_graph/ENTRYPOINT.md`.
 
 ---
 
-Last reconciled with checkout: 2026-11-28
+Last reconciled with checkout: 2026-11-29

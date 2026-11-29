@@ -640,6 +640,29 @@ class ChannelType(str, Enum):
     SUBSCRIPTIONS = "subscriptions"
 
 
+class PublicFeedReplicaPhase(str, Enum):
+    """Passive lifecycle state for one redundant public-feed worker."""
+
+    NEVER_OPENED = "never_opened"
+    OPEN = "open"
+    CLOSED = "closed"
+
+
+class PublicFeedObservationType(str, Enum):
+    """Structured public-feed anomalies with no strategy authority."""
+
+    INVALID_ENVELOPE = "public_feed_invalid_envelope"
+    GENERATION_MISMATCH = "public_feed_generation_mismatch"
+    INVALID_SEQUENCE = "public_feed_invalid_sequence"
+    SEQUENCE_DUPLICATE = "public_feed_sequence_duplicate"
+    SEQUENCE_GAP = "public_feed_sequence_gap"
+    SEQUENCE_REGRESSION = "public_feed_sequence_regression"
+    INVALID_HEARTBEAT_COUNTER = "public_feed_invalid_heartbeat_counter"
+    HEARTBEAT_DUPLICATE = "public_feed_heartbeat_duplicate"
+    HEARTBEAT_GAP = "public_feed_heartbeat_gap"
+    HEARTBEAT_REGRESSION = "public_feed_heartbeat_regression"
+
+
 class RiskManagementType(str, Enum):
     """Type of risk management for futures orders.
     

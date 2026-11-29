@@ -40,6 +40,22 @@ loss counts. Its worker publishes continuity resets before the retained ticker
 reaches the stealth decision scheduler. Coinbase's envelope timestamp and local
 ingress monotonic time retain their separate meanings.
 
+Every public worker has one stable replica ID. Each SDK `on_open`, including an
+SDK-owned retry open, advances that replica's local observation generation and
+resets its sequence and heartbeat baselines. The component passively observes
+the decoded top-level envelope before channel filtering, payload deduplication,
+or queue admission. `PublicFeedHealthTracker` retains fixed-size per-replica
+message/channel counts, counter anomalies, and monotonic heartbeat age; invalid
+JSON is recorded as an invalid envelope. Unknown channels do not expand state.
+
+These observations are diagnostic only. Coinbase's published WebSocket
+material is inconsistent about `sequence_num` scope, and one replica's gap does
+not prove aggregate loss across the redundant feed. Sequence or heartbeat gaps,
+duplicates, regressions, stale heartbeats, and tracker failures do not reject
+ticker events, request reconnect, publish continuity resets, change readiness,
+or mutate strategy state. Connection-aware short-window deduplication and an
+aggregate blind-interval policy remain separately gated.
+
 ## Private ingress
 
 `OrderEngine.on_user_message` retains the complete envelope with connection
@@ -68,7 +84,9 @@ absence from an open-order snapshot alone is not cancellation evidence.
 
 `tests/regression/test_user_channel_patch_dispatch.py` verifies the private
 contract, `test_public_market_data_component.py` verifies public lifecycle
-ownership, `test_redundant_public_ticker_fanout.py` verifies public fan-out,
+ownership and passive generation/admission behavior,
+`tests/unit/test_public_feed_health.py` verifies bounded replica observations,
+`test_redundant_public_ticker_fanout.py` verifies public fan-out,
 and the compatibility-named
 `tests/unit/test_order_engine_ticker_ingress.py` checks component queue
 continuity.

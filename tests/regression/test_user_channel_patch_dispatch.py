@@ -1522,9 +1522,12 @@ def test_public_connection_uses_factory_and_only_public_channels():
     component.connect_to_websocket()
 
     component._websocket_client_builder.assert_called_once_with(
-        on_open=component.on_open,
-        on_message=component.on_message,
+        on_open=ANY,
+        on_message=ANY,
     )
+    built_callbacks = component._websocket_client_builder.call_args.kwargs
+    assert built_callbacks["on_open"] is not component.on_open
+    assert built_callbacks["on_message"] is not component.on_message
     wrapper.connect.assert_called_once_with()
     wrapper.subscribe.assert_called_once_with(
         products=("BTC-USDC",),

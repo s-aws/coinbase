@@ -26,9 +26,9 @@ repository does not provide a parallel test runner.
 
 ## Current Inventory (2026-11-29)
 
-- `tests/unit/`: 39 test files
+- `tests/unit/`: 40 test files
 - `tests/integration/`: 7 test files
-- `tests/regression/`: 83 test files
+- `tests/regression/`: 84 test files
 - `tests/e2e/`: 2 test files
 - `tests/external/`: 1 test file
 - `tests/` root: 2 test files
@@ -46,6 +46,7 @@ Examples:
 - exact fill-ledger reads and event-stream projection
 - strict typed Hotpoint persistence mapping and malformed-row rejection
 - WebSocket factory freshness, retry ownership, and SDK-close translation
+- bounded passive public-replica sequence/heartbeat health
 - stealth policy normalization
 - bridge cleanup retry after bounded scheduler joins or stop exceptions
 
@@ -85,6 +86,9 @@ Examples include:
 - instance-owned market metrics, timestamp-monotonic history replay, bounded
   telemetry backpressure, fail-soft persistence/retention, lazy market SQL, and
   explicit composition/dashboard reader wiring
+- stable public replica IDs, per-open observation generations, fixed-size
+  sequence/heartbeat health, and anomaly evidence with unchanged ticker
+  admission
 - authenticated user-channel topology, connection-generation sequence fencing,
   PATCH/UPDATE pagination and live dispatch, fail-closed malformed/overflow
   handling at both queue boundaries, whole-envelope atomic admission, initial

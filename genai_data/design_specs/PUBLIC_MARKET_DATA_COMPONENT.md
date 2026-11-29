@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Stages 6.1 and 6.2 approved on 2026-11-29; Stage 6.3 requires separate approval |
+| Operator approval | Stages 6.1, 6.2, and observation-only Stage 6.3A approved on 2026-11-29; Stages 6.3B and 6.3C require separate approval |
 | Checklist or objective | Modular-monolith checklist item 6 |
-| Last evidence review | 2026-11-29 Stage 6.2 closeout, based on `05a6dede` |
-| Implementation | Stages 6.1 and 6.2 implemented and validated; Stage 6.3 not authorized |
+| Last evidence review | 2026-11-29 Stage 6.3A closeout, implementation based on `56d80870` |
+| Implementation | Stages 6.1, 6.2, and 6.3A implemented and validated; Stages 6.3B and 6.3C not authorized |
 
 ## Problem
 
@@ -44,12 +44,13 @@ replace a newer live latest-price marker with older evidence.
 Checklist item 6 was delivered in separately reviewed stages. Stage 6.1
 created the instance-owned state and persistence foundation without moving
 public-feed ownership. Stage 6.2 performed the actual ownership extraction.
-Stage 6.3 would separately review public continuity and redundant-feed
-deduplication semantics if approved.
+Stage 6.3 is split into independently gated observation, deduplication, and
+aggregate-continuity stages. Observation-only Stage 6.3A is implemented.
+Stages 6.3B and 6.3C remain unapproved.
 
-Stages 6.1 and 6.2 are complete, which completes checklist item 6. Stage 6.3 is
-a separately gated behavioral review and is not required to make the ownership
-boundary truthful.
+Stages 6.1, 6.2, and 6.3A are complete. Stages 6.3B and 6.3C are separately
+gated behavioral reviews and are not required to make the ownership boundary
+truthful.
 
 ## Ownership and Invariants
 
@@ -60,6 +61,10 @@ boundary truthful.
   redundant-payload deduplication, bounded queues and recovery markers, latest
   ticker state, ordered ticker side effects, metrics, telemetry, and public-feed
   health.
+- `PublicFeedHealthTracker` owns one fixed replica record per configured public
+  worker. It observes per-open generations, envelope sequences, heartbeat
+  counters, message age, and bounded anomaly counters under one lock. Its
+  snapshots and logs are diagnostics only.
 - `OrderEngine` owns the single authenticated private connection,
   `UserFeedProcessor`, order lifecycle, and execution effects. It has no public
   subscription, parser, deduplicator, ticker queue, ticker cache, recorder, or
@@ -160,12 +165,86 @@ order-lifecycle ownership in `OrderEngine`; and keep one shared mechanical
 WebSocket connection path. The operator approved this stage after a refreshed
 focused search and blast-radius review; it is implemented and validated.
 
-### Stage 6.3: continuity and deduplication semantics
+### Stage 6.3A: passive replica observation
 
-Review per-connection sequence/heartbeat health, short-window cross-replica
-deduplication, and aggregate gap handling separately. A single redundant
-connection gap must not silently become a strategy-wide continuity reset
-without evidence that aggregate feed continuity was lost.
+Each required public worker has a stable numeric replica ID for its lifetime.
+Every SDK `on_open` callback, including an SDK-owned reconnect, advances that
+replica's generation and resets only its per-generation sequence and heartbeat
+baselines. Lifetime anomaly and message counters remain attached to the stable
+replica.
+
+The component observes the parsed top-level envelope before its established
+channel filters, payload deduplication, or queue admission. The fixed-size,
+thread-safe tracker records:
+
+- phase, generation, open count, message count, and configured-channel counts;
+- last message, heartbeat, sequence, and heartbeat-counter evidence;
+- invalid envelopes and counters, stale-generation callbacks, duplicates,
+  regressions, gaps, and the number of apparently missing values; and
+- detached age/staleness projections using local monotonic time.
+
+Unknown channels increment one bounded aggregate counter and never create
+dynamic per-channel state. Observation and logging are fail-soft: a tracker or
+logging defect cannot reject a ticker, request reconnect, publish a continuity
+reset, or mutate strategy state. The existing SDK retry owner, ticker admission,
+long-window payload deduplication, queue recovery, readiness, and shutdown
+contracts are unchanged.
+
+Coinbase's published material is not consistent about the scope of
+`sequence_num`. Consequently, every observed sequence or heartbeat anomaly is
+diagnostic evidence only. A single replica gap is not evidence that all
+redundant market evidence was lost.
+
+### Stage 6.3B: connection-aware short-window deduplication
+
+Separately review whether the existing payload-only, long-window deduplicator
+should become connection-aware and short-lived. Stage 6.3A does not alter event
+identity, deduplication windows, or accepted ticker counts. This stage requires
+new investigation and explicit implementation approval.
+
+### Stage 6.3C: aggregate blind-interval boundary
+
+Separately define when evidence across all replicas proves an aggregate market
+blind interval and what one truthful strategy continuity boundary should carry.
+No missing event count may be fabricated from one replica's sequence gap. Stage
+6.3A gives observations no reset or strategy authority. This stage requires new
+investigation and explicit implementation approval.
+
+## Stage 6.3A Scope
+
+- Stable public worker replica IDs and per-open generations.
+- Passive envelope-sequence and heartbeat-counter observation before filtering.
+- Fixed-size, lock-protected replica health and detached snapshots.
+- Structured generation and anomaly logs.
+- Focused unit/regression coverage, living documentation, boundary declaration,
+  repository graph, and task-ending commit.
+
+## Stage 6.3A Non-Goals
+
+- No ticker acceptance, payload identity, deduplication, queue recovery,
+  continuity-reset, reconnect, readiness, shutdown, or strategy-policy change.
+- No schema, persistence, operator wire/UI/CLI, deployment, bootstrap, reset,
+  candle-backfill, process-boundary, production database, or exchange activity.
+- No claim that one public replica's counter discontinuity proves aggregate
+  market-data loss.
+
+## Stage 6.3A Acceptance Criteria
+
+1. Every configured public worker binds one stable replica ID, and each SDK
+   open advances an isolated generation and resets its counter baselines.
+2. Parsed envelopes are observed before existing filtering and admission while
+   invalid JSON remains visible as an invalid-envelope observation.
+3. Replica/channel state is fixed-size, thread-safe, detached on read, and uses
+   local monotonic time for age/staleness.
+4. Sequence/heartbeat anomalies and tracker failures cannot change ticker
+   admission, deduplication, queue recovery, reconnect, or strategy behavior.
+5. Existing SDK retry, startup readiness, shutdown, operator wire, schema,
+   persistence, deployment, reset, and candle-backfill behavior is unchanged.
+6. The complete local non-external gate, changed-Python compilation,
+   `git diff --check`, module-boundary freeze, and repository-graph build/check
+   pass.
+7. Implementation, tests, living documentation, graph evidence, and one-line
+   task commit are reconciled.
 
 ## Alternatives Rejected
 
@@ -315,8 +394,31 @@ graph build/check reported 435 files, 8,894 symbols, 1,543 indexed tests, and
 No production database, exchange activity, deployment behavior, candle
 backfill, public continuity semantics, or operator wire shape changed. The
 separately reviewed status-count and shutdown-order changes are the only
-intentional runtime observability/lifecycle differences. Stage 6.3 remains
-unapproved and independently gated.
+intentional runtime observability/lifecycle differences. At that closeout,
+Stage 6.3 remained unapproved and independently gated.
+
+## Stage 6.3A Closeout
+
+All seven Stage 6.3A acceptance criteria are satisfied. Each configured public
+worker owns a stable replica ID, SDK opens advance isolated generations, and a
+fixed-size lock-protected tracker observes decoded envelope sequences,
+heartbeat counters, anomalies, and monotonic staleness before the established
+filter/deduplication/admission path. Tracker failures and observed gaps remain
+fail-soft diagnostics with no strategy or recovery authority.
+
+The complete local non-external gate passed 1,896 tests with 17 skipped and 11
+external tests deselected. Changed-Python compilation and `git diff --check`
+passed. Repository-graph build/check reported 437 files, 8,947 symbols, 1,552
+indexed tests, and 203 semantic records with no parse findings, fatal errors,
+or mismatches. The executable boundary remains three reverse imports, zero
+runtime import cycles, 19 broad constructor capabilities, and five reflection
+signatures; the new helper is in the existing market-data zone and item 6 stays
+empty.
+
+No ticker admission, deduplication, queue recovery, continuity reset, reconnect
+ownership, startup readiness, strategy, schema, persistence, operator wire/UI,
+deployment, bootstrap, reset, candle backfill, production database, or exchange
+behavior changed. Stages 6.3B and 6.3C remain unapproved and separately gated.
 
 ## Resolved Implementation Decision
 
@@ -329,6 +431,8 @@ as UTC. Aware timestamps retain their supplied timezone.
 
 - Composition: `main.py::build_application_runtime`
 - Public owner: `business/public_market_data.py::PublicMarketDataComponent`
+- Passive replica health:
+  `business/public_feed_health.py::PublicFeedHealthTracker`
 - Shared mechanical connection path:
   `external/websocket_connection.py::run_websocket_connection`
 - Public contracts: `business/market_data_ports.py`
@@ -343,6 +447,7 @@ as UTC. Aware timestamps retain their supplied timezone.
 - Regression coverage: `tests/regression/test_market_metrics_tracker.py`,
   `tests/regression/test_market_tick_recorder.py`,
   `tests/regression/test_public_market_data_component.py`,
+  `tests/unit/test_public_feed_health.py`,
   `tests/unit/test_order_engine_ticker_ingress.py`,
   `tests/regression/test_redundant_public_ticker_fanout.py`,
   `tests/regression/test_execution_core_contract.py`, and

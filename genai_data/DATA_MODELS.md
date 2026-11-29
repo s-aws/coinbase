@@ -99,7 +99,8 @@ High-impact enums:
 - `ManualMoveCommitOutcome`
 - `OrderPlacementOutcome`, `CancelRequestOutcome`
 - `EventStreamType`, `EventSourceChannel`
-- `EngineState`, `WebSocketEventType`, `UserFeedPhase`
+- `EngineState`, `WebSocketEventType`, `UserFeedPhase`,
+  `PublicFeedReplicaPhase`, `PublicFeedObservationType`
 - `OperatorRpcMethod`, `OperatorNotificationMethod`, `OperatorOutcome`,
   `OperatorErrorReason`, `OperatorRpcErrorCode`
 
@@ -113,6 +114,9 @@ is correlation metadata and is never an order identifier.
 `patch`) and must not be substituted for the lifecycle `OrderStatus` carried
 inside an order row. `UserFeedPhase` is connection-generation state only:
 `AWAITING_SNAPSHOT`, `BOOTSTRAPPING`, `LIVE`, or `DESYNCHRONIZED`.
+`PublicFeedReplicaPhase` and `PublicFeedObservationType` describe passive,
+process-local public-feed diagnostics only; they carry no ticker-admission,
+reconnect, continuity-reset, or strategy authority.
 
 `EngineState.STARTING` is the initial fail-closed runtime state. It permits
 cancellation, fill handling, and DB completion but rejects originating work.

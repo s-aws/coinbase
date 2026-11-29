@@ -7,9 +7,9 @@ remain the evidence for runtime behavior.
 
 The runtime is centered on a single `OrderEngine` instance (`core/order_engine.py`) with supporting subsystems:
 
-- `business/public_market_data.py`: redundant public-feed lifecycle, parsing,
-  deduplication, bounded ingress, ordered ticker effects, market telemetry, and
-  public-feed health.
+- `business/public_market_data.py` + `business/public_feed_health.py`: redundant
+  public-feed lifecycle, parsing, deduplication, bounded ingress, ordered ticker
+  effects, market telemetry, and passive per-replica health.
 - `core/user_feed_processor.py`: authenticated connection-generation state,
   ordered envelope reduction, bounded keyed dispatch, and feed metrics.
 - `dashboard_server.py` + `operator_api/`: versioned operator JSON-RPC
@@ -221,7 +221,12 @@ connect/subscribe/poll/disconnect runner, while public SDK retry and private
 engine generation/reconnect/backoff retain their prior owners. Item 6 has no
 remaining reverse imports. The ownership extraction reduces the boundary to
 3/0/19/5 without changing public continuity semantics; that behavioral review
-remains separately gated as Stage 6.3.
+remains separately gated as Stage 6.3. Observation-only Stage 6.3A assigns a
+stable ID to each public worker, advances its generation on every SDK open, and
+records bounded sequence/heartbeat evidence before the established filters and
+admission path. Those observations have no ticker, reconnect, reset, or strategy
+authority. Connection-aware short-window deduplication and aggregate blind-
+interval policy remain separately gated as Stages 6.3B and 6.3C.
 The separately approved terminal-origination checkpoint adds required
 `TerminalFollowUpPersistence` without authorizing factual-progress or hotpoint
 work. Ordinary terminal events use `(source placement client_order_id,
@@ -270,7 +275,9 @@ adapters must not add blocking network or database work at these call sites.
 `PublicMarketDataComponent.start()` then starts, before readiness:
 
 - `websocket_thread_maximum` redundant public connections for configured public
-  channels, each with a fresh adapter-created client and public SDK retry
+  channels, each with a stable replica ID, a fresh adapter-created client, and
+  public SDK retry; every initial or retry-owned open advances that replica's
+  observation generation
 - one worker per public channel (ticker and heartbeat in the canonical runtime)
 - dedup bucket rotation loop
 - bounded market tick persistence worker and retention sweeper (when the
@@ -371,6 +378,16 @@ The local monotonic receipt time is sampled at public `on_message` entry,
 attached only after deduplication, and retained with the selected overflow
 envelope.
 
+Before those established filters and queue decisions, the component passively
+observes the top-level envelope for the callback's stable replica and current
+generation. One fixed replica record retains message/channel counts, sequence
+and heartbeat counter baselines, anomaly totals, and monotonic age/staleness.
+Reconnect opens reset only per-generation baselines. The published Coinbase
+material does not give a sufficiently consistent sequence-scope contract, so
+gaps, duplicates, regressions, and stale heartbeats are diagnostics only. They
+cannot reject an event, request reconnect, or publish a strategy continuity
+reset.
+
 `PeriodicReconciler.start()` starts:
 - deep exchange-vs-local audit loop (`15m` default)
 
@@ -384,6 +401,9 @@ Primary lock boundaries:
 - `RuntimeController` state lock + inflight lock: lifecycle state and drain accounting.
 - `PublicMarketDataComponent._ticker_ingress_lock`: serialized ticker enqueue and explicit
   full-queue recovery across concurrent websocket producers.
+- `PublicFeedHealthTracker._lock`: protects the fixed configured-replica map,
+  generations, counter baselines, and anomaly totals. Per-connection callback
+  locks bind a message to one generation; health snapshots are detached.
 - `MarketTickRecorder` throttle, health, and lifecycle locks plus its bounded
   queue: at most one submitted sample per product/interval, explicit
   telemetry-only loss on saturation, and sticky start/stop ownership. Its

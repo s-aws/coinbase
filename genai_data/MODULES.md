@@ -422,7 +422,11 @@ latter subsystem and cancel/re-entry distance policy are absent here.
 ### Telemetry and Metrics
 - `business/public_market_data.py`: instance-owned public connection fan-out,
   parsing, cross-replica deduplication, bounded ingress/recovery, latest ticker
-  state, ordered strategy/projection effects, telemetry, metrics, and health
+  state, ordered strategy/projection effects, telemetry, metrics, and lifecycle
+- `business/public_feed_health.py`: fixed-size, lock-protected public replica
+  generations, passive sequence/heartbeat anomaly evidence, monotonic
+  age/staleness, and detached diagnostic snapshots; it has no admission,
+  reconnect, continuity-reset, or strategy authority
 - `business/market_data_ports.py`: narrow public WebSocket,
   strategy/projection, and persistence contracts owned by market-data consumers
 - `business/market_tick_recorder.py`: instance-owned per-product throttle,

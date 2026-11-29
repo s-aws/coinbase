@@ -1,6 +1,6 @@
 # Enum Usage Guide
 
-Reconciled on 2026-11-28 from `core/enums.py`. Import directly from that module;
+Reconciled on 2026-11-29 from `core/enums.py`. Import directly from that module;
 `core/__init__.py` re-exports only a subset. Use enum members inside domain code
 and `.value` for persisted/wire values. UI JSON uses the same wire values.
 
@@ -50,6 +50,8 @@ expiry month strings.
 | `RepricingUpdateMode` | `ADAPTIVE=adaptive`, `FIXED=fixed` |
 | `WebSocketEventType` | `SNAPSHOT=snapshot`, `UPDATE=update`, `PATCH=patch` |
 | `UserFeedPhase` | `AWAITING_SNAPSHOT=awaiting_snapshot`, `BOOTSTRAPPING=bootstrapping`, `LIVE=live`, `DESYNCHRONIZED=desynchronized` |
+| `PublicFeedReplicaPhase` | `NEVER_OPENED=never_opened`, `OPEN=open`, `CLOSED=closed` |
+| `PublicFeedObservationType` | `INVALID_ENVELOPE=public_feed_invalid_envelope`, `GENERATION_MISMATCH=public_feed_generation_mismatch`, `INVALID_SEQUENCE=public_feed_invalid_sequence`, `SEQUENCE_DUPLICATE=public_feed_sequence_duplicate`, `SEQUENCE_GAP=public_feed_sequence_gap`, `SEQUENCE_REGRESSION=public_feed_sequence_regression`, `INVALID_HEARTBEAT_COUNTER=public_feed_invalid_heartbeat_counter`, `HEARTBEAT_DUPLICATE=public_feed_heartbeat_duplicate`, `HEARTBEAT_GAP=public_feed_heartbeat_gap`, `HEARTBEAT_REGRESSION=public_feed_heartbeat_regression` |
 | `EventTriggerType` | `STEALTH_CONDITION=stealth_condition`, `FOLLOW_UP=follow_up` |
 | `EventSourceChannel` | `PLACEMENT_PRE_HOOK=placement_pre_hook`, `WS_USER=ws_user`, `FILL_HOOK=fill_hook`, `REST_SUBMIT=rest_submit`, `PLACEMENT_POST_HOOK=placement_post_hook`, `STEALTH_LIFECYCLE_HOOK=stealth_lifecycle_hook`, `ORDER_ENGINE_OPEN=order_engine_open_handler`, `ORDER_ENGINE_TERMINAL=order_engine_terminal_handler` |
 | `EventStreamType` | `STEALTH_CONDITION_MET=stealth_condition_met`, `FILL_RECORDED=fill_recorded`, `ORDER_SUBMITTED=order_submitted`, `STEALTH_REVEALED=stealth_revealed`, `STEALTH_FOLLOW_UP_CREATED=stealth_follow_up_created` |

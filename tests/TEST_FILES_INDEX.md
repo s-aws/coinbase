@@ -12,7 +12,7 @@ an explicit user request.
 | [test_exceptions.py](test_exceptions.py) | 33 | Comprehensive tests for custom exception system. |
 | [test_lot_tracking_integration.py](test_lot_tracking_integration.py) | 5 | Integration tests for exact-ledger lot-based profit-aware execution. |
 
-## tests/unit (39 files)
+## tests/unit (40 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -43,6 +43,7 @@ an explicit user request.
 | [test_placement_response.py](unit/test_placement_response.py) | 14 | Unit tests for the pure exchange-placement response classifier. |
 | [test_product_type_profitability_fix.py](unit/test_product_type_profitability_fix.py) | 8 | Regression tests for product-type-aware profitability validation (Option A). |
 | [test_profit_validator.py](unit/test_profit_validator.py) | 5 | Unit tests for ProfitValidator shared target-to-price helpers. |
+| [test_public_feed_health.py](unit/test_public_feed_health.py) | 5 | Bounded passive public-replica generation, sequence, heartbeat, and staleness observations. |
 | [test_span_parent_order_persistence_adapter.py](unit/test_span_parent_order_persistence_adapter.py) | 5 | Contracts for deterministic span parent-row persistence access. |
 | [test_stealth_condition_deadline_helpers.py](unit/test_stealth_condition_deadline_helpers.py) | 17 | Deterministic tests for production stealth-condition schedule helpers. |
 | [test_stealth_condition_transition_persistence.py](unit/test_stealth_condition_transition_persistence.py) | 3 | Fail-closed persistence contracts for stealth condition transitions. |
@@ -131,7 +132,7 @@ an explicit user request.
 | [test_process_user_order_per_coid_lock.py](regression/test_process_user_order_per_coid_lock.py) | 5 | Regression: per-COID serialisation in process_user_order. |
 | [test_profitability_failure_throttling.py](regression/test_profitability_failure_throttling.py) | 16 | Regression: profitability-validation failures must be log-throttled |
 | [test_profitability_fee_quote_consistency.py](regression/test_profitability_fee_quote_consistency.py) | 2 | Regression coverage for atomic profitability fee sampling. |
-| [test_public_market_data_component.py](regression/test_public_market_data_component.py) | 6 | Public component worker, recorder, sticky-stop, partial-start cleanup, and health ownership contracts. |
+| [test_public_market_data_component.py](regression/test_public_market_data_component.py) | 10 | Public component worker, recorder, sticky-stop, partial-start cleanup, stable replica generation, passive anomaly/failure isolation, and health ownership contracts. |
 | [test_quantize_to_increment.py](regression/test_quantize_to_increment.py) | 11 | Regression tests for the canonical quantize_to_increment. |
 | [test_reconciler_schema.py](regression/test_reconciler_schema.py) | 6 | Schema smoke test for runtime-reconciler SQL. |
 | [test_redundant_public_ticker_fanout.py](regression/test_redundant_public_ticker_fanout.py) | 1 | Regression guard for redundant public websocket ticker fan-out. |

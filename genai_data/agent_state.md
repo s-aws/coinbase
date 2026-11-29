@@ -3,6 +3,11 @@
 ## Status
 
 - Last updated (ET): 2026-11-29.
+- Completed implementation objective: public market-data Stage 6.3A. Every
+  public worker now has one stable replica ID and per-open observation
+  generation; fixed-size component health records passive sequence/heartbeat
+  evidence and staleness without changing ticker admission, deduplication,
+  continuity resets, reconnect ownership, readiness, or operator behavior.
 - Completed implementation objective: public market-data Stage 6.2. One
   instance-owned `PublicMarketDataComponent` now owns public connection fan-out,
   parsing, cross-replica deduplication, bounded ticker ingress/recovery, ordered
@@ -124,27 +129,24 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Active objective: none. Public market-data Stage 6.2 extracted the complete
-  public-feed lifecycle into its in-process component and completed
-  modular-monolith checklist item 6.
-- Approval: on 2026-11-29 the operator approved the reviewed Stage 6.2 plan,
-  including explicit public/private ownership, one mechanical connection path,
-  preserved ticker/continuity behavior, readiness and shutdown ordering,
-  engine-private status counts, complete validation, documentation/graph
-  reconciliation, and a task-ending commit.
-- Scope: public component and ports, private engine boundary, mechanical
-  WebSocket runner, `main.py` composition/readiness/shutdown, focused regression
-  coverage, living documentation, executable boundary evidence, and repository
-  graph.
-- Explicit non-goals: no continuity/dedup/reconnect behavior redesign,
-  order/strategy/schema/operator-wire/UI/CLI/deployment/bootstrap/reset change,
-  candle-backfill change, process split, production database or exchange
-  activity, Git push, or unrelated cleanup.
-- Baseline: branch `prod` and `origin/prod` matched at `05a6dede`; the worktree
-  was clean and the repository-graph check passed before implementation.
-- Next gate after this stage: Stage 6.3 public continuity and aggregate-gap
-  semantics require a refreshed focused search, blast-radius review, and
-  separate operator approval.
+- Active objective: none.
+- Completed objective: public market-data Stage 6.3A observation. Stable worker
+  IDs bind SDK callbacks to per-open generations; a fixed-size tracker records
+  decoded envelopes before existing filtering and exposes detached health.
+- Preserved boundary: observations and structured anomaly logs have no ticker
+  acceptance, event deduplication, queue recovery, continuity-reset, reconnect,
+  aggregate-gap, strategy, persistence, schema, readiness, operator-wire/UI/CLI,
+  deployment/bootstrap/reset, candle-backfill, or process-boundary authority.
+- Validation: the complete local non-external gate passed 1,896 tests with 17
+  skipped and 11 external tests deselected. Changed-Python compilation and
+  `git diff --check` passed. Repository-graph build/check reported 437 files,
+  8,947 symbols, 1,552 indexed tests, and 203 semantic records with no parse
+  findings, fatal errors, or mismatches. The boundary freeze remains 3/0/19/5.
+- External effects: no production database, exchange, deployment, reset,
+  candle-backfill, or Git-push action occurred.
+- Next possible gate: Stage 6.3B connection-aware short-window deduplication.
+  It is not active or approved. Stage 6.3C aggregate blind-interval policy also
+  remains separately gated.
 
 ## Completed Automation Checklist
 
@@ -173,8 +175,9 @@
 ## Modular Monolith Boundary Checklist
 
 Items 1 through 6 are complete. The incomplete partial-fill strategy and
-synthetic execution-progress model are retired. Public-feed continuity Stage
-6.3 is a separately gated behavioral review, not unfinished ownership work.
+synthetic execution-progress model are retired. Public-feed observation Stage
+6.3A is complete; Stages 6.3B and 6.3C remain separately gated behavioral
+reviews, not unfinished ownership work.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
    complete and validated; canonical product-type coverage is retained.
@@ -286,7 +289,10 @@ synthetic execution-progress model are retired. Public-feed continuity Stage
    one instance-owned component. `OrderEngine` retains private authenticated
    ingestion and execution lifecycle, and both owners use one policy-free
    mechanical connection runner. Complete and validated; item-6 debt is empty.
-   Stage 6.3 continuity semantics remain separately gated.
+   Stage 6.3A adds passive stable-replica generation, sequence, heartbeat, and
+   staleness evidence without admission or strategy authority. Complete and
+   validated. Deduplication Stage 6.3B and aggregate-continuity Stage 6.3C
+   remain separately gated.
 7. Separate operator WebSocket transport from application commands and read
    projections. The approved console Stage 1 framing and Stage 2A complete
    bidirectional schema/producer-validation foundation are present, but
@@ -358,6 +364,17 @@ approval; completed items record their separately approved repairs:
 
 ## Validation and Maintenance
 
+- Public market-data Stage 6.3A binds each redundant worker to one stable
+  replica ID, advances a generation on every SDK open, and passively records
+  bounded sequence/heartbeat anomalies and staleness before the established
+  public filter/admission path. The observations cannot change ticker admission,
+  deduplication, queue recovery, reconnect, continuity reset, or strategy state.
+  The complete local non-external gate passed 1,896 tests with 17 skipped and
+  11 external tests deselected. Changed-Python compilation and
+  `git diff --check` passed. Repository-graph build/check reported 437 files,
+  8,947 symbols, 1,552 indexed tests, and 203 semantic records with no parse
+  findings, fatal errors, or mismatches. The executable boundary remains
+  3/0/19/5, with item 6 empty.
 - Public market-data Stage 6.2 moves redundant public connections, parsing,
   payload deduplication, bounded ingress/recovery, latest ticker state, ordered
   ticker effects, telemetry, metrics, and health into one instance-owned

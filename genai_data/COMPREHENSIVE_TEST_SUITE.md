@@ -12,9 +12,9 @@ with a simple, repeatable execution policy.
 
 ## Current Inventory (2026-11-29)
 
-- `tests/unit/`: 39 test files
+- `tests/unit/`: 40 test files
 - `tests/integration/`: 7 test files
-- `tests/regression/`: 83 test files
+- `tests/regression/`: 84 test files
 - `tests/e2e/`: 2 test files
 - `tests/external/`: 1 test file
 - `tests/` root: 2 test files
@@ -53,6 +53,8 @@ test cases unless the user explicitly requests them.
 - strict typed Hotpoint persistence mapping and malformed evidence rejection
 - WebSocket factory freshness, role-specific retry policy, and exception
   translation
+- fixed-size public-replica generations, sequence/heartbeat anomalies, and
+  monotonic staleness without admission authority
 - condition evaluators and stealth manager helpers
 
 ### Integration coverage highlights
@@ -93,6 +95,8 @@ test cases unless the user explicitly requests them.
   stop-dominant publication, websocket factory composition, fresh private
   reconnect clients/generations, disconnect ownership, and retryable engine
   cleanup
+- stable public replica IDs, per-open baseline reset, passive gap evidence, and
+  unchanged ticker admission
 - cross-source drift routing and authoritative execution reconciliation
 - DB cursor thread-safety guarantees
 - DB production-guard behavior for pytest and direct test-shaped scripts

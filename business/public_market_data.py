@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import partial
 import json
 from queue import Empty, Full, Queue
 import threading
@@ -25,6 +26,10 @@ from business.market_data_ports import (
 )
 from business.market_metrics import MarketMetricsTracker
 from business.market_tick_recorder import MarketTickRecorder
+from business.public_feed_health import (
+    PublicFeedHealthTracker,
+    PublicFeedObservation,
+)
 from calculation.formatter import safe_float
 from core.enums import ChannelType, TickerPublicationDisposition
 from logging_service import get_logger
@@ -63,6 +68,7 @@ class PublicMarketDataComponent:
         max_rotate_seen_events_bucket_seconds: int = 60,
         max_seen_event_buckets: int = 3,
         queue_maxsize: int = 10_000,
+        heartbeat_stale_after_seconds: float = 5.0,
     ) -> None:
         if websocket_client_builder is None:
             raise ValueError(
@@ -130,6 +136,11 @@ class PublicMarketDataComponent:
                 self.max_rotate_seen_events_bucket_seconds
             ),
         )
+        self._public_feed_health = PublicFeedHealthTracker(
+            replica_count=self.websocket_connection_count,
+            observed_channels=self.public_channels,
+            heartbeat_stale_after_seconds=heartbeat_stale_after_seconds,
+        )
 
         self._lifecycle_lock = threading.RLock()
         self._stop_cleanup_lock = threading.Lock()
@@ -170,28 +181,124 @@ class PublicMarketDataComponent:
     def include_debug_fields(self, **details: Any) -> dict:
         return details if self.debug_logging_enabled else {}
 
-    def on_open(self) -> None:
-        """Log a successful public connection open callback."""
+    def on_open(self, *, replica_id: int, generation: int) -> None:
+        """Log one initial open or SDK-owned public reconnect generation."""
 
-        self.log_message("connection", "Connection Opened!")
+        self.log_message(
+            "connection",
+            self.build_event_log_payload(
+                "public_websocket_generation_started",
+                replica_id=replica_id,
+                generation=generation,
+            ),
+        )
 
-    def _on_connection_closed(self, error: Exception) -> None:
+    def _on_connection_closed(
+        self,
+        error: Exception,
+        *,
+        replica_id: int,
+        generation: int,
+    ) -> None:
         self.log_message(
             "connection",
             self.build_event_log_payload(
                 "websocket_connection_closed",
+                replica_id=replica_id,
+                generation=generation,
                 error=str(error),
             ),
         )
 
-    def _on_disconnect_failed(self, error: Exception) -> None:
+    def _on_disconnect_failed(
+        self,
+        error: Exception,
+        *,
+        replica_id: int,
+        generation: int,
+    ) -> None:
         self.log_message(
             "warning",
             self.build_event_log_payload(
                 "websocket_disconnect_failed",
+                replica_id=replica_id,
+                generation=generation,
                 error=str(error),
             ),
         )
+
+    def _log_public_feed_observations(
+        self,
+        observations: Sequence[PublicFeedObservation],
+    ) -> None:
+        """Log passive anomalies without giving them feed authority."""
+
+        for observation in observations:
+            details = {
+                "replica_id": observation.replica_id,
+                "generation": observation.generation,
+            }
+            if observation.channel is not None:
+                details["channel"] = observation.channel
+            if observation.previous_value is not None:
+                details["previous_value"] = observation.previous_value
+            if observation.observed_value is not None:
+                details["observed_value"] = observation.observed_value
+            if observation.missing_count:
+                details["missing_count"] = observation.missing_count
+            self.log_message(
+                "warning",
+                self.build_event_log_payload(
+                    observation.kind.value,
+                    **details,
+                ),
+            )
+
+    def _observe_public_envelope(
+        self,
+        *,
+        replica_id: Optional[int],
+        generation: Optional[int],
+        envelope: Any,
+        received_monotonic: float,
+    ) -> None:
+        """Record optional production callback evidence fail-soft."""
+
+        if replica_id is None or generation is None:
+            return
+        tracker = getattr(self, "_public_feed_health", None)
+        if tracker is None:
+            return
+        try:
+            if envelope is None:
+                observations = tracker.observe_invalid_envelope(
+                    replica_id,
+                    generation=generation,
+                    observed_monotonic=received_monotonic,
+                )
+            else:
+                observations = tracker.observe_envelope(
+                    replica_id,
+                    generation=generation,
+                    envelope=envelope,
+                    observed_monotonic=received_monotonic,
+                )
+            self._log_public_feed_observations(observations)
+        except Exception as error:
+            # Observation is deliberately subordinate to the established
+            # parser/dedup/queue path. A health defect cannot drop a ticker.
+            try:
+                self.log_message(
+                    "warning",
+                    self.build_event_log_payload(
+                        "public_feed_observation_failed",
+                        replica_id=replica_id,
+                        generation=generation,
+                        error=str(error),
+                    ),
+                )
+            except Exception:
+                pass
 
     @staticmethod
     def _ticker_products_in_event(event: Dict[str, Any]) -> List[str]:
@@ -301,12 +408,26 @@ class PublicMarketDataComponent:
                 ticker_queue.put_nowait(retained_event)
                 return len(discarded_events), reset_counts
 
-    def on_message(self, msg: str) -> None:
+    def on_message(
+        self,
+        msg: str,
+        *,
+        replica_id: Optional[int] = None,
+        generation: Optional[int] = None,
+    ) -> None:
         """Parse, deduplicate, enrich, and enqueue one public envelope."""
 
         ticker_envelope_received_monotonic = monotonic()
+        envelope_decoded = False
         try:
             json_msg = json.loads(msg)
+            envelope_decoded = True
+            self._observe_public_envelope(
+                replica_id=replica_id,
+                generation=generation,
+                envelope=json_msg,
+                received_monotonic=ticker_envelope_received_monotonic,
+            )
             channel = json_msg.get("channel")
             message_timestamp = json_msg.get("timestamp")
 
@@ -368,6 +489,13 @@ class PublicMarketDataComponent:
                         ),
                     )
         except Exception as error:
+            if not envelope_decoded:
+                self._observe_public_envelope(
+                    replica_id=replica_id,
+                    generation=generation,
+                    envelope=None,
+                    received_monotonic=ticker_envelope_received_monotonic,
+                )
             self.log_message(
                 "error",
                 self.build_event_log_payload(
@@ -508,19 +636,75 @@ class PublicMarketDataComponent:
                         received_monotonic=ticker_received_monotonic,
                     )
 
-    def connect_to_websocket(self) -> None:
+    def connect_to_websocket(self, replica_id: int = 0) -> None:
         """Own one redundant public market-data connection."""
 
-        self._websocket_connection_runner(
-            client_builder=self._websocket_client_builder,
-            products=self.product_ids,
-            channels=self.public_channels,
-            on_open=self.on_open,
-            on_message=self.on_message,
-            shutdown_event=self._shutdown_event,
-            on_connection_closed=self._on_connection_closed,
-            on_disconnect_failed=self._on_disconnect_failed,
-        )
+        callback_state_lock = threading.Lock()
+        generation_ref: Dict[str, Optional[int]] = {"value": None}
+
+        def public_on_open() -> None:
+            with callback_state_lock:
+                tracker = getattr(self, "_public_feed_health", None)
+                generation = (
+                    tracker.begin_generation(
+                        replica_id,
+                        observed_monotonic=monotonic(),
+                    )
+                    if tracker is not None
+                    else 0
+                )
+                generation_ref["value"] = generation
+            self.on_open(replica_id=replica_id, generation=generation)
+
+        def public_on_message(message: str) -> None:
+            with callback_state_lock:
+                generation = generation_ref["value"]
+            self.on_message(
+                message,
+                replica_id=replica_id,
+                generation=generation or 0,
+            )
+
+        def public_on_connection_closed(error: Exception) -> None:
+            with callback_state_lock:
+                generation = generation_ref["value"]
+            normalized_generation = generation or 0
+            self._on_connection_closed(
+                error,
+                replica_id=replica_id,
+                generation=normalized_generation,
+            )
+
+        def public_on_disconnect_failed(error: Exception) -> None:
+            with callback_state_lock:
+                generation = generation_ref["value"]
+            self._on_disconnect_failed(
+                error,
+                replica_id=replica_id,
+                generation=generation or 0,
+            )
+
+        try:
+            self._websocket_connection_runner(
+                client_builder=self._websocket_client_builder,
+                products=self.product_ids,
+                channels=self.public_channels,
+                on_open=public_on_open,
+                on_message=public_on_message,
+                shutdown_event=self._shutdown_event,
+                on_connection_closed=public_on_connection_closed,
+                on_disconnect_failed=public_on_disconnect_failed,
+            )
+        finally:
+            with callback_state_lock:
+                generation = generation_ref["value"]
+            tracker = getattr(self, "_public_feed_health", None)
+            if generation is not None and tracker is not None:
+                tracker.mark_closed(
+                    replica_id,
+                    generation=generation,
+                    observed_monotonic=monotonic(),
+                )
 
     def _commit_startup_activation(
         self,
@@ -628,7 +812,10 @@ class PublicMarketDataComponent:
                             "public_websocket_thread_"
                             f"{connection_index}"
                         ),
-                        target=self.connect_to_websocket,
+                        target=partial(
+                            self.connect_to_websocket,
+                            connection_index,
+                        ),
                     )
 
             self._raise_if_startup_stopped("public worker startup")
@@ -682,6 +869,9 @@ class PublicMarketDataComponent:
             recorder_health = self._market_tick_recorder.snapshot_health()
         except Exception:
             recorder_health = {"available": False}
+        replica_health = self._public_feed_health.snapshot(
+            observed_monotonic=monotonic(),
+        )
         return {
             "started": started,
             "stopping": stopping,
@@ -694,4 +884,5 @@ class PublicMarketDataComponent:
             "alive_threads": sum(thread.is_alive() for thread in threads),
             "queues": queues,
             "recorder": recorder_health,
+            "replica_health": replica_health,
         }

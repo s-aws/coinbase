@@ -79,6 +79,7 @@ reflection_debt = [
 "business.market_data_ports" = "market_data"
 "business.market_metrics" = "market_data"
 "business.market_tick_recorder" = "market_data"
+"business.public_feed_health" = "market_data"
 "business.public_market_data" = "market_data"
 "business.event_processor" = "domain"
 "business.placement_response" = "domain"

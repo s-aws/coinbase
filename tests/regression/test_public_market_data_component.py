@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
+
 from unittest.mock import Mock
 
 import pytest
 
 from business.public_market_data import PublicMarketDataComponent
+from core.enums import PublicFeedReplicaPhase
 
 
 pytestmark = pytest.mark.regression
@@ -61,6 +64,10 @@ def test_start_launches_owned_workers_and_public_fanout() -> None:
         "public_websocket_thread_1",
         "public_websocket_thread_2",
     ]
+    assert [
+        item["target"].args
+        for item in started[-3:]
+    ] == [(0,), (1,), (2,)]
     started[0]["target"]()
     warm_loader.assert_called_once_with()
 
@@ -141,3 +148,129 @@ def test_metrics_and_health_are_detached_component_reads() -> None:
         "started": True,
         "queue_depth": 2,
     }
+    assert health["replica_health"]["configured_replicas"] == 3
+    assert health["replica_health"]["opened_replicas"] == 0
+    assert [
+        replica["replica_id"]
+        for replica in health["replica_health"]["replicas"]
+    ] == [0, 1, 2]
+
+
+def test_replica_gap_observation_does_not_change_ticker_admission() -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+
+    def connection_runner(**callbacks) -> bool:
+        callbacks["on_open"]()
+        for sequence_num, price in ((10, "100"), (12, "101")):
+            callbacks["on_message"](json.dumps({
+                "channel": "ticker",
+                "timestamp": f"2026-11-29T12:00:0{sequence_num - 10}Z",
+                "sequence_num": sequence_num,
+                "events": [{
+                    "type": "update",
+                    "tickers": [{
+                        "product_id": "BTC-USDC",
+                        "price": price,
+                        "best_bid": price,
+                        "best_ask": price,
+                    }],
+                }],
+            }))
+        return False
+
+    component._websocket_connection_runner = connection_runner
+    component.connect_to_websocket(2)
+
+    assert component.event_queue["ticker"].qsize() == 2
+    component._strategy_sink.publish_market_continuity_reset.assert_not_called()
+    replica = component.snapshot_health()["replica_health"]["replicas"][2]
+    assert replica["phase"] == PublicFeedReplicaPhase.CLOSED.value
+    assert replica["generation"] == 1
+    assert replica["last_sequence_num"] == 12
+    assert replica["sequence_gap_count"] == 1
+    assert replica["sequence_missing_count"] == 1
+
+
+def test_sdk_owned_reopen_starts_a_new_replica_generation() -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+
+    def connection_runner(**callbacks) -> bool:
+        callbacks["on_open"]()
+        callbacks["on_message"](json.dumps({
+            "channel": "heartbeats",
+            "sequence_num": 900,
+            "events": [{"heartbeat_counter": "500"}],
+        }))
+        callbacks["on_open"]()
+        callbacks["on_message"](json.dumps({
+            "channel": "heartbeats",
+            "sequence_num": 1,
+            "events": [{"heartbeat_counter": "1"}],
+        }))
+        return False
+
+    component._websocket_connection_runner = connection_runner
+    component.connect_to_websocket(1)
+
+    replica = component.snapshot_health()["replica_health"]["replicas"][1]
+    assert replica["phase"] == PublicFeedReplicaPhase.CLOSED.value
+    assert replica["generation"] == 2
+    assert replica["open_count"] == 2
+    assert replica["last_sequence_num"] == 1
+    assert replica["last_heartbeat_counter"] == 1
+    assert replica["sequence_regression_count"] == 0
+    assert replica["heartbeat_regression_count"] == 0
+
+
+def test_invalid_json_is_observed_without_entering_public_queues() -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+    generation = component._public_feed_health.begin_generation(
+        0,
+        observed_monotonic=1.0,
+    )
+
+    component.on_message(
+        "{not-json",
+        replica_id=0,
+        generation=generation,
+    )
+
+    assert all(queue.empty() for queue in component.event_queue.values())
+    replica = component.snapshot_health()["replica_health"]["replicas"][0]
+    assert replica["invalid_envelope_count"] == 1
+
+
+def test_health_observation_failure_cannot_drop_a_valid_ticker() -> None:
+    component = _component()
+    component.log_message = Mock(
+        name="log_message",
+        side_effect=RuntimeError("logging unavailable"),
+    )
+    component._public_feed_health.observe_envelope = Mock(
+        side_effect=RuntimeError("health unavailable")
+    )
+
+    component.on_message(
+        json.dumps({
+            "channel": "ticker",
+            "timestamp": "2026-11-29T12:00:00Z",
+            "sequence_num": 1,
+            "events": [{
+                "type": "update",
+                "tickers": [{
+                    "product_id": "BTC-USDC",
+                    "price": "100",
+                    "best_bid": "100",
+                    "best_ask": "100",
+                }],
+            }],
+        }),
+        replica_id=0,
+        generation=1,
+    )
+
+    assert component.event_queue["ticker"].qsize() == 1
+    component.log_message.assert_called_once()

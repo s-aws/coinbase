@@ -38,7 +38,7 @@ stage.
 | [Terminal Follow-Up Origination](TERMINAL_FOLLOW_UP_ORIGINATION.md) | `IMPLEMENTED` | Restart-idempotent terminal decisions plus atomic managed-child, flat-lineage, and cancellation-budget commit | Reviewing filled/cancelled follow-up identity, replay, cap concurrency, or recovery |
 | [Operator Console](OPERATOR_CONSOLE.md) | `ACCEPTED` | Stage 1 JSON-RPC and Stage 2A complete bidirectional schema implemented; no remaining stage is active | Reviewing operator UI, protocol, frontend tooling, static delivery, or deployment prerequisites |
 | [Operator Protocol](OPERATOR_PROTOCOL.md) | `IMPLEMENTED` | Stage 1 framing plus Stage 2A method-result/notification contracts and producer validation | Reviewing operator wire framing, method dispatch, identifiers, errors, results, notifications, or backup versions |
-| [Public Market-Data Component](PUBLIC_MARKET_DATA_COMPONENT.md) | `ACCEPTED` | Checklist item 6 complete through implemented Stages 6.1-6.2; Stage 6.3 continuity review remains separately gated | Reviewing public feed ownership, market telemetry, metrics hydration, ticker persistence, or future feed continuity |
+| [Public Market-Data Component](PUBLIC_MARKET_DATA_COMPONENT.md) | `ACCEPTED` | Checklist item 6 complete; observation-only Stage 6.3A implemented, while deduplication Stage 6.3B and aggregate-continuity Stage 6.3C remain separately gated | Reviewing public feed ownership, replica health, market telemetry, metrics hydration, ticker persistence, or future feed continuity |
 
 Read only the task-relevant spec. Do not bulk-load this directory.
 
