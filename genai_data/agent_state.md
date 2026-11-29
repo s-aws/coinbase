@@ -3,6 +3,12 @@
 ## Status
 
 - Last updated (ET): 2026-11-28.
+- Completed documentation objective: Advanced Trade WebSocket user-channel
+  rows are now recorded as provisional cumulative order observations, while
+  REST historical fills are the authoritative exact executions. The current
+  synthetic-delta, terminal-finalization, and one-to-one reconciliation model
+  is explicitly compatibility behavior to replace in the separately gated
+  Execution Core stage 5.4C.4.
 - Completed documentation objective: the reviewed change workflow is now a
   required repository contract for non-trivial investigation, planning,
   approval, implementation, validation, and closeout across sessions.
@@ -91,40 +97,35 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: ordinary FILLED/CANCELLED terminal follow-up origination
-  is restart-idempotent, and successful managed-child creation, flat lineage,
-  applicable cancellation replacement-budget consumption, and the durable
-  source decision are one PostgreSQL transaction.
-- Approval: on 2026-11-28 the operator approved the focused eleven-category
-  plan and the recommendation that a terminal event's first final decision is
-  immutable. Transient inability to decide remains retryable.
-- Approved identity: `(source placement client_order_id, FollowUpKind)`.
-  FILLED and CANCELLED retain independent namespaces; exchange `order_id` is
-  corroborating evidence only.
-- Approved scope: a narrow terminal-follow-up persistence port and typed
-  results; a canonical decision table; atomic hidden-child/lineage/decision
-  commit; atomic cancellation-cap enforcement; exact durable replay; completed
-  root-move replay suppression; removal of the superseded process-local
-  replacement-slot reservation; composition, schema/bootstrap/reset tests,
-  documentation, and repository-graph updates.
-- Explicit non-goals: no replacement partial-fill strategy, no factual
-  execution-progress transaction redesign, no hotpoint durability change, no
-  lifecycle-audit outbox, no UI/API/CLI or exchange protocol change, no exact
-  economic-value duplicate matching, no deployment or destructive database
-  action, and no broad rewrite of ordinary stealth-order creation.
-- Accepted deployment consequence: historical terminal sources cannot be
-  backfilled safely from economic fields or flat child lineage. This change
-  follows the existing fresh-runtime-database deployment contract.
-- Baseline: branch `prod` matches `origin/prod` at `5292e88`; the worktree was
-  clean and the repository-graph check passed before implementation.
-- Validation: the mandatory regression suite passed 1,141 tests with 17
-  skipped. The complete local non-external gate passed 1,924 tests with 17
-  skipped and 11 external tests deselected. Focused recovery and resource-bound
-  coverage passed 19 tests, including durable-claim disposal, duplicate
-  delivery, cancellation pipeline, and restart recovery. Changed-Python
-  compilation and `git diff --check` passed. Repository-graph build/check
-  reported 456 files, 8,840 symbols, 1,572 indexed tests, and 197 semantic
-  records with no parse findings, fatal errors, or mismatches.
+- Completed objective: make the approved Advanced Trade WebSocket/REST
+  execution authority boundary durable in living documentation, the Execution
+  Core design, workflow state, and repository-graph evidence.
+- Approval: on 2026-11-28 the operator approved recording historical snapshot
+  behavior without depending on it: cumulative order updates may arrive after
+  a zero-remaining terminal update; snapshots converge state but may include
+  recent terminal orders or open orders only; REST historical fills cover
+  absent exact executions.
+- Approved boundary: WebSocket user-channel rows are provisional cumulative
+  order observations, not individual fills. Terminal lifecycle state is not a
+  fill-completeness barrier. Advanced Trade REST historical fills are the
+  authoritative exact executions. Coinbase FIX is unavailable and out of
+  scope.
+- Scope: documentation and curated/generated repository-graph reconciliation
+  only. Record why the current synthetic delta, terminal-finalization, and
+  one-to-one mismatch model cannot be preserved in stage 5.4C.4.
+- Explicit non-goals: no source, schema, test, runtime, REST polling,
+  reconciliation, follow-up timing, hotpoint, UI/API/CLI, deployment, database,
+  exchange, or destructive change. No stage 5.4C.4 implementation is approved.
+- Baseline: branch `prod` matches `origin/prod` at `1c0ff48b`; the worktree was
+  clean and the repository-graph check passed before documentation changes.
+- Next gate: a focused eleven-category stage 5.4C.4 plan and separate operator
+  implementation approval. The plan must define observation merging,
+  late-terminal handling, idempotent REST import/retry completeness, consumer
+  barriers, table transition, and restart behavior.
+- Validation: `./scripts/run_tests.sh` passed with 1,924 passed, 17 skipped,
+  and 11 deselected; the final repository-graph build/check passed with 456
+  files, 8,842 symbols, 1,572 tests, and 198 semantic records; and
+  `git diff --check` passed.
 
 ## Completed Automation Checklist
 
@@ -225,8 +226,9 @@ operator approval before code changes.
    query, and removes the dead duplicate bridge reveal-audit path. Stage
    5.4C.3 injects required engine parent/flat-lineage persistence, reuses that
    adapter, and removes the invalid adoption and dead `order_child` probe/tool
-   surfaces. The incomplete partial-fill strategy is now retired while factual
-   fill evidence remains. The durable terminal-follow-up-origination checkpoint
+   surfaces. The incomplete partial-fill strategy is now retired while
+   compatibility observation and audit evidence remain. The durable
+   terminal-follow-up-origination checkpoint
    adds the required typed persistence capability and immutable source-kind
    decision, with atomic managed-child/flat-lineage/cancellation-cap commit and
    disposable process claims. Factual progress redesign, hotpoint, and
@@ -312,8 +314,9 @@ approval; completed items record their separately approved repairs:
   repository-graph build/check all passed.
 - Partial-fill retirement removes the incomplete allocator/origination policy,
   its public and persisted configuration, strategy events, UI controls, and
-  feature-only tests while retaining factual cumulative-fill, fill-ledger, and
-  match-audit behavior. The reduced compatibility watermark remains explicitly
+  feature-only tests while retaining compatibility cumulative-observation,
+  synthetic fill-ledger, and match-audit behavior. The reduced compatibility
+  watermark remains explicitly
   non-durable across all decomposition fields. The complete local non-external
   gate passed 1,918 tests with 17 skipped and 11 external tests deselected.
   Python compilation and `git diff --check` passed. Repository-graph

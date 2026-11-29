@@ -30,7 +30,7 @@ Used for:
   (`order_parent.execution_owner_client_order_id`).
 - in-memory orderbook keys (`OrderBook._orders`, parent/child maps).
 - process-local follow-up claims and durable terminal-decision identity.
-- factual execution progress (`partial_fill_progress.client_order_id`, legacy name).
+- compatibility execution observations (`partial_fill_progress.client_order_id`, legacy name).
 - fill-ledger derived key lineage (`FillLedger.client_order_id`).
 - dashboard-level order references.
 

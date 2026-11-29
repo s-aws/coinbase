@@ -47,7 +47,9 @@ This is a multithreaded Coinbase trading engine with:
 - Stealth orders with condition-based reveal, anchor repricing/rearm, manual Rehide, intentional Cancel, and move-revealed flows.
 - Runtime lifecycle control (`STARTING`, `RUNNING`, transitional `PAUSING`, `PAUSED`, `DRAINING`, `STOPPED`) via `core/runtime_controller.py`.
 - Startup and periodic reconciliation against exchange truth (`core/startup_reconciler.py`, `core/periodic_reconciler.py`).
-- Fill ledger + cross-source fill reconciliation (`business/fill_ledger.py`, `business/fill_reconciler.py`).
+- Compatibility WebSocket-derived fill ledger plus REST comparison
+  (`business/fill_ledger.py`, `business/fill_reconciler.py`); exact REST fill
+  import and authoritative execution progress remain pending stage 5.4C.4.
 - Versioned dashboard JSON-RPC adapter (`dashboard_server.py` and
   `operator_api/`) over the typed Execution Core, with complete method
   param/result and notification schemas plus method-correlated producer

@@ -31,7 +31,9 @@ Common buckets:
 
 - Parent/child + statuses: `order_parent` and in-memory orderbook maps
 - Stealth state: `stealth_orders` + lifecycle/reveal history tables
-- Fill truth: `fill_ledger` + REST historical fills
+- Exact fill truth: REST historical fills. Current `fill_ledger` rows with
+  `WS_DERIVED` status are synthetic cumulative-observation deltas, not
+  authoritative individual executions.
 - Ownership evidence: `order_event_stream` submission rows
 - Terminal follow-up outcome: `terminal_follow_up_decisions`, joined by source
   placement `client_order_id` and `FollowUpKind`
@@ -92,7 +94,7 @@ validation:
   - `process_user_order`
   - `_ensure_order_parent_row_exists`
   - follow-up creation/claim paths
-  - cumulative-fill delta and factual progress handling
+  - cumulative-observation delta and compatibility progress handling
 
 - `core/stealth_order_manager.py`
   - `build_reveal_execution_plan`

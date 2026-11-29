@@ -26,7 +26,7 @@ an explicit user request.
 | [test_fee_regime_adaptation.py](unit/test_fee_regime_adaptation.py) | 7 | Unit tests for adaptive fee and target-movement regime integration. |
 | [test_fill_ledger_append_derived.py](unit/test_fill_ledger_append_derived.py) | 5 | Unit tests for FillLedgerRepository.append_derived_fill. |
 | [test_fill_ledger_persistence_adapter.py](unit/test_fill_ledger_persistence_adapter.py) | 4 | Contracts for the concrete fill-ledger persistence adapter. |
-| [test_fill_reconciler.py](unit/test_fill_reconciler.py) | 8 | Unit tests for FillReconciler — Step 5 of the WS-derived-fill design plan. |
+| [test_fill_reconciler.py](unit/test_fill_reconciler.py) | 8 | Unit tests for retained synthetic WS-row/REST matching; this compatibility reconciler does not import REST-only fills. |
 | [test_filled_followup_dedup.py](unit/test_filled_followup_dedup.py) | 1 | Unit test proving duplicate FILLED events do not create duplicate follow-up orders. |
 | [test_generate_order_ladder_random.py](unit/test_generate_order_ladder_random.py) | 15 | Unit tests for genai_tools.generate_order_ladder random expansion. |
 | [test_models.py](unit/test_models.py) | 19 | Unit tests for data models and state management. |

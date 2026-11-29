@@ -84,8 +84,8 @@ existing registries, including best-effort stealth lifecycle auditing.
   projection failures are logged and cannot rewrite the terminal response.
 2. **Domain Layer**
 - `OrderEngine` handles flat parent/child cache hydration, placement-to-execution
-  status projection, terminal follow-up creation, factual cumulative-fill
-  progress, and ownership classification. Runtime/operator publication goes through its injected
+  status projection, terminal follow-up creation, compatibility cumulative
+  order progress, and ownership classification. Runtime/operator publication goes through its injected
   projection sink rather than a reverse import of `dashboard_server.py`.
 - `StealthOrderManager` handles stealth creation, condition checks, reveal, repricing/rearm, manual Rehide, intentional cancellation, and move-revealed execution.
 
@@ -247,7 +247,7 @@ disabled. This boundary proves that every required, non-fail-soft
 `Thread.start()` call and
 the synchronous initial fee-refresh attempt returned. It does not prove that
 the fail-soft market-tick/hotpoint workers started, that parent/child or legacy
-factual-progress hydration completed without a swallowed error, that either
+compatibility-progress hydration completed without a swallowed error, that either
 filtered fee request succeeded, that websocket connection/subscription
 completed, that a first Coinbase snapshot arrived, or that metrics warm-load
 finished.
@@ -429,15 +429,26 @@ pause either wins first or the already-admitted action drains as existing work.
    `process_user_order`.
 5. `process_user_order` normalizes payload and resolves ownership. Parent-row
    existence is ensured before delta persistence paths.
-6. `OrderProgressTracker` computes per-snapshot deltas. Delta fan-out:
-- `fill_ledger` append (`WS_DERIVED` rows) through the injected persistence port
+6. `OrderProgressTracker` computes compatibility deltas from cumulative order
+   observations. Delta fan-out:
+- synthetic `fill_ledger` append (`WS_DERIVED` rows) through the injected
+  persistence port
 - `order_match_audit` append
-- factual progress-watermark persistence
+- compatibility progress-watermark persistence
 7. `FILLED`/`CANCELLED` use their canonical handlers. `EXPIRED` is terminal
    cleanup only: exact status persistence/dashboard publication, progress
    finalization, and in-memory eviction without filled/cancelled replacement
    handling.
 8. Dashboard state/log broadcast updates.
+
+The WebSocket path above is current implementation evidence, not an
+authoritative fill model. User-channel rows are eventually consistent order
+projections, terminal status is not an end-of-stream barrier, and snapshots
+cannot reconstruct individual executions. The current terminal cleanup and
+synthetic one-row-per-observed-delta reconciliation are known faults. REST
+historical fills remain authoritative for exact execution identity, size,
+price, fees, and time; stage 5.4C.4 must replace the compatibility model before
+moving it behind another persistence boundary.
 
 ### 2. Stealth Lifecycle Flow
 
@@ -516,7 +527,7 @@ pause either wins first or the already-admitted action drains as existing work.
 
 Stealth status is operational state, not display-only metadata:
 - Exchange `OrderStatus.CANCELLED` and logical `StealthOrderStatus.CANCELLED` are different facts. Rehide/reprice consumes a confirmed zero-fill cancellation into `HIDDEN`; an external cancellation keeps the configured replacement behavior. Intentional project cancellation instead persists the logical stop and `operator_cancel_requested_at` before requesting withdrawal, superseding any rehide with `pending_rearm.return_to_hidden=false`. It retains live identifiers until authenticated terminal truth, using the same restart/reconciliation path.
-- Follow-up admission is serialized with intentional cancellation under the source SID action lock, followed by the existing new-SID creation lock. The shared stop predicate also guards hotpoint origination; fill ledger/progress/execution recording continues. A fill can change the factual outcome to `EXECUTED` without removing the durable stop. Existing children are not retroactively cancelled. The first committed action wins the cancellation/creation race.
+- Follow-up admission is serialized with intentional cancellation under the source SID action lock, followed by the existing new-SID creation lock. The shared stop predicate also guards hotpoint origination; compatibility ledger/progress/audit recording continues. Authoritative execution can change the outcome to `EXECUTED` without removing the durable stop. Existing children are not retroactively cancelled. The first committed action wins the cancellation/creation race.
 - Ordinary `FILLED` and `CANCELLED` origination records one immutable final
   decision per `(source placement client_order_id, FollowUpKind)` in
   `terminal_follow_up_decisions`. Successful managed origination locks and
@@ -538,7 +549,7 @@ Stealth status is operational state, not display-only metadata:
   accepted-placement index when that runtime evidence is available. A missing
   index does not block a pre-REST race. A failed guard retains exact placement
   truth where possible, pauses the runtime, and suppresses normal and hotpoint
-  origination while factual fill/audit ingestion continues. Rearm
+  origination while compatibility observation/audit ingestion continues. Rearm
   uses the same operation with distinct placement/logical statuses.
 - `anchor_repricing_state_json.pending_rearm` identifies one persisted cancellation awaiting authenticated exchange truth. It records both the internal placement `client_order_id` and source exchange `order_id`; `return_to_hidden` selects rearm (`true`, also the legacy default when absent) versus terminal cancellation (`false`). The matching placement `client_order_id` on an authenticated terminal event is the idempotency boundary.
 - `ERROR` means exchange placement was rejected or acceptance could not be
@@ -569,6 +580,10 @@ Missed-fill audit:
 - Compare against `fill_ledger.exchange_entry_id`.
 - Suppress false positives for pending WS-derived rows.
 - Partition owned vs unowned fills via `order_event_stream` `order_submitted` + `rest_submit` evidence.
+
+This audit detects gaps but does not currently import REST-only fills. The
+separate `FillReconciler` also assumes a one-to-one match with synthetic
+WebSocket rows and flags mismatches rather than repairing them.
 
 ## Persistence Architecture
 

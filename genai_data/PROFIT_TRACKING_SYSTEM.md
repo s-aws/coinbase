@@ -37,12 +37,15 @@ an opening fill fee-free.
 
 ## Fill accounting
 
-`business/order_progress.py` derives cumulative-quantity/value/fee deltas and
-UUID5 `derived_trade_key` values per internal `client_order_id`.
-`business/fill_ledger.py` appends WS_DERIVED rows; `business/fill_reconciler.py`
-uses owned REST historical fills to stamp exchange trade/entry IDs and
-RECONCILED evidence. Submission ownership comes from
-`order_event_stream` order_submitted/rest_submit rows.
+`business/order_progress.py` derives compatibility cumulative-quantity,
+value, and fee deltas plus UUID5 `derived_trade_key` values per internal
+`client_order_id`. `business/fill_ledger.py` appends synthetic `WS_DERIVED`
+rows. `business/fill_reconciler.py` tries to pair each such row with one owned
+REST historical fill and stamps matched exchange trade/entry IDs; it flags but
+does not import REST-only fills. These mechanics are not authoritative fill
+accounting. REST historical fills are the authority for exact executions, and
+stage 5.4C.4 must replace the compatibility model. Submission ownership comes
+from `order_event_stream` `order_submitted`/`rest_submit` rows.
 
 Lot helpers in `business/position_lot.py`, `business/lot_builder.py`, and
 `business/post_fill_hook.py` support lot accounting. Follow current callers and

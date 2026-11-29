@@ -23,8 +23,9 @@ Use it to find the single canonical behavior path before editing.
 - Execution persistence, projection, and hook capability contracts:
   `core/execution_ports.py`
 - Concrete execution persistence adapter: `database/execution_persistence.py`
-- Fill ledger + reconciliation: `business/fill_ledger.py`, `business/fill_reconciler.py`
-- Per-snapshot fill progress deltas: `business/order_progress.py`
+- Compatibility fill ledger + reconciliation: `business/fill_ledger.py`,
+  `business/fill_reconciler.py`
+- Per-observation cumulative progress deltas: `business/order_progress.py`
 - Size/profit/price calculation helpers: `calculation/*`
 - Cross-venue signal aggregation: `market_intel/*`
 - Enforced module zones and architectural debt budget:
@@ -135,7 +136,7 @@ Responsibilities:
   validation, and last-known-good retention on invalid snapshots
 - atomic exact-placement plus durable execution-owner status projection, with
   lineage/self-ownership guards and accepted-index cross-checking; failed guards
-  pause and suppress origination without suppressing factual fill/audit ingest
+  pause and suppress origination without suppressing compatibility observation/audit ingest
 - durable first-decision handling for filled/cancelled terminal paths, with
   exact replay and post-commit cache hydration
 - fill progress delta ingestion and persistence fan-out
@@ -334,15 +335,17 @@ The heap is disposable derived state, never lifecycle truth.
   reveal/anchor policy materialization.
 
 ### Fill and Reconciliation
-- `business/order_progress.py`: per-order cumulative watermark and delta derivation.
-- `business/fill_ledger.py`: append-only fill ledger repository. It consumes
-  `FillLedgerPersistence`, contains no SQL, and owns duplicate-success plus
-  fail-soft query/insert policy.
+- `business/order_progress.py`: per-order cumulative-observation watermark and
+  compatibility delta derivation. A delta is not proof of an individual fill.
+- `business/fill_ledger.py`: append-only compatibility fill-ledger repository.
+  It consumes `FillLedgerPersistence`, contains no SQL, and owns
+  duplicate-success plus fail-soft query/insert policy.
 - `business/order_event_stream.py`: synchronous best-effort audit publisher. It
   consumes `OrderEventStreamPersistence`, contains no database import, and
   preserves independent event, lifecycle-history, snapshot, and latest-marker
   writes through existing hooks.
-- `business/fill_reconciler.py`: WS-derived vs REST fill matching and status stamping.
+- `business/fill_reconciler.py`: synthetic WS-derived vs REST fill matching and
+  status stamping. It does not import unmatched authoritative REST fills.
 
 ### Order Lifecycle and Strategy
 - `business/event_processor.py`

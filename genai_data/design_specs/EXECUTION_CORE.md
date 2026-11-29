@@ -5,7 +5,7 @@
 | Status | `ACCEPTED` |
 | Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.3 approved 2026-11-28; stages 5.4C.4-5.6 require separate approval |
 | Checklist or objective | Modular-monolith boundary checklist item 5 |
-| Last evidence review | 2026-11-28, durable terminal-follow-up checkpoint implemented from base `5292e88`; closeout validation pending |
+| Last evidence review | 2026-11-28, factual-progress authority boundary reviewed after terminal follow-up checkpoint `1c0ff48b` |
 | Implementation | Stages 5.1-5.4C.3 implemented and validated; incomplete partial-fill strategy retired; durable terminal-follow-up checkpoint implemented separately; stages 5.4C.4-5.6 not started |
 
 > This spec records the accepted item-5 design. Current behavior is established
@@ -41,9 +41,9 @@ rules.
 - `OrderEngine` owns exchange event processing, fills, follow-ups, and
   parent/child execution behavior. Stages 5.3 and 5.4C.3 remove its dashboard,
   integration-registry, and parent/lineage database-module capabilities. The
-  incomplete partial-fill strategy is now retired while factual cumulative-fill
-  accounting remains; hotpoint helpers and the external WebSocket
-  implementation remain for later stages.
+  incomplete partial-fill strategy is now retired while compatibility
+  cumulative-observation accounting remains; hotpoint helpers and the external
+  WebSocket implementation remain for later stages.
 - `RuntimeController.track_admitted_inflight` provides the atomic
   admission-and-registration boundary. Stage 5.2 routes all six supported
   dashboard-originating strategy commands through it under one application
@@ -335,7 +335,7 @@ stage deliberately adds no transaction, outbox, retry, or durability claim.
 
 `main.py` passes the same concrete adapter as both the fill-ledger and event
 stream capability. Runtime storage initialization still includes reveal-history
-and the legacy-named factual progress helper even though their ownership is
+and the legacy-named compatibility progress helper even though their ownership is
 broader than the publisher; removing that compatibility coupling requires the
 reviewed execution-progress/startup redesign.
 
@@ -396,9 +396,10 @@ structural guard; plural audit history still contains both row types.
 
 Status: stages 5.4C.1-5.4C.3 implemented; stages 5.4C.4-5.4C.5 require
 separate operator approval. The prerequisite review retired the incomplete
-partial-fill strategy while retaining factual progress accounting. A
-durability fault exposed during 5.4C.3 and the incomplete compatibility
-watermark both require explicit design decisions before 5.4C.4.
+partial-fill strategy. The retained cumulative-progress path is now classified
+as compatibility behavior rather than factual fill accounting: it derives
+synthetic rows from eventually consistent order observations and cannot be
+moved unchanged behind a persistence port.
 
 Define narrow manager and engine persistence protocols, move their raw SQL and
 module-shaped database access behind the retained database implementation.
@@ -413,9 +414,10 @@ split the work by owner and failure policy:
 3. Move engine parent/lineage persistence behind a typed capability after a
    focused decision on the unused adoption path and ineffective dynamic child
    duplicate probe. Implemented.
-4. Design factual execution-progress durability, then move progress and
-   match-audit persistence behind a dedicated capability. Do not restore the
-   retired strategy or preserve its ordering as an accidental requirement.
+4. Replace the WebSocket-observation/authoritative-fill model, then move the
+   resulting progress and audit persistence behind dedicated capabilities. Do
+   not restore the retired strategy, preserve synthetic per-match assumptions,
+   or make their write ordering an accidental requirement.
 5. Move optional hotpoint persistence behind its own capability and retire the
    remaining engine-to-database import debt.
 
@@ -490,15 +492,16 @@ parse findings, fatal errors, or mismatches.
 Partial-fill retirement prerequisite (2026-11-28): the incomplete Python
 follow-up strategy and its public configuration are removed. This includes its
 carry/minimum-size allocation state, child factory, parent policy column,
-strategy-specific events, UI/operator fields, and feature tests. The factual
-cumulative-delta tracker, fill-ledger write, match audit, and terminal progress
-cleanup remain. The `partial_fill_progress` name is retained temporarily for a
-reduced compatibility watermark and does not represent an active strategy.
+strategy-specific events, UI/operator fields, and feature tests. The
+compatibility cumulative-delta tracker, synthetic fill-ledger write, match
+audit, and terminal progress cleanup remain. The `partial_fill_progress` name
+is retained temporarily for a reduced compatibility watermark and does not
+represent an active strategy.
 This prerequisite does not authorize stage 5.4C.4 or a replacement partial-fill
 feature. Terminal origination durability is now resolved by the separately
 approved `TERMINAL_FOLLOW_UP_ORIGINATION.md` design. Stage 5.4C.4 remains
-blocked on the documented factual-progress decomposition fields and its own
-reviewed design and approval.
+blocked on replacing the documented observation/fill conflation and its own
+reviewed plan and approval.
 Validation passed Python compilation, `git diff --check`, and the complete local
 non-external gate with 1,918 passed, 17 skipped, and 11 external tests
 deselected. Repository-graph build/check passed at 454 files, 8,760 symbols,
@@ -514,6 +517,35 @@ commit in one PostgreSQL transaction. `ClaimLedger` remains only a disposable
 same-process guard. See `TERMINAL_FOLLOW_UP_ORIGINATION.md` for the reviewed
 failure, replay, and non-goal contract. This checkpoint does not authorize or
 implement factual-progress stage 5.4C.4.
+
+##### 5.4C.4 Approved investigation boundary
+
+Advanced Trade user-channel order messages carry cumulative projections rather
+than individual fill identity. Delivery is not guaranteed, terminal status is
+not an end-of-stream barrier, and a later order update may advance cumulative
+fields after an earlier update reported zero remaining quantity. Subscription
+snapshots are convergence evidence, not historical fill replay; recovery must
+not depend on whether Coinbase includes recent terminal orders. Advanced Trade
+REST historical fills are the authoritative source for exact executions. FIX
+is unavailable to the operator and is not a proposed migration target.
+
+Current implementation evidence contradicts that boundary in three places:
+`OrderProgressTracker` names cumulative deltas as matches and prices them from
+the cumulative average, terminal routing immediately deletes the watermark,
+and `FillReconciler` requires one synthetic row per REST fill while refusing to
+import REST-only fills. The existing path also retains the separately recorded
+restart-field and memory-before-durability faults. Merely adding fields,
+transactions, or a persistence port is rejected because it would preserve an
+invalid fill decomposition.
+
+This investigation result is accepted design input, not implementation
+approval. A separately approved 5.4C.4 plan must cover observation merge and
+late-terminal semantics, idempotent REST fill import and retry/completeness
+evidence, transition of existing ledger/audit/progress tables, price-sensitive
+consumer barriers, restart and duplicate recovery, and integration with the
+immutable terminal-follow-up decision. It must keep `client_order_id` as the
+internal placement identity and confine exchange `order_id`, trade ID, and
+entry ID to exchange evidence and adapter boundaries.
 
 ### 5.5 WebSocket factory
 

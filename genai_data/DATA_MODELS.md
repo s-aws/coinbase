@@ -323,7 +323,8 @@ reader and remains visible in plural audit history.
 Move-revealed audit table for stealth orders.
 
 ### `fill_ledger`
-Append-only fill ledger.
+Append-only compatibility ledger. `WS_DERIVED` rows are synthetic deltas from
+cumulative order observations and are not authoritative individual fills.
 
 Key id columns:
 - `derived_trade_key` (unique WS-derived idempotency key)
@@ -331,15 +332,17 @@ Key id columns:
 - `reconciliation_status` (`WS_DERIVED`, `RECONCILED`, `MISMATCH`)
 
 ### `order_match_audit`
-Per-snapshot derived-counter audit rows for websocket order progress.
+Per-observation derived-counter audit rows for WebSocket order progress.
 
 ### `order_event_stream`
 Normalized event timeline across placement, status changes, triggers, and hooks.
 
 ### `partial_fill_progress`
-Legacy-named factual per-order execution watermark. It does not enable a
-partial-fill follow-up strategy and is not yet fully restart-safe because the
-durable row omits value, fee, and snapshot-sequence decomposition fields.
+Legacy-named compatibility watermark for cumulative order observations. It
+does not enable a partial-fill follow-up strategy, does not prove fill
+completeness, and is not fully restart-safe because the durable row omits
+value, fee, and snapshot-sequence decomposition fields. Current terminal
+cleanup also prevents it from safely absorbing later cumulative updates.
 
 ## Analytics Support Tables
 
