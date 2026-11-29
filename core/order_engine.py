@@ -27,7 +27,7 @@ Example: initialize and run
     >>> engine = OrderEngine(
     ...     orderbook=ORDERBOOK,
     ...     parent_persistence=PARENT_PERSISTENCE,
-    ...     fill_ledger_persistence=FILL_LEDGER_PERSISTENCE,
+    ...     execution_reconciliation_persistence=EXECUTION_PERSISTENCE,
     ...     event_stream_persistence=EVENT_STREAM_PERSISTENCE,
     ...     cancelled_move_persistence=CANCELLED_MOVE_PERSISTENCE,
     ...     subscription=Subscription,
@@ -60,6 +60,7 @@ import threading
 import uuid
 from contextlib import nullcontext
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from time import monotonic, sleep
 from queue import Queue, Full, Empty
 from copy import deepcopy
@@ -83,6 +84,8 @@ from core.constants import DEFAULT_MAX_ORDER_REPLACEMENT, get_local_now
 from core.enums import (
     ChannelType,
     EngineState,
+    ExecutionObservationSource,
+    ExecutionReconciliationReason,
     EventSourceChannel,
     EventStreamType,
     FollowUpKind,
@@ -119,13 +122,13 @@ from calculation.resolver import (
 )
 from calculation.formatter import safe_float
 from bridges.event_bridge import EventBridge
-from business.order_progress import OrderProgressTracker, OrderSnapshotDelta
+from business.execution_reconciliation import ExecutionReconciler
 from core.execution_ports import (
     CancelledOrderMovePersistence,
     EngineParentPersistence,
+    ExecutionReconciliationPersistence,
     ExecutionProjectionSink,
     FillEventHooks,
-    FillLedgerPersistence,
     NO_OP_EXECUTION_PROJECTION_SINK,
     NO_OP_FILL_EVENT_HOOKS,
     NO_OP_ORDER_PLACEMENT_HOOKS,
@@ -138,6 +141,10 @@ from core.execution_ports import (
     WebSocketHooks,
 )
 from core.models import (
+    AuthoritativeExecutionSummary,
+    AuthoritativeFill,
+    OrderExecutionObservation,
+    OrderObservationMetadata,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
 )
@@ -167,6 +174,10 @@ class OrderEngineRestClient(Protocol):
     def cancel_orders(self, *, order_ids: list[str]) -> Any: ...
 
     def limit_order_gtc(self, **kwargs) -> Any: ...
+
+    def get_order(self, order_id: str) -> Any: ...
+
+    def list_fills(self, **kwargs) -> Any: ...
 
 
 # Market-tick persistence (optional - degrades to no-op if module fails to
@@ -230,7 +241,7 @@ class OrderEngine:
         >>> engine = OrderEngine(
         ...     orderbook=ORDERBOOK,
         ...     parent_persistence=PARENT_PERSISTENCE,
-        ...     fill_ledger_persistence=FILL_LEDGER_PERSISTENCE,
+    ...     execution_reconciliation_persistence=EXECUTION_PERSISTENCE,
         ...     event_stream_persistence=EVENT_STREAM_PERSISTENCE,
         ...     cancelled_move_persistence=CANCELLED_MOVE_PERSISTENCE,
         ...     subscription=Subscription,
@@ -262,7 +273,7 @@ class OrderEngine:
         self,
         orderbook,
         parent_persistence: EngineParentPersistence,
-        fill_ledger_persistence: FillLedgerPersistence,
+        execution_reconciliation_persistence: ExecutionReconciliationPersistence,
         event_stream_persistence: OrderEventStreamPersistence,
         cancelled_move_persistence: CancelledOrderMovePersistence,
         terminal_follow_up_persistence: TerminalFollowUpPersistence,
@@ -289,7 +300,8 @@ class OrderEngine:
         Args:
             orderbook: OrderBook instance for state tracking.
             parent_persistence: Parent-row and flat-lineage persistence capability.
-            fill_ledger_persistence: Narrow fill-ledger persistence capability.
+            execution_reconciliation_persistence: Required exact execution,
+                fill-ledger, observation, retry, and recovery capability.
             event_stream_persistence: Best-effort event audit persistence.
             cancelled_move_persistence: Required cancelled-parent move persistence.
             terminal_follow_up_persistence: Durable terminal-decision and
@@ -312,6 +324,13 @@ class OrderEngine:
         """
         self.orderbook = orderbook
         self.parent_persistence = parent_persistence
+        if execution_reconciliation_persistence is None:
+            raise ValueError(
+                "OrderEngine requires execution reconciliation persistence"
+            )
+        self.execution_reconciliation_persistence = (
+            execution_reconciliation_persistence
+        )
         self.cancelled_move_persistence = cancelled_move_persistence
         self.terminal_follow_up_persistence = terminal_follow_up_persistence
         self.subscription = subscription
@@ -385,20 +404,9 @@ class OrderEngine:
         self._snapshot_drift_last_signature: Dict[str, tuple] = {}
         self._snapshot_drift_emit_lock = threading.Lock()
 
-        # Per-COID serialization for the parent-assurance + progress-ingest
-        # critical section. Two direct or queued callers can otherwise race
-        # for the same brand-new external
-        # COID:
-        #   T_A: cache miss â†’ resolve_parent_client_order_id populates
-        #        ``orderbook.parent_order_ids`` BEFORE the DB INSERT
-        #        commits.
-        #   T_B: cache check passes (T_A's in-memory write) â†’ skips
-        #        ensure â†’ calls _process_ws_order_delta â†’
-        #        upsert_partial_fill_progress fails with FK violation
-        #        because T_A's INSERT hasn't committed yet.
-        # The keyed user-order dispatcher owns full lifecycle FIFO in
-        # production. This narrow lock protects only the FK-dependent write
-        # pair for direct/synthetic compatibility callers as well.
+        # Per-COID serialization for parent assurance plus required durable
+        # observation merge. The keyed user-order dispatcher owns production
+        # FIFO; this lock also protects direct test/integration callers.
         self._coid_handler_locks: WeakValueDictionary[str, threading.Lock] = (
             WeakValueDictionary()
         )
@@ -484,27 +492,10 @@ class OrderEngine:
             orderbook=self.orderbook,
         )
 
-        # Lot Tracking Integration: Initialize fill ledger and hook registry
-        self.fill_repo = None
+        # Exact fill notifications are post-commit only. Register the default
+        # logger before the event-stream subscriber to retain callback order.
         self.event_stream_publisher = None
-        try:
-            from business.post_fill_hook import initialize_fill_ledger
-
-            self.fill_repo = initialize_fill_ledger(fill_ledger_persistence)
-            # The default logger is registered before the event-stream
-            # subscriber, preserving the established callback order.
-            self._register_default_fill_hook()
-        except Exception as e:
-            # Log but don't fail - lot tracking is optional.
-            self.log_message("warning", f"Failed to initialize fill ledger: {e}")
-
-        # Single source of truth for factual per-order WS-derived progress.
-        # It owns the cumulative-counter watermark used to derive per-match
-        # fill-ledger rows; strategy allocation is intentionally separate.
-        # Hydrated at startup via ``_hydrate_order_progress_tracker_from_db``.
-        self.order_progress_tracker = OrderProgressTracker(
-            parent_resolver=lambda coid: self.get_parent_of_child(coid) or coid,
-        )
+        self._register_default_fill_hook()
 
         # Reconstructive timeline event stream integration via existing hooks.
         self._initialize_event_stream_integration(event_stream_persistence)
@@ -515,6 +506,18 @@ class OrderEngine:
         # `order_parent` rows in `start_background_threads`). Sweeper is
         # daemon-thread, also started in `start_background_threads`.
         self._initialize_hotpoint_subsystem()
+
+        self.execution_reconciler = ExecutionReconciler(
+            persistence=self.execution_reconciliation_persistence,
+            rest_client=self.rest_client,
+            on_fill_committed=self._on_authoritative_fill_committed,
+            on_execution_converged=self._on_authoritative_execution_converged,
+            product_metadata_reader=lambda product_id: dict(
+                self.orderbook.product.get(product_id, {})
+            ),
+            request_pause=get_runtime_controller().request_pause,
+            log_callback=self.log_message,
+        )
 
         self.websocket_events = {
             WebSocketEventType.SNAPSHOT.name: {
@@ -714,17 +717,16 @@ class OrderEngine:
                 f"[HOTPOINT] Background init failed: {type(e).__name__}: {e}",
             )
 
-    def _maybe_dispatch_hotpoint(self, delta) -> None:
-        """Feed a fresh fill into the hotpoint detector and place if triggered.
+    def _maybe_dispatch_hotpoint(self, fill: AuthoritativeFill) -> None:
+        """Feed one newly committed exact REST fill into Hotpoint.
 
-        Called from :meth:`_process_ws_order_delta` AFTER the per-match fill
-        ledger row has been recorded. Silently no-ops if:
+        Silently no-ops if:
 
           * The hotpoint subsystem failed to initialise.
           * The fill came from an order whose parent does NOT have
             ``enable_hotpoint_replication=TRUE`` (lookup via the orderbook
             cache, falling back to a single DB read).
-          * ``delta.derived_price`` is non-positive.
+          * the exact fill price is non-positive.
 
         All errors are caught and logged. This method MUST NEVER raise into
         the WS pipeline.
@@ -735,14 +737,12 @@ class OrderEngine:
             policy = self._hotpoint_policy
             if not (detector and rate_limiter and policy):
                 return
-            if not delta.is_new_match:
-                return
-            if delta.derived_price is None or delta.derived_price <= 0.0:
+            if fill.price <= 0:
                 return
 
             # Opt-in gate: only fills from parents flagged
             # ``enable_hotpoint_replication=TRUE`` count toward triggers.
-            parent_root = self.get_parent_of_child(delta.client_order_id) or delta.client_order_id
+            parent_root = fill.root_client_order_id
             if not self._get_parent_enable_hotpoint_replication(parent_root):
                 return
 
@@ -751,7 +751,7 @@ class OrderEngine:
             # between this check and the exchange side effect.
             source_order = (
                 self.stealth_order_bridge.stealth_manager
-                .find_stealth_order_by_placed_order_id(delta.client_order_id)
+                .find_stealth_order_by_placed_order_id(fill.client_order_id)
                 if self.stealth_order_bridge else None
             )
             source_guard = (
@@ -765,9 +765,9 @@ class OrderEngine:
                     if not allowed:
                         return
                     event = detector.record_fill(
-                        product_id=delta.product_id,
-                        side=delta.side,
-                        fill_price=float(delta.derived_price),
+                        product_id=fill.product_id,
+                        side=fill.side.value,
+                        fill_price=float(fill.price),
                     )
                     if event is None:
                         return
@@ -775,7 +775,7 @@ class OrderEngine:
                     from business.hotpoint_placer import place_hotpoint_order
                     from database.order import insert_order_parent
 
-                    product_meta = self.orderbook.product.get(delta.product_id, {})
+                    product_meta = self.orderbook.product.get(fill.product_id, {})
                     # Runtime admission still atomically owns the REST action.
                     with get_runtime_controller().track_admitted_inflight(
                         INFLIGHT_REST_PLACE
@@ -787,6 +787,13 @@ class OrderEngine:
                             policy=policy,
                             rest_client=self.rest_client,
                             insert_order_parent_fn=insert_order_parent,
+                            record_accepted_execution_fn=(
+                                self.execution_reconciliation_persistence
+                                .record_accepted_execution
+                            ),
+                            request_pause_callback=(
+                                get_runtime_controller().request_pause
+                            ),
                             log_callback=self.log_message,
                         )
             except EngineNotAdmittingError as admission_error:
@@ -794,15 +801,15 @@ class OrderEngine:
                     "info",
                     self.build_event_log_payload(
                         "hotpoint_placement_skipped_not_admitting",
-                        client_order_id=delta.client_order_id,
-                        product_id=delta.product_id,
+                        client_order_id=fill.client_order_id,
+                        product_id=fill.product_id,
                         engine_state=admission_error.state.value,
                     ),
                 )
         except Exception as e:
             self.log_message(
                 "warning",
-                f"[HOTPOINT] dispatch failed for {getattr(delta, 'client_order_id', '?')}: "
+                f"[HOTPOINT] dispatch failed for {fill.client_order_id}: "
                 f"{type(e).__name__}: {e}",
             )
 
@@ -829,254 +836,374 @@ class OrderEngine:
         return False
 
     # ------------------------------------------------------------------
-    # Factual execution-progress compatibility persistence
+    # Provisional observation and authoritative execution boundary
     # ------------------------------------------------------------------
 
-    def _hydrate_order_progress_tracker_from_db(self) -> None:
-        """Load ACTIVE compatibility progress rows into the tracker.
-
-        Called once at engine startup (inside ``start_background_threads``) so
-        that in-flight factual watermarks survive restarts. Delegates record
-        construction to ``OrderProgressTracker.hydrate``.
-        """
+    @staticmethod
+    def _observation_decimal(value: Any, field: str) -> Decimal:
+        if isinstance(value, bool):
+            raise OrderProcessingError(f"{field} must be a decimal")
         try:
-            from database.order import get_all_active_partial_fill_progress
-            rows = get_all_active_partial_fill_progress()
-        except Exception as e:
-            self.log_message("warning", f"[ORDER-PROGRESS] Hydration failed: {e}")
-            return
+            parsed = Decimal(str(value if value not in (None, "") else 0))
+        except (InvalidOperation, ValueError) as exc:
+            raise OrderProcessingError(f"{field} must be a decimal") from exc
+        if not parsed.is_finite() or parsed < 0:
+            raise OrderProcessingError(f"{field} must be finite and nonnegative")
+        return parsed
 
-        self.order_progress_tracker.hydrate(rows)
-
-        self.log_message(
-            "order",
-            self.build_event_log_payload(
-                "order_progress_state_hydrated",
-                active_rows=len(rows),
+    def _build_execution_observation(
+        self,
+        order: dict,
+        metadata: OrderObservationMetadata,
+        *,
+        raw_payload: Optional[dict] = None,
+    ) -> OrderExecutionObservation:
+        client_order_id = str(order["client_order_id"])
+        root_client_order_id = (
+            self.get_parent_of_child(client_order_id) or client_order_id
+        )
+        raw_side = resolve_order_side(order)
+        if raw_side is None:
+            raise OrderProcessingError("user order is missing a valid side")
+        try:
+            side = OrderSide(str(raw_side).upper())
+            status = OrderStatus(str(order["status"]).upper())
+        except ValueError as exc:
+            raise OrderProcessingError(
+                "user order contains an invalid status or side"
+            ) from exc
+        number_of_fills = self._observation_decimal(
+            order.get("number_of_fills", 0),
+            "number_of_fills",
+        )
+        if number_of_fills != number_of_fills.to_integral_value():
+            raise OrderProcessingError("number_of_fills must be an integer")
+        return OrderExecutionObservation(
+            client_order_id=client_order_id,
+            exchange_order_id=str(order["order_id"]),
+            root_client_order_id=root_client_order_id,
+            product_id=str(order["product_id"]),
+            side=side,
+            status=status,
+            intended_size=self._observation_decimal(
+                resolve_order_size(order),
+                "order_size",
+            ),
+            cumulative_filled_size=self._observation_decimal(
+                resolve_cumulative_filled(order),
+                "cumulative_quantity",
+            ),
+            filled_value=self._observation_decimal(
+                order.get("filled_value", 0),
+                "filled_value",
+            ),
+            total_fees=self._observation_decimal(
+                order.get("total_fees", 0),
+                "total_fees",
+            ),
+            number_of_fills=int(number_of_fills),
+            completion_percentage=self._observation_decimal(
+                order.get("completion_percentage", 0),
+                "completion_percentage",
+            ),
+            outstanding_hold_amount=self._observation_decimal(
+                order.get("outstanding_hold_amount", 0),
+                "outstanding_hold_amount",
+            ),
+            metadata=metadata,
+            raw_payload=deepcopy(
+                order if raw_payload is None else raw_payload
             ),
         )
 
-    def _persist_progress_from_record(
+    def _record_execution_observation(
+        self,
+        order: dict,
+        metadata: OrderObservationMetadata,
+        *,
+        allow_automation: bool,
+        raw_payload: Optional[dict] = None,
+    ) -> None:
+        observation = self._build_execution_observation(
+            order,
+            metadata,
+            raw_payload=raw_payload,
+        )
+        commit = (
+            self.execution_reconciliation_persistence
+            .merge_order_execution_observation(observation)
+        )
+        if commit.reconciliation_required:
+            self.execution_reconciler.request(
+                observation.client_order_id,
+                allow_automation=allow_automation,
+            )
+
+    def _on_authoritative_fill_committed(
+        self,
+        fill: AuthoritativeFill,
+        allow_automation: bool,
+    ) -> None:
+        """Deliver best-effort consumers only after the exact row commits."""
+
+        fill_data = {
+            "instrument": fill.product_id,
+            "product_id": fill.product_id,
+            "side": fill.side.value,
+            "quantity": str(fill.size),
+            "price": str(fill.price),
+            "fees": str(fill.commission),
+            "client_order_id": fill.client_order_id,
+            "root_client_order_id": fill.root_client_order_id,
+            "exchange_order_id": fill.exchange_order_id,
+            "exchange_trade_id": fill.exchange_trade_id,
+            "exchange_entry_id": fill.exchange_entry_id,
+            "timestamp": fill.trade_time,
+        }
+        self.fill_event_hooks.call_post_fill_hooks(
+            fill_data,
+            fill.exchange_entry_id,
+        )
+        if allow_automation:
+            self._maybe_dispatch_hotpoint(fill)
+
+    def reconcile_authoritative_execution_startup(
+        self,
+        exchange_open_client_order_ids: List[str],
+    ) -> None:
+        self.execution_reconciler.reconcile_startup(
+            exchange_open_client_order_ids
+        )
+
+    def request_authoritative_execution(
         self,
         client_order_id: str,
-        record,
-        cumulative_qty: float,
-        number_of_fills: int,
-        completion_pct: float,
-    ) -> None:
-        """Persist the tracker's factual per-order watermark.
-
-        The :class:`OrderProgressTracker` is the single source of truth for
-        in-memory state; this compatibility helper writes that state through
-        to the legacy progress table until the separately gated durable
-        execution-progress redesign.
-
-        Args:
-            client_order_id:    Order whose watermark to persist.
-            record:             Snapshot of the tracker's ``_WatermarkRecord``
-                                (already a copy returned by
-                                ``OrderProgressTracker.get_record``).
-            cumulative_qty:     Cumulative quantity from the latest snapshot.
-            number_of_fills:    ``number_of_fills`` from the latest snapshot.
-            completion_pct:     ``completion_percentage`` from the latest snapshot.
-        """
-        try:
-            from database.order import upsert_partial_fill_progress
-            upsert_partial_fill_progress(
-                client_order_id=client_order_id,
-                parent_client_order_id=record.parent_client_order_id,
-                product_id=record.product_id,
-                side=record.side,
-                original_order_size=record.original_order_size,
-                last_cumulative_qty_processed=cumulative_qty,
-                last_number_of_fills_seen=number_of_fills,
-                last_completion_pct_seen=completion_pct,
-            )
-        except Exception as e:
-            self.log_message(
-                "error",
-                f"[ORDER-PROGRESS] DB upsert failed for {client_order_id}: {e}",
-            )
-
-    def _process_ws_order_delta(
-        self,
-        normalized_order: dict,
-    ) -> Optional[OrderSnapshotDelta]:
-        """Ingest factual progress and permit configured hotpoint origination."""
-
-        return self._process_ws_order_delta_impl(
-            normalized_order,
-            allow_strategy_origination=True,
-        )
-
-    def _process_ws_order_delta_without_strategy_origination(
-        self,
-        normalized_order: dict,
-    ) -> Optional[OrderSnapshotDelta]:
-        """Ingest factual progress while an ownership guard blocks origination."""
-
-        return self._process_ws_order_delta_impl(
-            normalized_order,
-            allow_strategy_origination=False,
-        )
-
-    def _process_ws_order_delta_impl(
-        self,
-        normalized_order: dict,
         *,
-        allow_strategy_origination: bool,
-    ) -> Optional[OrderSnapshotDelta]:
-        """Single ingestion point for one WS order snapshot.
+        reason: ExecutionReconciliationReason,
+        allow_automation: bool = False,
+    ) -> bool:
+        """Durably enqueue exact work discovered outside the user feed."""
 
-        Routes the resulting :class:`OrderSnapshotDelta` to:
-          * fill-ledger row generation (always, when there is a real per-match
-            advance and lot-tracking is enabled),
-          * watermark persistence to ``partial_fill_progress``,
-          * append-only audit insertion to ``order_match_audit``.
-
-        Args:
-            normalized_order: Normalised WS order dict produced by the
-                processor bridge for any status.
-            allow_strategy_origination: Whether this event may create a
-                hotpoint order. Factual fill, watermark, and audit persistence
-                still run when this is false.
-
-        Returns:
-            The :class:`OrderSnapshotDelta` produced by the tracker, or
-            ``None`` when the snapshot carried no advance.
-        """
-        delta = self.order_progress_tracker.ingest(normalized_order)
-        if delta is None:
-            return None
-
-        client_order_id = delta.client_order_id
-
-        # 1. Per-match fill-ledger row + post/pre fill hooks.
-        if delta.is_new_match and self.fill_repo:
-            self._append_derived_fill_with_hooks(delta)
-
-            # 1b. Hotpoint Auto-Replicate dispatch. Silent no-op for orders
-            #     not flagged ``enable_hotpoint_replication=TRUE``. Failures
-            #     never propagate back into the WS pipeline.
-            if allow_strategy_origination:
-                self._maybe_dispatch_hotpoint(delta)
-
-        # 2. Append-only audit row covering EVERY accepted snapshot.
-        self._append_order_match_audit(delta, normalized_order)
-
-        # 3. Persist the factual compatibility watermark.
-        record = self.order_progress_tracker.get_record(client_order_id)
-        if record is not None:
-            self._persist_progress_from_record(
-                client_order_id=client_order_id,
-                record=record,
-                cumulative_qty=delta.cumulative_quantity,
-                number_of_fills=delta.number_of_fills,
-                completion_pct=delta.completion_percentage,
+        requested = (
+            self.execution_reconciliation_persistence
+            .request_execution_reconciliation(
+                client_order_id,
+                reason=reason.value,
             )
+        )
+        if not requested:
+            return False
+        self.execution_reconciler.request(
+            client_order_id,
+            allow_automation=allow_automation,
+        )
+        return True
 
-        return delta
+    def _authoritative_order_payload(
+        self,
+        summary: AuthoritativeExecutionSummary,
+    ) -> dict:
+        with self.orderbook_lock:
+            existing = deepcopy(
+                self.orderbook.order.get(summary.client_order_id, {})
+            )
+        if not existing:
+            parent = self.parent_persistence.get_parent_order(
+                summary.client_order_id
+            ) or {}
+            existing = dict(parent)
+        accepted_price = existing.get(
+            "limit_price",
+            existing.get("price", 0),
+        )
+        if accepted_price in (None, ""):
+            accepted_price = 0
+        exact_price = (
+            summary.weighted_average_price
+            if summary.weighted_average_price > 0
+            else accepted_price
+        )
+        product_type = self.normalize_product_type(
+            {
+                **existing,
+                "product_id": summary.product_id,
+            }
+        )
+        existing.update(
+            {
+                "client_order_id": summary.client_order_id,
+                "order_id": summary.exchange_order_id,
+                "product_id": summary.product_id,
+                "order_side": summary.side.value,
+                "side": summary.side.value,
+                "status": summary.status.value,
+                "size": str(summary.intended_size),
+                "base_size": str(summary.intended_size),
+                "cumulative_quantity": str(summary.filled_size),
+                "filled_size": str(summary.filled_size),
+                "leaves_quantity": str(summary.remaining_size),
+                "number_of_fills": summary.fill_count,
+                "avg_price": str(summary.weighted_average_price),
+                "price": str(exact_price),
+                "limit_price": str(accepted_price),
+                "average_filled_price": str(
+                    summary.weighted_average_price
+                ),
+                "total_fees": str(summary.total_commission),
+                "outstanding_hold_amount": str(
+                    summary.outstanding_hold_amount
+                ),
+                "product_type": product_type,
+            }
+        )
+        return existing
 
-    def _append_derived_fill_with_hooks(self, delta: OrderSnapshotDelta) -> None:
-        """Run pre-fill hooks, append the derived fill row, then post-fill hooks."""
-        fill_data = {
-            "instrument": delta.product_id,
-            "side": delta.side,
-            "quantity": delta.size_delta,
-            "price": delta.derived_price,
-            "fees": delta.fee_delta,
-            "client_order_id": delta.client_order_id,
-            "timestamp": delta.observed_at,
-            "commission_percentage": 0.0,
-            "trade_id": delta.derived_trade_key,
-            "derived_trade_key": delta.derived_trade_key,
+    @staticmethod
+    def _authoritative_decision_context(
+        summary: AuthoritativeExecutionSummary,
+        **details: Any,
+    ) -> dict:
+        """Build immutable terminal-decision evidence from exact REST data."""
+
+        return {
+            "execution_evidence_source": "REST_HISTORICAL_FILLS",
+            "execution_status": summary.status.value,
+            "execution_filled_size": str(summary.filled_size),
+            "execution_remaining_size": str(summary.remaining_size),
+            "execution_fill_count": summary.fill_count,
+            "execution_weighted_average_price": str(
+                summary.weighted_average_price
+            ),
+            "execution_total_commission": str(summary.total_commission),
+            "execution_fill_set_digest": summary.fill_set_digest,
+            "execution_entry_ids": [
+                fill.exchange_entry_id for fill in summary.fills
+            ],
+            **details,
         }
 
-        try:
-            if self.fill_event_hooks:
-                self.fill_event_hooks.call_pre_fill_hooks(fill_data)
-        except Exception as hook_error:
-            self.log_message(
-                "warning",
-                f"[LOT-TRACK] Pre-fill hook blocked recording: {hook_error}",
-            )
-            return
-
-        record_success = self.fill_repo.append_derived_fill(delta)
-
-        if record_success and self.fill_event_hooks:
-            try:
-                self.fill_event_hooks.call_post_fill_hooks(
-                    fill_data, delta.derived_trade_key
-                )
-            except Exception as hook_error:
-                self.log_message(
-                    "warning",
-                    f"[LOT-TRACK] Post-fill hook exception: {hook_error}",
-                )
-
-    def _append_order_match_audit(
-        self, delta: OrderSnapshotDelta, normalized_order: dict
-    ) -> None:
-        """Best-effort append of one row to ``order_match_audit``.
-
-        Failures are logged but do not block the WS pipeline â€” the audit table
-        is for forensic reconstruction, not transactional correctness.
-        """
-        try:
-            from database.order import insert_order_match_audit
-            insert_order_match_audit(
-                client_order_id=delta.client_order_id,
-                snapshot_seq=delta.snapshot_seq,
-                cumulative_quantity=delta.cumulative_quantity,
-                filled_value=delta.filled_value,
-                total_fees=delta.total_fees,
-                number_of_fills=delta.number_of_fills,
-                leaves_quantity=delta.leaves_quantity,
-                outstanding_hold_amount=delta.outstanding_hold_amount,
-                status=delta.status,
-                derived_size_delta=delta.size_delta,
-                derived_value_delta=delta.value_delta,
-                derived_fee_delta=delta.fee_delta,
-                derived_price=delta.derived_price if delta.is_new_match else None,
-                derived_trade_key=delta.derived_trade_key if delta.is_new_match else None,
-                emitted_fill_ledger_row=bool(
-                    delta.is_new_match and self.fill_repo
-                ),
-                raw_payload_json=json.dumps(normalized_order, default=str),
-            )
-        except Exception as e:
-            self.log_message(
-                "warning",
-                f"[ORDER-MATCH-AUDIT] Insert failed for {delta.client_order_id} "
-                f"seq={delta.snapshot_seq}: {e}",
-            )
-
-    def _finalize_order_progress(
+    def _on_authoritative_execution_converged(
         self,
-        client_order_id: str,
-        terminal_status: str,
-    ) -> None:
-        """Drop the order's tracker watermark and mark its DB row terminal.
+        summary: AuthoritativeExecutionSummary,
+    ) -> bool:
+        """Apply one exact summary through the single lifecycle boundary."""
 
-        Called when an order reaches FILLED, CANCELLED, FAILED, or EXPIRED so
-        that the compatibility progress row is no longer surfaced on restart
-        hydration. The tracker owns the in-memory state.
+        client_order_id = summary.client_order_id
+        order = self._authoritative_order_payload(summary)
+        coid_lock = self._get_coid_handler_lock(client_order_id)
+        with coid_lock:
+            with self.orderbook_lock:
+                self.orderbook.order[client_order_id] = order
 
-        Args:
-            client_order_id:  The child order's client_order_id.
-            terminal_status:  'FINALIZED' (filled) or 'CANCELLED'.
-        """
-        self.order_progress_tracker.finalize(client_order_id, terminal_status)
+            if summary.status not in {
+                OrderStatus.FILLED,
+                OrderStatus.CANCELLED,
+                OrderStatus.FAILED,
+                OrderStatus.EXPIRED,
+            }:
+                if not self._try_persist_execution_unit_order_status(order):
+                    return False
+                if self.stealth_order_bridge:
+                    owner = (
+                        self.stealth_order_bridge.stealth_manager
+                        .find_stealth_order_by_placed_order_id(
+                            client_order_id
+                        )
+                    )
+                    if owner:
+                        state = owner.get(
+                            "anchor_repricing_state_json"
+                        ) or {}
+                        pending = (
+                            state.get("pending_rearm")
+                            if isinstance(state, dict)
+                            else None
+                        )
+                        if (
+                            isinstance(pending, dict)
+                            and pending.get(
+                                "placement_client_order_id"
+                            ) == client_order_id
+                        ):
+                            (
+                                self.stealth_order_bridge.stealth_manager
+                                .retry_pending_anchor_rearm_cancel(
+                                    str(owner["stealth_order_id"])
+                                )
+                            )
+                self._update_dashboard_order_status(
+                    client_order_id,
+                    order,
+                    summary.status,
+                )
+                return True
 
-        try:
-            from database.order import finalize_partial_fill_progress
-            finalize_partial_fill_progress(client_order_id, terminal_status)
-        except Exception as e:
-            self.log_message(
-                "warning",
-                f"[ORDER-PROGRESS] Finalize failed for {client_order_id}: {e}",
-            )
+            if summary.status is OrderStatus.CANCELLED:
+                rearm_status = None
+                cancel_projection_consumed = False
+                if self.stealth_order_bridge:
+                    candidate = (
+                        self.stealth_order_bridge
+                        .consume_anchor_rearm_cancellation(
+                            client_order_id,
+                            exchange_order_id=summary.exchange_order_id,
+                            cumulative_filled_size=float(summary.filled_size),
+                            number_of_fills=summary.fill_count,
+                        )
+                    )
+                    if isinstance(candidate, StealthOrderStatus):
+                        rearm_status = candidate
+                    elif candidate is None:
+                        cancel_projection_consumed = (
+                            self.stealth_order_bridge
+                            .is_anchor_rearm_placement_tombstoned(
+                                client_order_id,
+                                exchange_order_id=summary.exchange_order_id,
+                            )
+                            is True
+                        )
+                if rearm_status is not None:
+                    self.complete_follow_up_processing(
+                        FollowUpKind.CANCELLED,
+                        client_order_id,
+                    )
+                elif not cancel_projection_consumed:
+                    if not self._try_persist_execution_unit_order_status(order):
+                        return False
+                    if self.handle_cancelled_order(
+                        order,
+                        execution_summary=summary,
+                    ) is False:
+                        return False
+            elif summary.status is OrderStatus.FILLED:
+                if not self._try_persist_execution_unit_order_status(order):
+                    return False
+                if self.handle_filled_order(summary) is False:
+                    return False
+            elif summary.status in {OrderStatus.FAILED, OrderStatus.EXPIRED}:
+                if summary.filled_size != 0:
+                    return False
+                if not self._try_persist_execution_unit_order_status(order):
+                    return False
+            else:
+                return True
+
+            if (
+                summary.status is not OrderStatus.CANCELLED
+                or (
+                    rearm_status is None
+                    and not cancel_projection_consumed
+                )
+                or self.is_child_order(client_order_id)
+            ):
+                self._update_dashboard_order_status(
+                    client_order_id,
+                    order,
+                    summary.status,
+                )
+            with self.orderbook_lock:
+                self.orderbook.order.pop(client_order_id, None)
+        return True
 
     def log_message(self, log_type: str, message) -> None:
         """Log a message if the log type is enabled.
@@ -1658,8 +1785,8 @@ class OrderEngine:
     def _replay_existing_terminal_follow_up(
         self,
         origin: TerminalFollowUpOrigin,
-    ) -> bool:
-        """Apply an existing decision and finish the process-local claim."""
+    ) -> Optional[bool]:
+        """Return ``None`` when absent, otherwise whether replay published."""
 
         try:
             existing = (
@@ -1681,11 +1808,10 @@ class OrderEngine:
                     error=str(exc),
                 ),
             )
-            return True
-        if existing is None:
             return False
-        self._finish_terminal_follow_up_result(existing)
-        return True
+        if existing is None:
+            return None
+        return self._finish_terminal_follow_up_result(existing)
 
     def _finish_terminal_follow_up_result(
         self,
@@ -1720,8 +1846,8 @@ class OrderEngine:
         decision: TerminalFollowUpDecision,
         *,
         context: dict,
-    ) -> Optional[TerminalFollowUpCommitResult]:
-        """Persist one immutable final decision and close the local claim."""
+    ) -> bool:
+        """Persist one immutable final decision and publish it locally."""
 
         try:
             result = (
@@ -1749,10 +1875,9 @@ class OrderEngine:
                     error=str(exc),
                 ),
             )
-            return None
+            return False
 
-        self._finish_terminal_follow_up_result(result)
-        return result
+        return self._finish_terminal_follow_up_result(result)
 
     def register_child_order(
         self,
@@ -2265,6 +2390,14 @@ class OrderEngine:
         self._get_user_feed_processor()._user_bootstrap_orders = value
 
     @property
+    def _user_bootstrap_metadata(self):
+        return self._get_user_feed_processor()._user_bootstrap_metadata
+
+    @_user_bootstrap_metadata.setter
+    def _user_bootstrap_metadata(self, value) -> None:
+        self._get_user_feed_processor()._user_bootstrap_metadata = value
+
+    @property
     def _user_bootstrap_deadline_monotonic(self):
         return self._get_user_feed_processor()._user_bootstrap_deadline_monotonic
 
@@ -2405,14 +2538,13 @@ class OrderEngine:
         self,
         generation: int,
         order: dict,
+        observation_metadata: OrderObservationMetadata,
     ) -> None:
         self._get_user_feed_processor()._process_dispatched_user_order(
             generation,
             order,
+            observation_metadata,
         )
-
-    def process_recovered_terminal_order(self, order: dict) -> None:
-        self._get_user_feed_processor().process_recovered_terminal_order(order)
 
     def _dispatch_live_user_orders(
         self,
@@ -2421,19 +2553,31 @@ class OrderEngine:
         dispatch_async: bool,
         generation: int,
         require_complete_rows: bool,
-        pending_live_orders: Optional[List[dict]] = None,
+        sequence_num: Optional[int] = None,
+        exchange_timestamp: Optional[str] = None,
+        wire_event_type: Optional[str] = None,
+        observation_source: ExecutionObservationSource = (
+            ExecutionObservationSource.WS_USER
+        ),
+        pending_live_orders: Optional[
+            List[tuple[dict, OrderObservationMetadata]]
+        ] = None,
     ) -> bool:
         return self._get_user_feed_processor()._dispatch_live_user_orders(
             event,
             dispatch_async=dispatch_async,
             generation=generation,
             require_complete_rows=require_complete_rows,
+            sequence_num=sequence_num,
+            exchange_timestamp=exchange_timestamp,
+            wire_event_type=wire_event_type,
+            observation_source=observation_source,
             pending_live_orders=pending_live_orders,
         )
 
     def _dispatch_validated_user_orders(
         self,
-        valid_orders: List[dict],
+        valid_orders: List[tuple[dict, OrderObservationMetadata]],
         *,
         dispatch_async: bool,
         generation: int,
@@ -2544,7 +2688,12 @@ class OrderEngine:
         *,
         dispatch_async: bool = False,
         generation: Optional[int] = None,
-        pending_live_orders: Optional[List[dict]] = None,
+        sequence_num: Optional[int] = None,
+        exchange_timestamp: Optional[str] = None,
+        wire_event_type: Optional[str] = None,
+        pending_live_orders: Optional[
+            List[tuple[dict, OrderObservationMetadata]]
+        ] = None,
     ) -> None:
         """Reduce one authenticated event without conflating wire and status.
 
@@ -2616,6 +2765,9 @@ class OrderEngine:
                 dispatch_async=dispatch_async,
                 generation=generation,
                 require_complete_rows=False,
+                sequence_num=sequence_num,
+                exchange_timestamp=exchange_timestamp,
+                wire_event_type=wire_event_type or event_type,
                 pending_live_orders=pending_live_orders,
             )
             return
@@ -2637,6 +2789,7 @@ class OrderEngine:
                     UserFeedPhase.LIVE,
                 ):
                     self._user_bootstrap_orders = {}
+                    self._user_bootstrap_metadata = {}
                     self._user_feed_phase = UserFeedPhase.BOOTSTRAPPING
                     self._user_bootstrap_deadline_monotonic = (
                         monotonic() + _USER_BOOTSTRAP_TIMEOUT_SECONDS
@@ -2685,15 +2838,39 @@ class OrderEngine:
                                     self._user_bootstrap_orders[
                                         client_order_id
                                     ] = deepcopy(order)
+                                    self._user_bootstrap_metadata[
+                                        client_order_id
+                                    ] = OrderObservationMetadata(
+                                        source=(
+                                            ExecutionObservationSource
+                                            .WS_SNAPSHOT
+                                        ),
+                                        generation=generation,
+                                        sequence_num=sequence_num,
+                                        exchange_timestamp=(
+                                            exchange_timestamp
+                                        ),
+                                        wire_event_type=(
+                                            wire_event_type or event_type
+                                        ),
+                                    )
 
                             if (
                                 protocol_failure is None
                                 and len(page_orders) < _USER_SNAPSHOT_PAGE_SIZE
                             ):
-                                completed_snapshot = list(
-                                    self._user_bootstrap_orders.values()
-                                )
+                                completed_snapshot = [
+                                    (
+                                        snapshot_order,
+                                        self._user_bootstrap_metadata[
+                                            client_order_id
+                                        ],
+                                    )
+                                    for client_order_id, snapshot_order
+                                    in self._user_bootstrap_orders.items()
+                                ]
                                 self._user_bootstrap_orders = {}
+                                self._user_bootstrap_metadata = {}
                                 self._user_bootstrap_deadline_monotonic = None
                                 self._user_feed_phase = UserFeedPhase.LIVE
                 elif phase == UserFeedPhase.LIVE:
@@ -2712,16 +2889,46 @@ class OrderEngine:
             return
 
         if completed_snapshot is not None:
+            snapshot_orders = [
+                order for order, _metadata in completed_snapshot
+            ]
             # Compare the complete venue set against prior belief before the
             # side-effect-free in-memory hydration changes that belief.
             self.snapshot_drift_check(
                 {
                     order["client_order_id"]
-                    for order in completed_snapshot
+                    for order in snapshot_orders
                 },
                 source="ws_user_snapshot",
             )
-            self._hydrate_orderbook_from_ws_snapshot(completed_snapshot)
+            self._hydrate_orderbook_from_ws_snapshot(snapshot_orders)
+            try:
+                for snapshot_order, metadata in completed_snapshot:
+                    normalized_snapshot = deepcopy(snapshot_order)
+                    normalized_snapshot["product_type"] = (
+                        self.normalize_product_type(normalized_snapshot)
+                    )
+                    client_order_id = str(
+                        normalized_snapshot["client_order_id"]
+                    )
+                    with self._get_coid_handler_lock(client_order_id):
+                        self._ensure_order_parent_row_exists(
+                            normalized_snapshot
+                        )
+                        self._record_execution_observation(
+                            normalized_snapshot,
+                            metadata,
+                            allow_automation=False,
+                            raw_payload=snapshot_order,
+                        )
+            except Exception as exc:
+                get_runtime_controller().request_pause()
+                self._mark_user_stream_desynchronized(
+                    generation=generation,
+                    reason="snapshot_observation_persistence_failed",
+                    error=str(exc),
+                )
+                return
 
         if dispatch_live:
             self._dispatch_live_user_orders(
@@ -2729,6 +2936,9 @@ class OrderEngine:
                 dispatch_async=dispatch_async,
                 generation=generation,
                 require_complete_rows=True,
+                sequence_num=sequence_num,
+                exchange_timestamp=exchange_timestamp,
+                wire_event_type=wire_event_type or event_type,
                 pending_live_orders=pending_live_orders,
             )
 
@@ -2923,16 +3133,15 @@ class OrderEngine:
           missed — we never observe the corrective state.
 
         Strategy: snapshot is canonical. For each snapshot order:
-          - not in memory → insert minimal record.
-          - in memory with same status → no-op.
-          - in memory with different status → overwrite + emit
+          - not in memory → insert minimal record;
+          - changed cumulative/status fields → merge the snapshot fields; and
+          - a changed status additionally emits
             ``snapshot_overrode_in_memory_status`` for audit.
 
         Only the small set of fields the drift check and downstream readers
-        care about is written. Snapshot rows are NOT routed through
-        ``process_user_order`` because that path mutates DB state (FK
-        creation and fill-ledger/progress writes) and would
-        double-process orders the engine has already persisted.
+        care about is written. Snapshot rows use the dedicated provisional
+        observation merge after this in-memory hydration; they are not routed
+        through the live-order lifecycle projection path.
         """
         if not snapshot_orders:
             return
@@ -2970,28 +3179,34 @@ class OrderEngine:
 
                 existing_status = existing.get("status")
                 snapshot_status = order.get("status")
-                if existing_status == snapshot_status:
+                changed_fields = {
+                    key: value
+                    for key, value in minimal.items()
+                    if existing.get(key) != value
+                }
+                if not changed_fields:
                     continue
 
-                # Status disagreement: venue wins, but record the override
-                # so an operator can investigate why our in-memory belief
-                # diverged.
-                self.log_message(
-                    "warning",
-                    self.build_event_log_payload(
-                        "snapshot_overrode_in_memory_status",
-                        client_order_id=coid,
-                        in_memory_status=existing_status,
-                        snapshot_status=snapshot_status,
-                        product_id=order.get("product_id"),
-                    ),
-                )
+                if existing_status != snapshot_status:
+                    # Status disagreement: venue wins, but record the override
+                    # so an operator can investigate why our in-memory belief
+                    # diverged.
+                    self.log_message(
+                        "warning",
+                        self.build_event_log_payload(
+                            "snapshot_overrode_in_memory_status",
+                            client_order_id=coid,
+                            in_memory_status=existing_status,
+                            snapshot_status=snapshot_status,
+                            product_id=order.get("product_id"),
+                        ),
+                    )
                 # Merge minimal fields over the existing record to preserve
                 # any additional bookkeeping fields populated by other code
                 # paths (e.g. internal flags) while letting the venue's
                 # status / qty win.
                 merged = dict(existing)
-                merged.update(minimal)
+                merged.update(changed_fields)
                 self.orderbook.order[coid] = merged
                 overwritten += 1
 
@@ -3056,29 +3271,27 @@ class OrderEngine:
         # Step 4: Call post-processor hooks for snapshot
         self.websocket_hooks.call_post_snapshot(snapshot)
 
-    def process_user_order(self, order: dict) -> None:
-        """Process order event (state transitions).
-        
-        Updates orderbook, dispatches to fill/cancel handlers, persists to DB.
-        
-        Flow:
-        1. Call PRE-hooks on RAW order (Coinbase fields as-is)
-        2. Normalize order (handle field variations, add computed fields)
-        3. Store normalized order in orderbook
-        4. Process status transitions
-        5. Call POST-hooks on NORMALIZED order
-        
-        Args:
-            order: Order event dict.
-        
-        Returns:
-            None
+    def process_user_order(
+        self,
+        order: dict,
+        *,
+        observation_metadata: Optional[OrderObservationMetadata] = None,
+    ) -> None:
+        """Persist one provisional order observation and project its status.
+
+        Authenticated user rows are not individual executions and terminal
+        delivery is not a completeness barrier.  This path may update
+        nonterminal placement state and operator projections, but exact fills,
+        terminal persistence, rearm, and follow-up effects are owned by
+        :class:`ExecutionReconciler` after REST convergence.
         """
+        raw_order = deepcopy(order)
         client_order_id = order.get("client_order_id")
         if not client_order_id:
             raise OrderProcessingError(
                 "user order is missing client_order_id"
             )
+        client_order_id = str(client_order_id)
 
         status = order.get("status")
 
@@ -3094,22 +3307,86 @@ class OrderEngine:
         self.websocket_hooks.call_order_normalizers(normalized_order)
         self._sync_stealth_exchange_order_id(normalized_order)
 
+        normalized_status = str(
+            normalized_order.get("status") or ""
+        ).upper()
+        try:
+            status_enum = OrderStatus(normalized_status)
+        except ValueError:
+            self.log_message(
+                "warning",
+                self.build_event_log_payload(
+                    "unrecognized_order_status",
+                    status=normalized_status or None,
+                    source=self.build_order_log_context(normalized_order),
+                ),
+            )
+            return
+
+        metadata = observation_metadata or OrderObservationMetadata(
+            source=ExecutionObservationSource.WS_USER,
+            generation=None,
+            sequence_num=None,
+            exchange_timestamp=None,
+            wire_event_type=None,
+        )
+
+        terminal_statuses = {
+            OrderStatus.FILLED,
+            OrderStatus.CANCELLED,
+            OrderStatus.FAILED,
+            OrderStatus.EXPIRED,
+        }
+        tombstoned_nonterminal = bool(
+            normalized_status
+            in self._TOMBSTONED_REARM_NONTERMINAL_STATUSES
+            and self.stealth_order_bridge
+            and self.stealth_order_bridge.is_anchor_rearm_placement_tombstoned(
+                client_order_id,
+                exchange_order_id=normalized_order.get("order_id"),
+            )
+        )
+        status_projection_complete = True
+        coid_lock = self._get_coid_handler_lock(client_order_id)
+        with coid_lock:
+            self._ensure_order_parent_row_exists(normalized_order)
+            if (
+                status_enum not in terminal_statuses
+                and not tombstoned_nonterminal
+            ):
+                with self.orderbook_lock:
+                    self.orderbook.order[client_order_id] = normalized_order
+
+            if (
+                status_enum not in terminal_statuses
+                and not tombstoned_nonterminal
+            ):
+                status_projection_complete = (
+                    self._try_persist_execution_unit_order_status(
+                        normalized_order
+                    )
+                )
+            try:
+                self._record_execution_observation(
+                    normalized_order,
+                    metadata,
+                    allow_automation=(
+                        status_projection_complete
+                        and not tombstoned_nonterminal
+                    ),
+                    raw_payload=raw_order,
+                )
+            except Exception:
+                get_runtime_controller().request_pause()
+                raise
+
         # Exact REST reconciliation can observe terminal cancellation before a
         # buffered websocket OPEN/UPDATE/PENDING row reaches this FIFO.  Once
         # authenticated cancellation has tombstoned that placement, suppress
         # only nonterminal replays before they can resurrect orderbook,
         # progress, child-parent, or dashboard state.  Corrected terminal
         # FILLED/CANCELLED rows must continue through the canonical path.
-        normalized_status = str(normalized_order.get("status") or "").upper()
-        if (
-            normalized_status
-            in self._TOMBSTONED_REARM_NONTERMINAL_STATUSES
-            and self.stealth_order_bridge
-            and self.stealth_order_bridge.is_anchor_rearm_placement_tombstoned(
-                str(client_order_id),
-                exchange_order_id=normalized_order.get("order_id"),
-            )
-        ):
+        if tombstoned_nonterminal:
             self.log_message(
                 "warning",
                 self.build_event_log_payload(
@@ -3120,154 +3397,41 @@ class OrderEngine:
                 ),
             )
             return
-        
-        outstanding_hold_amount = safe_float(
-            normalized_order.get("outstanding_hold_amount"),
-            default=0.0,
-        )
-        rearm_cumulative_filled = resolve_cumulative_filled(normalized_order)
-        rearm_number_of_fills = int(
-            safe_float(
-                normalized_order.get("number_of_fills"),
-                default=0.0,
+
+        if status_enum is OrderStatus.SNAPSHOT:
+            return
+        if status_enum is OrderStatus.CANCEL_QUEUED:
+            return
+        if status_enum is OrderStatus.PENDING:
+            return
+        if status_enum is OrderStatus.QUEUED:
+            return
+        if status_enum is OrderStatus.EDIT_QUEUED:
+            return
+        if status_enum is OrderStatus.OPEN:
+            self._update_dashboard_order_status(
+                client_order_id,
+                normalized_order,
+                status_enum,
             )
-        )
-        status_projection_attempted = False
-        status_projection_complete = True
-
-        # Step 3: Store normalized order in orderbook
-        with self.orderbook_lock:
-            self.orderbook.order[client_order_id] = normalized_order
-
-        # Step 3a: Ensure the order_parent row exists before any FK-dependent
-        # write. The legacy progress FK requires a parent
-        # row, so for genuinely-unknown (external) orders we must create one
-        # NOW â€” before _process_ws_order_delta runs the watermark upsert.
-        coid_lock = self._get_coid_handler_lock(client_order_id)
-        with coid_lock:
-            self._ensure_order_parent_row_exists(normalized_order)
-
-            # Any non-cancellation event that could originate another order
-            # must first persist exact placement status and pass the durable
-            # execution-owner guard. Cancellation is deferred until after its
-            # possible rearm intent consumes cumulative-fill evidence below.
-            # A FILLED row with an outstanding hold keeps the existing wait
-            # behavior and is not projected until Coinbase clears the hold.
-            if (
-                normalized_status != OrderStatus.CANCELLED.value
-                and not (
-                    normalized_status == OrderStatus.FILLED.value
-                    and outstanding_hold_amount > 0
-                )
-            ):
-                status_projection_attempted = True
-                status_projection_complete = (
-                    self._try_persist_execution_unit_order_status(
-                        normalized_order
-                    )
-                )
-
-            # Step 3b: Single ingestion point for WS-derived progress.
-            # Routes to fill ledger, audit table, and watermark persistence in
-            # one place â€” see _process_ws_order_delta. Idempotent (deterministic
-            # derived_trade_key); safe on every event regardless of status.
-            # Must run before _finalize_order_progress wipes state on
-            # terminal status.
-            progress_before_ingest = self.order_progress_tracker.get_record(
-                client_order_id
+            self.websocket_hooks.call_post_order_status(
+                status_enum,
+                normalized_order,
             )
-            if status_projection_complete:
-                self._process_ws_order_delta(normalized_order)
-            else:
-                self._process_ws_order_delta_without_strategy_origination(
-                    normalized_order
-                )
-            # Terminal payloads can repeat or regress counters. Preserve both
-            # sides of ingest because the tracker accepts terminal
-            # status regressions before it is finalized below.
-            progress_after_ingest = self.order_progress_tracker.get_record(
-                client_order_id
+            return
+        if status_enum is OrderStatus.UPDATE:
+            self._update_dashboard_order_status(
+                client_order_id,
+                normalized_order,
+                status_enum,
             )
-            for progress_record in (
-                progress_before_ingest,
-                progress_after_ingest,
-            ):
-                if progress_record is None:
-                    continue
-                rearm_cumulative_filled = max(
-                    rearm_cumulative_filled,
-                    progress_record.last_cumulative_qty_processed,
-                )
-                rearm_number_of_fills = max(
-                    rearm_number_of_fills,
-                    progress_record.last_number_of_fills_seen,
-                )
-
-        # A revealed anchor reprice is a cancel-to-hidden rearm, not an
-        # ordinary terminal cancellation. Consume it after cumulative fill
-        # evidence is ingested but before the placement status can propagate
-        # CANCELLED to its logical execution unit.
-        rearm_cancel_status = None
-        cancel_projection_consumed = False
-        if status == OrderStatus.CANCELLED and self.stealth_order_bridge:
-            candidate_rearm_status = (
-                self.stealth_order_bridge.consume_anchor_rearm_cancellation(
-                    client_order_id,
-                    exchange_order_id=normalized_order.get("order_id"),
-                    cumulative_filled_size=rearm_cumulative_filled,
-                    number_of_fills=rearm_number_of_fills,
-                )
-            )
-            if isinstance(candidate_rearm_status, StealthOrderStatus):
-                rearm_cancel_status = candidate_rearm_status
-            elif candidate_rearm_status is None:
-                cancel_projection_consumed = (
-                    self.stealth_order_bridge
-                    .is_anchor_rearm_placement_tombstoned(
-                        client_order_id,
-                        exchange_order_id=normalized_order.get("order_id"),
-                    )
-                    is True
-                )
-
-        if status == OrderStatus.FILLED and outstanding_hold_amount > 0:
-            self.log_message(
-                "order",
-                self.build_event_log_payload(
-                    "filled_order_waiting_for_hold_clear",
-                    source=self.build_order_log_context(normalized_order),
-                    outstanding_hold_amount=normalized_order.get("outstanding_hold_amount"),
-                ),
+            self.websocket_hooks.call_post_order_status(
+                status_enum,
+                normalized_order,
             )
             return
 
-        # Step 4: Process status transitions. A cancellation could only be
-        # persisted after the rearm consumer had the factual fill watermark.
-        # A consumed rearm already wrote placement and logical status under
-        # its SID lock, so the generic projection must not overwrite it.
-        if (
-            not status_projection_attempted
-            and rearm_cancel_status is None
-            and not cancel_projection_consumed
-        ):
-            status_projection_attempted = True
-            status_projection_complete = (
-                self._try_persist_execution_unit_order_status(
-                    normalized_order
-                )
-            )
-
-        if status == OrderStatus.SNAPSHOT:
-            return
-        if status == OrderStatus.CANCEL_QUEUED:
-            return
-        if status == OrderStatus.PENDING:
-            return
-        if status == OrderStatus.QUEUED:
-            return
-        if status == OrderStatus.EDIT_QUEUED:
-            return
-        if status == OrderStatus.FAILED:
+        if status_enum is OrderStatus.FAILED:
             self.log_message(
                 "error",
                 self.build_event_log_payload(
@@ -3276,13 +3440,7 @@ class OrderEngine:
                     **self.include_debug_fields(raw_order=normalized_order),
                 ),
             )
-            self._finalize_order_progress(client_order_id, "CANCELLED")
-            self._update_dashboard_order_status(client_order_id, normalized_order, status)
-            with self.orderbook_lock:
-                self.orderbook.order.pop(client_order_id, None)
-            self.websocket_hooks.call_post_order_status(status, normalized_order)
-            return
-        if status == OrderStatus.EXPIRED:
+        elif status_enum is OrderStatus.EXPIRED:
             self.log_message(
                 "warning",
                 self.build_event_log_payload(
@@ -3290,82 +3448,26 @@ class OrderEngine:
                     source=self.build_order_log_context(normalized_order),
                 ),
             )
-            self._finalize_order_progress(client_order_id, "CANCELLED")
-            self._update_dashboard_order_status(
-                client_order_id,
-                normalized_order,
-                status,
+        else:
+            self.log_message(
+                "order",
+                self.build_event_log_payload(
+                    "terminal_order_observed_provisional",
+                    source=self.build_order_log_context(normalized_order),
+                    status=status_enum.value,
+                    note=(
+                        "Awaiting two complete authoritative REST passes "
+                        "before terminal effects."
+                    ),
+                ),
             )
-            with self.orderbook_lock:
-                self.orderbook.order.pop(client_order_id, None)
-            self.websocket_hooks.call_post_order_status(status, normalized_order)
-            return
-        if status == OrderStatus.OPEN:
-            # Factual progress ingestion already happened above.
-            self._update_dashboard_order_status(client_order_id, normalized_order, status)
-            self.websocket_hooks.call_post_order_status(status, normalized_order)
-            return
-        if status == OrderStatus.UPDATE:
-            # Same as OPEN: the tracker already ingested factual progress.
-            self._update_dashboard_order_status(client_order_id, normalized_order, status)
-            self.websocket_hooks.call_post_order_status(status, normalized_order)
-            return
-        if status == OrderStatus.CANCELLED:
-            self._finalize_order_progress(client_order_id, "CANCELLED")
-            if rearm_cancel_status is None:
-                if status_projection_complete:
-                    self.handle_cancelled_order(normalized_order)
-            else:
-                self.complete_follow_up_processing(
-                    FollowUpKind.CANCELLED,
-                    client_order_id,
-                )
-            # The rearm consumer owns the logical execution lifecycle. Keep a
-            # distinct child placement's dashboard row truthful, but never
-            # project raw CANCELLED onto an SID-backed order after it has
-            # returned to HIDDEN (or already re-revealed).
-            if (
-                (
-                    rearm_cancel_status is None
-                    and not cancel_projection_consumed
-                )
-                or self.is_child_order(client_order_id)
-            ):
-                self._update_dashboard_order_status(
-                    client_order_id,
-                    normalized_order,
-                    status,
-                )
 
-            # Evict the terminal entry from the in-memory orderbook so the
-            # WS snapshot drift checker doesn't keep flagging it as
-            # "in_memory_only" forever. Must run after handle_*_order so
-            # downstream lookups (follow-up creation, external-order
-            # tracking) still see the row, and after dashboard update so
-            # the final terminal state is rendered.
-            with self.orderbook_lock:
-                self.orderbook.order.pop(client_order_id, None)
-            self.websocket_hooks.call_post_order_status(status, normalized_order)
-            return
-        if status == OrderStatus.FILLED:
-            self._finalize_order_progress(client_order_id, "FINALIZED")
-            if status_projection_complete:
-                self.handle_filled_order(normalized_order)
-            self._update_dashboard_order_status(client_order_id, normalized_order, status)
-
-            # Same eviction reason as the CANCELLED branch above.
-            with self.orderbook_lock:
-                self.orderbook.order.pop(client_order_id, None)
-            self.websocket_hooks.call_post_order_status(status, normalized_order)
-            return
-
-        self.log_message(
-            "warning",
-            self.build_event_log_payload(
-                "unrecognized_order_status",
-                status=status,
-                source=self.build_order_log_context(normalized_order),
-            ),
+        # Terminal user-channel rows are evidence, not lifecycle authority.
+        # Keep the last exact/nonterminal projection intact until the REST
+        # reconciler releases a stable terminal summary.
+        self.websocket_hooks.call_post_order_status(
+            status_enum,
+            normalized_order,
         )
 
     def _sync_stealth_exchange_order_id(self, order: dict) -> None:
@@ -3805,7 +3907,14 @@ class OrderEngine:
                     "entry_cost": position_data.get("entry_cost", 0),
                 })
 
-    def compute_order_template(self, client_order_id: str, target_movement: dict = None) -> dict:
+    def compute_order_template(
+        self,
+        client_order_id: str,
+        target_movement: dict = None,
+        *,
+        authoritative_size: Optional[float] = None,
+        authoritative_price: Optional[float] = None,
+    ) -> dict:
         """Compute follow-up order template for a given order.
         
         Args:
@@ -3834,6 +3943,8 @@ class OrderEngine:
             snapshot,
             order_id=client_order_id,
             target_movement=target_movement,
+            authoritative_size=authoritative_size,
+            authoritative_price=authoritative_price,
         )
 
     def resolve_parent_target_movement(self, parent_client_order_id: str) -> dict:
@@ -3953,8 +4064,31 @@ class OrderEngine:
         }
         return current_order_replacement < max_order_replacement, details
 
-    def handle_cancelled_order(self, order: dict) -> None:
-        """Handle one cancelled source through a durable first decision."""
+    def handle_cancelled_order(
+        self,
+        order: dict,
+        *,
+        execution_summary: AuthoritativeExecutionSummary,
+    ) -> bool:
+        """Handle one REST-converged cancellation through a durable decision."""
+
+        if execution_summary.status is not OrderStatus.CANCELLED:
+            raise OrderProcessingError(
+                "cancelled handler requires an exact CANCELLED summary"
+            )
+        exact_context = self._authoritative_decision_context(
+            execution_summary
+        )
+
+        def record_final(
+            decision: TerminalFollowUpDecision,
+            **context: Any,
+        ) -> bool:
+            return self._record_final_terminal_follow_up(
+                origin,
+                decision,
+                context={**exact_context, **context},
+            )
 
         client_order_id = str(order["client_order_id"])
         kind = FollowUpKind.CANCELLED
@@ -3969,7 +4103,7 @@ class OrderEngine:
                     },
                 ),
             )
-            return
+            return False
 
         original_stealth_order = None
         if self.stealth_order_bridge:
@@ -3996,12 +4130,10 @@ class OrderEngine:
                 "cancelled",
                 processed_flag_name=None,
             )
-            self._record_final_terminal_follow_up(
-                origin,
+            return record_final(
                 TerminalFollowUpDecision.EXTERNAL_ORDER,
-                context={"reason": "external_order_no_follow_up"},
+                reason="external_order_no_follow_up",
             )
-            return
 
         if original_stealth_order is None:
             get_runtime_controller().request_pause()
@@ -4016,30 +4148,29 @@ class OrderEngine:
                     },
                 ),
             )
-            return
+            return False
 
-        if self._replay_existing_terminal_follow_up(origin):
-            return
+        replayed = self._replay_existing_terminal_follow_up(origin)
+        if replayed is not None:
+            return replayed
 
         if StealthOrderManager.is_operator_cancel_requested(
             original_stealth_order
         ):
-            self._record_final_terminal_follow_up(
-                origin,
+            return record_final(
                 TerminalFollowUpDecision.OPERATOR_STOPPED,
-                context={"reason": "durable_operator_stop_marker"},
+                reason="durable_operator_stop_marker",
             )
-            return
 
         execution_persisted = self.stealth_order_bridge.update_execution(
             stealth_order_id=original_stealth_order["stealth_order_id"],
-            executed_size=0.0,
+            executed_size=float(execution_summary.filled_size),
             order_status=StealthOrderStatus.CANCELLED.value,
             placement_client_order_id=client_order_id,
         )
         if execution_persisted is False:
             self.release_follow_up_processing(kind, client_order_id)
-            return
+            return False
 
         with self.orderbook_lock:
             should_replace_cancelled = (
@@ -4047,14 +4178,10 @@ class OrderEngine:
                 is True
             )
         if not should_replace_cancelled:
-            self._record_final_terminal_follow_up(
-                origin,
+            return record_final(
                 TerminalFollowUpDecision.POLICY_DISABLED,
-                context={
-                    "reason": "cancelled_replacement_policy_disabled"
-                },
+                reason="cancelled_replacement_policy_disabled",
             )
-            return
 
         is_parent, parent_client_order_id = (
             self.resolve_parent_client_order_id(client_order_id)
@@ -4064,17 +4191,13 @@ class OrderEngine:
                 parent_client_order_id
             )
             if completed_move:
-                self._record_final_terminal_follow_up(
-                    origin,
+                return record_final(
                     TerminalFollowUpDecision.ROOT_MOVED,
-                    context={
-                        "move_id": completed_move.get("id"),
-                        "new_parent_client_order_id": completed_move.get(
-                            "new_parent_client_order_id"
-                        ),
-                    },
+                    move_id=completed_move.get("id"),
+                    new_parent_client_order_id=completed_move.get(
+                        "new_parent_client_order_id"
+                    ),
                 )
-                return
 
             if self.cancelled_move_persistence.has_pending_move(
                 parent_client_order_id
@@ -4101,7 +4224,7 @@ class OrderEngine:
                             "error": str(exc),
                         },
                     )
-                    return
+                    return False
 
                 if not move_result["success"]:
                     self.release_follow_up_processing(
@@ -4119,7 +4242,7 @@ class OrderEngine:
                             "message": move_result.get("message"),
                         },
                     )
-                    return
+                    return False
 
                 self.log_message(
                     "order",
@@ -4134,19 +4257,18 @@ class OrderEngine:
                         "trigger": "cancelled_order",
                     },
                 )
-                self._record_final_terminal_follow_up(
-                    origin,
+                return record_final(
                     TerminalFollowUpDecision.ROOT_MOVED,
-                    context={
-                        "move_id": move_result.get("move_id"),
-                        "new_parent_client_order_id": move_result.get(
-                            "new_parent_client_order_id"
-                        ),
-                    },
+                    move_id=move_result.get("move_id"),
+                    new_parent_client_order_id=move_result.get(
+                        "new_parent_client_order_id"
+                    ),
                 )
-                return
 
-        order_template = self.compute_order_template(client_order_id)
+        order_template = self.compute_order_template(
+            client_order_id,
+            authoritative_size=float(execution_summary.remaining_size),
+        )
         if not order_template:
             self.log_message(
                 "warning",
@@ -4162,7 +4284,7 @@ class OrderEngine:
                 ),
             )
             self.release_follow_up_processing(kind, client_order_id)
-            return
+            return False
 
         try:
             result = (
@@ -4184,6 +4306,7 @@ class OrderEngine:
                     ),
                     reveal_pricing_policy=None,
                     notes="Auto follow-up from cancelled order",
+                    decision_context=exact_context,
                 )
             )
         except Exception as exc:
@@ -4200,15 +4323,13 @@ class OrderEngine:
                     "client_order_id": client_order_id,
                 },
             )
-            return
+            return False
 
         if result is None:
-            self._record_final_terminal_follow_up(
-                origin,
+            return record_final(
                 TerminalFollowUpDecision.OPERATOR_STOPPED,
-                context={"reason": "operator_stop_won_source_lock"},
+                reason="operator_stop_won_source_lock",
             )
-            return
 
         result_published = self._finish_terminal_follow_up_result(result)
         if (
@@ -4228,7 +4349,7 @@ class OrderEngine:
                     "replayed": result.replayed,
                 },
             )
-        return
+        return result_published
 
     def _new_move_manager(self):
         """Build the cancelled-parent move workflow with required capabilities."""
@@ -4350,20 +4471,23 @@ class OrderEngine:
             }
 
     def _register_default_fill_hook(self) -> None:
-        """Register the default post-fill hook for recording fills to ledger.
+        """Register the default hook for logging committed exact fills.
         
-        This hook is called after a fill is recorded and logs the fill event.
+        This hook runs only after the authoritative fill row commits.
         It's registered as a non-blocking post-fill hook.
         
         Returns:
             None
         """
-        def default_post_fill_hook(fill_data: dict, trade_id: str) -> None:
+        def default_post_fill_hook(
+            fill_data: dict,
+            exchange_entry_id: str,
+        ) -> None:
             """Default post-fill hook: log the recorded fill."""
             try:
                 self.log_message(
                     "info",
-                    f"[LOT-TRACK] Fill hook recorded: {trade_id} {fill_data.get('side')} {fill_data.get('quantity')} {fill_data.get('instrument')} @ {fill_data.get('price')}, fees={fill_data.get('fees')}, client_order={fill_data.get('client_order_id')}"
+                    f"[LOT-TRACK] Fill hook recorded: {exchange_entry_id} {fill_data.get('side')} {fill_data.get('quantity')} {fill_data.get('instrument')} @ {fill_data.get('price')}, fees={fill_data.get('fees')}, client_order={fill_data.get('client_order_id')}"
                 )
             except Exception as e:
                 # Log but don't fail - this is non-blocking
@@ -4372,8 +4496,30 @@ class OrderEngine:
         if self.fill_event_hooks:
             self.fill_event_hooks.register_post_fill(default_post_fill_hook)
 
-    def handle_filled_order(self, order: dict) -> None:
-        """Handle one filled source through a durable first decision."""
+    def handle_filled_order(
+        self,
+        execution_summary: AuthoritativeExecutionSummary,
+    ) -> bool:
+        """Handle one REST-converged fill through a durable first decision."""
+
+        if execution_summary.status is not OrderStatus.FILLED:
+            raise OrderProcessingError(
+                "filled handler requires an exact FILLED summary"
+            )
+        order = self._authoritative_order_payload(execution_summary)
+        exact_context = self._authoritative_decision_context(
+            execution_summary
+        )
+
+        def record_final(
+            decision: TerminalFollowUpDecision,
+            **context: Any,
+        ) -> bool:
+            return self._record_final_terminal_follow_up(
+                origin,
+                decision,
+                context={**exact_context, **context},
+            )
 
         client_order_id = str(order["client_order_id"])
         kind = FollowUpKind.FILLED
@@ -4388,7 +4534,7 @@ class OrderEngine:
                     },
                 ),
             )
-            return
+            return False
 
         original_stealth_order = None
         if self.stealth_order_bridge:
@@ -4401,23 +4547,17 @@ class OrderEngine:
                 client_order_id,
                 original_stealth_order,
             )
-            filled_size = resolve_cumulative_filled(order)
-            if filled_size <= 0.0:
-                filled_size = safe_float(
-                    order.get("filled_size"),
-                    default=0.0,
-                )
             execution_persisted = self.stealth_order_bridge.update_execution(
                 stealth_order_id=original_stealth_order[
                     "stealth_order_id"
                 ],
-                executed_size=filled_size,
+                executed_size=float(execution_summary.filled_size),
                 order_status=StealthOrderStatus.EXECUTED.value,
                 placement_client_order_id=client_order_id,
             )
             if execution_persisted is False:
                 self.release_follow_up_processing(kind, client_order_id)
-                return
+                return False
 
         is_external_order = self._is_external_order(client_order_id)
         origin = self._terminal_follow_up_origin(
@@ -4432,12 +4572,10 @@ class OrderEngine:
                 "filled",
                 processed_flag_name=None,
             )
-            self._record_final_terminal_follow_up(
-                origin,
+            return record_final(
                 TerminalFollowUpDecision.EXTERNAL_ORDER,
-                context={"reason": "external_order_no_follow_up"},
+                reason="external_order_no_follow_up",
             )
-            return
 
         if original_stealth_order is None:
             get_runtime_controller().request_pause()
@@ -4452,20 +4590,19 @@ class OrderEngine:
                     },
                 ),
             )
-            return
+            return False
 
-        if self._replay_existing_terminal_follow_up(origin):
-            return
+        replayed = self._replay_existing_terminal_follow_up(origin)
+        if replayed is not None:
+            return replayed
 
         if StealthOrderManager.is_operator_cancel_requested(
             original_stealth_order
         ):
-            self._record_final_terminal_follow_up(
-                origin,
+            return record_final(
                 TerminalFollowUpDecision.OPERATOR_STOPPED,
-                context={"reason": "durable_operator_stop_marker"},
+                reason="durable_operator_stop_marker",
             )
-            return
 
         with self.orderbook_lock:
             should_replace_filled = (
@@ -4473,12 +4610,10 @@ class OrderEngine:
                 is True
             )
         if not should_replace_filled:
-            self._record_final_terminal_follow_up(
-                origin,
+            return record_final(
                 TerminalFollowUpDecision.POLICY_DISABLED,
-                context={"reason": "filled_replacement_policy_disabled"},
+                reason="filled_replacement_policy_disabled",
             )
-            return
 
         parent_client_order_id = origin.root_client_order_id
         self._seed_parent_order_cache_from_db(parent_client_order_id)
@@ -4506,6 +4641,10 @@ class OrderEngine:
         order_template = self.compute_order_template(
             client_order_id,
             target_movement=target_movement,
+            authoritative_size=float(execution_summary.filled_size),
+            authoritative_price=float(
+                execution_summary.weighted_average_price
+            ),
         )
         if not order_template:
             self.log_message(
@@ -4522,11 +4661,9 @@ class OrderEngine:
                 ),
             )
             self.release_follow_up_processing(kind, client_order_id)
-            return
+            return False
 
-        filled_price = float(
-            order.get("price", order.get("avg_price", 0))
-        )
+        filled_price = float(execution_summary.weighted_average_price)
         follow_up_price = float(order_template["start_price"])
         order_side = resolve_order_side(order) or OrderSide.BUY.value
         order_size = float(order_template["order_base_size"])
@@ -4594,29 +4731,25 @@ class OrderEngine:
                         ),
                     },
                 )
-                self._record_final_terminal_follow_up(
-                    origin,
+                return record_final(
                     TerminalFollowUpDecision.UNPROFITABLE,
-                    context={
-                        "filled_price": filled_price,
-                        "follow_up_price": follow_up_price,
-                        "gross_profit": profit_result.get(
-                            "gross_profit",
-                            0,
-                        ),
-                        "total_fees": profit_result.get(
-                            "total_fees",
-                            0,
-                        ),
-                        "net_profit": profit_result.get(
-                            "net_profit",
-                            0,
-                        ),
-                    },
+                    filled_price=filled_price,
+                    follow_up_price=follow_up_price,
+                    gross_profit=profit_result.get(
+                        "gross_profit",
+                        0,
+                    ),
+                    total_fees=profit_result.get(
+                        "total_fees",
+                        0,
+                    ),
+                    net_profit=profit_result.get(
+                        "net_profit",
+                        0,
+                    ),
                 )
-                return
 
-        fill_price = float(order.get("price", follow_up_price))
+        fill_price = filled_price
         self.stealth_order_bridge.stealth_manager.publish_market_data(
             str(product_id),
             {
@@ -4643,6 +4776,7 @@ class OrderEngine:
                     limit_price=follow_up_price,
                     reveal_pricing_policy=None,
                     notes="Auto follow-up from stealth order reveal",
+                    decision_context=exact_context,
                 )
             )
         except Exception as exc:
@@ -4661,15 +4795,13 @@ class OrderEngine:
                     "client_order_id": client_order_id,
                 },
             )
-            return
+            return False
 
         if result is None:
-            self._record_final_terminal_follow_up(
-                origin,
+            return record_final(
                 TerminalFollowUpDecision.OPERATOR_STOPPED,
-                context={"reason": "operator_stop_won_source_lock"},
+                reason="operator_stop_won_source_lock",
             )
-            return
 
         result_published = self._finish_terminal_follow_up_result(result)
         if (
@@ -4720,7 +4852,7 @@ class OrderEngine:
                 },
             )
 
-        return
+        return result_published
 
     def build_parent_child_order_ids_snapshot(self) -> tuple:
         """Build a validated flat hierarchy from persisted order_parent rows.
@@ -5566,8 +5698,13 @@ class OrderEngine:
         """
         self.load_parent_child_order_ids(force_log=True)
         self._raise_if_background_startup_stopped("parent/child hydration")
-        self._hydrate_order_progress_tracker_from_db()
-        self._raise_if_background_startup_stopped("order-progress hydration")
+        self._commit_startup_activation(
+            "execution-reconciler",
+            self.execution_reconciler.start,
+        )
+        self._raise_if_background_startup_stopped(
+            "execution reconciler startup"
+        )
 
         # Publish the explicit non-operational STARTING state. Readiness is
         # published only after the required launch sequence below returns.
@@ -5851,6 +5988,10 @@ class OrderEngine:
             # Every component stop is idempotent. Reattempt each one on a
             # subsequent call so a transient exception or bounded join does
             # not permanently suppress cleanup from the canonical drain.
+            try:
+                self.execution_reconciler.stop()
+            except Exception:
+                pass
             try:
                 sweeper = getattr(self, "_hotpoint_decay_sweeper", None)
                 if sweeper is not None:

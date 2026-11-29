@@ -56,7 +56,7 @@ runtime table must contain zero rows. `market_candle_1m` and `market_tick` are
 the only additional public tables allowed; their telemetry rows may be
 preserved. Unknown public tables or existing trading state fail closed.
 
-`DISABLE_RECONCILER` must be unset or explicitly false. Deployment always sets
+Reconciliation has no runtime bypass. Deployment always sets
 `ENGINE_START_PAUSED=true`. If `DASHBOARD_SERVER_HOST` is absent, the launcher
 defaults it to `127.0.0.1`.
 

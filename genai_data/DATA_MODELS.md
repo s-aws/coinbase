@@ -142,11 +142,17 @@ Primary mutable structures:
 - follow-up claim ledger (a disposable same-process fast guard, never durable
   completion or restart evidence)
 
-### `OrderProgressTracker` (`business/order_progress.py`)
-Per-`client_order_id` watermark records for:
-- cumulative quantity processed
-- fee/value counters
-- snapshot sequence and derived trade key generation
+### Exact execution records (`core/models.py`)
+
+- `OrderExecutionObservation`: immutable provisional cumulative order evidence
+  with authenticated-envelope metadata.
+- `ExecutionWorkItem`: one durable placement identity and its current
+  reconciliation/effect state.
+- `AuthoritativeFill`: one exact REST historical-fill entry.
+- `AuthoritativeExecutionSummary`: validated aggregate plus complete exact fill
+  set used by lifecycle consumers.
+- `ReconciliationPassCommit`: atomic persistence outcome, including newly
+  inserted entries and any released stable summary.
 
 ### Dashboard State (`dashboard_server.py`)
 `engine_state` includes:
@@ -323,26 +329,30 @@ reader and remains visible in plural audit history.
 Move-revealed audit table for stealth orders.
 
 ### `fill_ledger`
-Append-only compatibility ledger. `WS_DERIVED` rows are synthetic deltas from
-cumulative order observations and are not authoritative individual fills.
 
-Key id columns:
-- `derived_trade_key` (unique WS-derived idempotency key)
-- `exchange_trade_id`, `exchange_entry_id` (REST-authoritative ids)
-- `reconciliation_status` (`WS_DERIVED`, `RECONCILED`, `MISMATCH`)
-
-### `order_match_audit`
-Per-observation derived-counter audit rows for WebSocket order progress.
+Append-only authoritative REST fill entries. `exchange_entry_id` is unique and
+is the idempotency identity. Each row also retains exchange trade/order IDs,
+internal placement/root `client_order_id` values, exact size/price/commission,
+trade and sequence timestamps, liquidity indicator, sizing mode, and raw REST
+payload. A populated legacy synthetic schema is rejected rather than migrated.
 
 ### `order_event_stream`
 Normalized event timeline across placement, status changes, triggers, and hooks.
 
-### `partial_fill_progress`
-Legacy-named compatibility watermark for cumulative order observations. It
-does not enable a partial-fill follow-up strategy, does not prove fill
-completeness, and is not fully restart-safe because the durable row omits
-value, fee, and snapshot-sequence decomposition fields. Current terminal
-cleanup also prevents it from safely absorbing later cumulative updates.
+### `order_execution_state`
+
+One row per accepted placement. It freezes internal/root/exchange identity,
+product, side, and intended size; stores monotonic provisional high-watermarks;
+and owns exact REST aggregate state, retry scheduling, stable-pass evidence,
+quarantine reason, converged fill-set digest, and terminal-effect
+acknowledgement. `ExecutionSyncStatus` and `ExecutionEffectStatus` define the
+closed state vocabularies.
+
+### `order_observation_audit`
+
+Immutable raw provisional evidence from user updates, snapshots, accepted
+placement, or REST reconciliation. Authenticated envelope generation and
+sequence form a partial unique identity. These rows never become fills.
 
 ## Analytics Support Tables
 
@@ -379,7 +389,7 @@ accepts `reveal_pricing_policy` and `follow_up_reveal_direction`.
 
 - Internal key: `client_order_id`
 - Exchange key: `order_id`
-- Fill idempotency key: `derived_trade_key`
+- Exact fill idempotency key: `exchange_entry_id`
 
 See `ORDER_ID_HANDLING.md` for strict usage rules.
 

@@ -6,6 +6,8 @@ from unittest.mock import Mock
 
 from core.orderbook import OrderBook
 from core.order_engine import OrderEngine
+from tests.order_engine_support import authoritative_summary
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 def _build_engine():
@@ -39,10 +41,10 @@ def _build_engine():
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=db_module,
-        fill_ledger_persistence=Mock(),
+        execution_reconciliation_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
-        terminal_follow_up_persistence=Mock(),
+        terminal_follow_up_persistence=inert_stealth_persistence(),
         subscription=subscription,
         api_key="test_key",
         api_secret="test_secret",
@@ -74,17 +76,26 @@ def test_user_event_flow_uses_client_order_id_for_stealth_correlation(project_ro
     engine.orderbook.should_replace = {"FILLED": False, "CANCELLED": False}
     engine.fill_repo = None
 
-    engine.process_user_event({"type": "filled", "orders": [sample_order]})
+    engine.process_user_order(sample_order)
 
     stealth_bridge.sync_exchange_order_id_for_placed_order.assert_called_once_with(
         sample_order["client_order_id"],
         sample_order["order_id"],
     )
-    ownership_lookups = (
-        stealth_manager.find_stealth_order_by_placed_order_id.call_args_list
-    )
-    assert len(ownership_lookups) == 2
-    assert all(
-        lookup.args == (sample_order["client_order_id"],)
-        for lookup in ownership_lookups
+    stealth_manager.find_stealth_order_by_placed_order_id.assert_not_called()
+
+    engine._is_external_order = Mock(return_value=True)
+    assert engine.handle_filled_order(
+        authoritative_summary(
+            client_order_id=sample_order["client_order_id"],
+            exchange_order_id=sample_order["order_id"],
+            product_id=sample_order["product_id"],
+            side=sample_order["order_side"],
+            filled_size=sample_order.get("filled_size", "1"),
+            intended_size=sample_order.get("filled_size", "1"),
+            price=sample_order.get("average_filled_price", "1"),
+        )
+    ) is True
+    stealth_manager.find_stealth_order_by_placed_order_id.assert_called_once_with(
+        sample_order["client_order_id"]
     )

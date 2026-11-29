@@ -7,6 +7,7 @@ from core.enums import OrderStatus, TerminalFollowUpDecision
 from core.models import TerminalFollowUpCommitResult
 from core.order_engine import OrderEngine
 from tests.stealth_persistence_fakes import inert_stealth_persistence
+from tests.order_engine_support import authoritative_summary
 
 
 def _build_engine() -> OrderEngine:
@@ -37,7 +38,7 @@ def _build_engine() -> OrderEngine:
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=db_module,
-        fill_ledger_persistence=Mock(),
+        execution_reconciliation_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
         terminal_follow_up_persistence=inert_stealth_persistence(),
@@ -98,19 +99,10 @@ def test_duplicate_filled_event_creates_follow_up_once():
     stealth_bridge.create_follow_up_stealth_order.side_effect = create_follow_up
     engine.stealth_order_bridge = stealth_bridge
 
-    filled_order = {
-        "client_order_id": "placed-1",
-        "order_id": "exchange-1",
-        "product_id": "BTC-USDC",
-        "order_side": "BUY",
-        "side": "BUY",
-        "price": "100.0",
-        "avg_price": "100.0",
-        "size": "0.01",
-        "filled_size": "0.01",
-        "status": OrderStatus.FILLED.value,
-        "outstanding_hold_amount": "0",
-    }
+    filled_order = authoritative_summary(
+        intended_size="0.01",
+        filled_size="0.01",
+    )
 
     engine.handle_filled_order(filled_order)
     engine.handle_filled_order(filled_order)

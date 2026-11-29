@@ -12,7 +12,7 @@ with a simple, repeatable execution policy.
 
 ## Current Inventory (2026-11-28)
 
-- `tests/unit/`: 41 test files
+- `tests/unit/`: 37 test files
 - `tests/integration/`: 7 test files
 - `tests/regression/`: 83 test files
 - `tests/e2e/`: 2 test files
@@ -49,7 +49,7 @@ test cases unless the user explicitly requests them.
 - orderbook v2 behavior and claim ledgers
 - fee regime adaptation and profit validation
 - size validation and increment quantization
-- fill ledger append + reconciler matching logic
+- authoritative fill-ledger reads and exact-fill event projection
 - condition evaluators and stealth manager helpers
 
 ### Integration coverage highlights
@@ -62,8 +62,9 @@ test cases unless the user explicitly requests them.
 - order id/client order id discipline
 - durable terminal-decision replay, filled/cancelled namespace independence,
   atomic child rollback, and database-serialized cancellation-cap enforcement
-- cumulative-observation delta, replay suppression, and compatibility ledger
-  behavior
+- provisional cumulative-observation audit, monotonic merge, complete REST
+  paging, stable convergence, exact ledger idempotency, retry/quarantine, and
+  post-commit consumer behavior
 - runtime controller STARTING/readiness, sticky startup-pause, pause/resume,
   and drain correctness
 - startup admission rejection across dashboard, stealth reveal, and hotpoint
@@ -85,7 +86,7 @@ test cases unless the user explicitly requests them.
 - stop-dominant initial fee refresh, coherent sampled dashboard status with
   stop-dominant publication, websocket disconnect ownership, and retryable
   engine cleanup
-- cross-source reconciliation and ownership partitioning
+- cross-source drift routing and authoritative execution reconciliation
 - DB cursor thread-safety guarantees
 - DB production-guard behavior for pytest and direct test-shaped scripts
 - module-zone direction, import-cycle, broad constructor capability, and

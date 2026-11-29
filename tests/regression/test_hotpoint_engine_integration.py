@@ -4,7 +4,7 @@ Covers the wiring path that pure-unit tests on the building blocks
 (detector / rate limiter / placer / sweeper) cannot reach:
 
   * The detector + rate limiter + policy are constructed at engine init.
-  * A WS-derived ``OrderSnapshotDelta`` flowing through the dispatcher
+  * A newly committed authoritative REST fill flowing through the dispatcher
     correctly funnels into the placer ONLY when the parent has
     ``enable_hotpoint_replication=TRUE``.
   * The opt-in gate prevents non-hotpoint-flagged parents from ever
@@ -14,16 +14,17 @@ Covers the wiring path that pure-unit tests on the building blocks
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
+from decimal import Decimal
 from unittest.mock import Mock, patch
 
 import pytest
 
-from business.order_progress import OrderSnapshotDelta
 from core.orderbook import OrderBook
 import core.order_engine as order_engine_module
 from core.order_engine import OrderEngine
-from core.enums import EngineState
+from core.enums import EngineState, OrderSide
+from core.models import AuthoritativeFill
 from core.runtime_controller import RuntimeController
 
 
@@ -72,10 +73,12 @@ def _build_engine():
     subscription = Mock()
     subscription.channels = ["user"]
 
+    execution_persistence = Mock()
+    execution_persistence.record_accepted_execution.return_value = True
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=db_module,
-        fill_ledger_persistence=Mock(),
+        execution_reconciliation_persistence=execution_persistence,
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
         terminal_follow_up_persistence=Mock(),
@@ -92,26 +95,27 @@ def _build_engine():
     return engine
 
 
-def _delta(coid="child-coid", side="BUY", price=100.0):
-    return OrderSnapshotDelta(
+def _fill(coid="child-coid", side="BUY", price=100.0):
+    return AuthoritativeFill(
+        exchange_entry_id=f"entry-{coid}",
+        exchange_trade_id=f"trade-{coid}",
+        exchange_order_id=f"exchange-{coid}",
         client_order_id=coid,
+        root_client_order_id=(
+            "auto-placed-coid"
+            if coid == "auto-placed-coid"
+            else "parent-root"
+        ),
         product_id="BTC-USDC",
-        side=side,
-        cumulative_quantity=0.001,
-        filled_value=0.1,
-        total_fees=0.0,
-        number_of_fills=1,
-        leaves_quantity=0.0,
-        completion_percentage=100.0,
-        outstanding_hold_amount=0.0,
-        status="FILLED",
-        size_delta=0.001,
-        value_delta=0.1,
-        fee_delta=0.0,
-        derived_price=price,
-        derived_trade_key=f"trade-{coid}-1",
-        snapshot_seq=1,
-        observed_at=datetime.utcnow(),
+        side=OrderSide(side),
+        price=Decimal(str(price)),
+        size=Decimal("0.001"),
+        commission=Decimal("0"),
+        trade_time=datetime.now(timezone.utc),
+        sequence_timestamp=None,
+        liquidity_indicator="MAKER",
+        size_in_quote=False,
+        raw_payload={"entry_id": f"entry-{coid}"},
     )
 
 
@@ -139,7 +143,7 @@ def test_non_optin_parent_never_feeds_detector():
     spy_record = Mock(wraps=engine._hotpoint_detector.record_fill)
     engine._hotpoint_detector.record_fill = spy_record
 
-    engine._maybe_dispatch_hotpoint(_delta())
+    engine._maybe_dispatch_hotpoint(_fill())
 
     spy_record.assert_not_called()
 
@@ -154,7 +158,7 @@ def test_optin_parent_via_orderbook_cache_feeds_detector():
     spy_record = Mock(wraps=engine._hotpoint_detector.record_fill)
     engine._hotpoint_detector.record_fill = spy_record
 
-    engine._maybe_dispatch_hotpoint(_delta())
+    engine._maybe_dispatch_hotpoint(_fill())
 
     spy_record.assert_called_once()
 
@@ -183,7 +187,7 @@ def test_three_fills_from_optin_parent_trigger_placement():
     engine.rest_client = fake_rest
     with patch("database.order.insert_order_parent", fake_insert):
         for _ in range(3):
-            engine._maybe_dispatch_hotpoint(_delta(price=100.0))
+            engine._maybe_dispatch_hotpoint(_fill(price=100.0))
 
     fake_rest.limit_order_gtc.assert_called_once()
     fake_insert.assert_called_once()
@@ -217,7 +221,7 @@ def test_starting_trigger_is_skipped_and_later_fill_can_place_when_ready(
     engine.rest_client = fake_rest
     with patch("database.order.insert_order_parent", fake_insert):
         for _ in range(3):
-            engine._maybe_dispatch_hotpoint(_delta(price=100.0))
+            engine._maybe_dispatch_hotpoint(_fill(price=100.0))
 
         fake_rest.limit_order_gtc.assert_not_called()
         fake_insert.assert_not_called()
@@ -228,7 +232,7 @@ def test_starting_trigger_is_skipped_and_later_fill_can_place_when_ready(
         # is required to produce the next detector event.
         fake_rest.limit_order_gtc.assert_not_called()
         fake_insert.assert_not_called()
-        engine._maybe_dispatch_hotpoint(_delta(price=100.0))
+        engine._maybe_dispatch_hotpoint(_fill(price=100.0))
 
     fake_rest.limit_order_gtc.assert_called_once()
     fake_insert.assert_called_once()
@@ -264,8 +268,8 @@ def test_auto_placed_rows_inserted_without_cascade_flag():
     engine._hotpoint_detector.record_fill = spy_record
 
     # A fill on the auto-placed COID must NOT enter the detector.
-    auto_delta = _delta(coid="auto-placed-coid", price=100.0)
-    engine._maybe_dispatch_hotpoint(auto_delta)
+    auto_fill = _fill(coid="auto-placed-coid", price=100.0)
+    engine._maybe_dispatch_hotpoint(auto_fill)
     spy_record.assert_not_called()
 
 
@@ -277,7 +281,7 @@ def test_dispatch_swallows_unexpected_exceptions():
     engine = _build_engine()
     engine.get_parent_of_child = Mock(side_effect=RuntimeError("boom"))
     # Must not raise.
-    engine._maybe_dispatch_hotpoint(_delta())
+    engine._maybe_dispatch_hotpoint(_fill())
 
 
 def test_non_positive_price_short_circuits():
@@ -289,27 +293,8 @@ def test_non_positive_price_short_circuits():
     spy_record = Mock(wraps=engine._hotpoint_detector.record_fill)
     engine._hotpoint_detector.record_fill = spy_record
 
-    engine._maybe_dispatch_hotpoint(_delta(price=0.0))
-    engine._maybe_dispatch_hotpoint(_delta(price=-1.0))
-    spy_record.assert_not_called()
-
-
-def test_delta_without_new_match_short_circuits():
-    """Engine guards on is_new_match BEFORE calling dispatcher in the real
-    pipeline, but the dispatcher itself must also defend so direct callers
-    can't bypass the gate.
-    """
-    engine = _build_engine()
-    engine.orderbook.parent_order_ids["parent-root"] = {
-        "enable_hotpoint_replication": True,
-    }
-    engine.get_parent_of_child = Mock(return_value="parent-root")
-    spy_record = Mock(wraps=engine._hotpoint_detector.record_fill)
-    engine._hotpoint_detector.record_fill = spy_record
-
-    no_advance = _delta()
-    no_advance = no_advance.__class__(**{**no_advance.__dict__, "size_delta": 0.0})
-    engine._maybe_dispatch_hotpoint(no_advance)
+    engine._maybe_dispatch_hotpoint(_fill(price=0.0))
+    engine._maybe_dispatch_hotpoint(_fill(price=-1.0))
     spy_record.assert_not_called()
 
 

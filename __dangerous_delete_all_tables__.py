@@ -11,12 +11,10 @@ Useful for resetting the database during development or testing.
 
 Example:
     >>> python __dangerous_delete_all_tables__.py
-    Found 5 table(s) to delete:
+    Found N table(s) to delete:
       - order_parent
       - stealth_orders
-      - stealth_order_snapshots
-      - stealth_order_reveal_history
-      - order_moves
+      - ...
     Dropped table: order_parent
     ...
     All tables deleted successfully!
@@ -67,12 +65,10 @@ def main() -> None:
     
     Example:
         >>> main()
-        Found 5 table(s) to delete:
+        Found N table(s) to delete:
           - order_parent
           - stealth_orders
-          - stealth_order_snapshots
-          - stealth_order_reveal_history
-          - order_moves
+          - ...
         Dropped table: order_parent
         ...
         All tables deleted successfully!

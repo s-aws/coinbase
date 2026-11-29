@@ -14,7 +14,6 @@ class FakeEventStreamPersistence:
         self.created_lifecycle_history_table = False
         self.created_reveal_history_table = False
         self.created_snapshots_table = False
-        self.created_partial_fill_progress_table = False
         self.inserted_events = []
         self.inserted_lifecycle_events = []
         self.inserted_snapshots = []
@@ -25,7 +24,6 @@ class FakeEventStreamPersistence:
         self.created_lifecycle_history_table = True
         self.created_reveal_history_table = True
         self.created_snapshots_table = True
-        self.created_partial_fill_progress_table = True
 
     def append_order_event(self, **kwargs):
         self.inserted_events.append(kwargs)
@@ -54,7 +52,6 @@ def test_initialize_table_creates_lifecycle_history_table():
     assert persistence.created_lifecycle_history_table is True
     assert persistence.created_reveal_history_table is True
     assert persistence.created_snapshots_table is True
-    assert persistence.created_partial_fill_progress_table is True
 
 
 def test_initialize_table_failure_disables_event_stream():

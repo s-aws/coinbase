@@ -77,6 +77,7 @@ from business.placement_response import classify_placement_response
 from core.constants import DEFAULT_MAX_ORDER_REPLACEMENT
 from core.enums import (
     Direction,
+    ExecutionReconciliationReason,
     FollowUpRevealDirection,
     TerminalFollowUpDecision,
     OrderPlacementOutcome,
@@ -2103,6 +2104,39 @@ class StealthOrderManager:
             )
             return False
 
+        try:
+            reconciliation_requested = (
+                self._stealth_parent_persistence
+                .request_execution_reconciliation(
+                    str(placement_client_order_id),
+                    reason=(
+                        ExecutionReconciliationReason.PENDING_REARM.value
+                    ),
+                )
+            )
+        except Exception as exc:
+            reconciliation_requested = False
+            reconciliation_error = str(exc)
+        else:
+            reconciliation_error = None
+        if not reconciliation_requested:
+            get_runtime_controller().request_pause()
+            self.log_callback(
+                "error",
+                {
+                    "event": "stealth_anchor_rearm_reconciliation_request_failed",
+                    "stealth_order_id": order.get("stealth_order_id"),
+                    "placement_client_order_id": placement_client_order_id,
+                    "exchange_order_id": exchange_order_id,
+                    "error": reconciliation_error,
+                    "note": (
+                        "Pending intent retained; cancel was not sent because "
+                        "durable exact recovery could not be armed."
+                    ),
+                },
+            )
+            return False
+
         rest_client = self._require_rest_client()
         try:
             with get_runtime_controller().track_inflight(INFLIGHT_REST_PLACE):
@@ -3731,6 +3765,31 @@ class StealthOrderManager:
                 "previous_submitted_price": plan.old_submitted_price,
             }
             order.setdefault("revealed_orders", []).append(move_reveal_event)
+            identity_persisted = self._run_accepted_local_finalization_step(
+                order,
+                placement_client_order_id=placement_client_order_id,
+                exchange_order_id=new_exchange_order_id,
+                stage="move.persist_execution_identity",
+                operation=lambda: (
+                    self._stealth_parent_persistence.record_accepted_execution(
+                        client_order_id=placement_client_order_id,
+                        root_client_order_id=plan.root_parent_client_order_id,
+                        exchange_order_id=new_exchange_order_id,
+                        product_id=order["product_id"],
+                        side=order["side"],
+                        intended_size=safe_float(
+                            order.get("remaining_size"),
+                            default=0.0,
+                        ),
+                    )
+                ),
+                incomplete_message=(
+                    "accepted move execution identity was not persisted"
+                ),
+                reveal_event=move_reveal_event,
+            )
+            if not identity_persisted:
+                get_runtime_controller().request_pause()
             if not index_succeeded:
                 self._record_accepted_local_finalization_error(
                     order,
@@ -4888,6 +4947,9 @@ class StealthOrderManager:
         _terminal_follow_up_origin: Optional[
             TerminalFollowUpOrigin
         ] = None,
+        _terminal_follow_up_decision_context: Optional[
+            Mapping[str, Any]
+        ] = None,
     ) -> str | TerminalFollowUpCommitResult:
         """
         Create an order with automated reveal condition.
@@ -5143,6 +5205,9 @@ class StealthOrderManager:
                 ),
                 target_movement=float(target_movement),
                 target_movement_type=target_movement_type,
+                decision_context=dict(
+                    _terminal_follow_up_decision_context or {}
+                ),
             )
             with self._get_creation_lock():
                 commit_result = (
@@ -6313,6 +6378,31 @@ class StealthOrderManager:
             "reveal_price_fallback_used": reveal_plan.fallback_used,
             "post_only_retry_attempts": len(post_only_attempts),
         }
+
+        accepted_identity_persisted = self._run_accepted_local_finalization_step(
+            order,
+            placement_client_order_id=placed_order_id,
+            exchange_order_id=exchange_order_id,
+            stage="reveal.persist_execution_identity",
+            operation=lambda: (
+                self._stealth_parent_persistence.record_accepted_execution(
+                    client_order_id=placed_order_id,
+                    root_client_order_id=(
+                        root_parent_for_placement or placed_order_id
+                    ),
+                    exchange_order_id=exchange_order_id,
+                    product_id=order["product_id"],
+                    side=order["side"],
+                    intended_size=slice_size,
+                )
+            ),
+            incomplete_message=(
+                "accepted execution identity was not persisted"
+            ),
+            reveal_event=reveal_event,
+        )
+        if not accepted_identity_persisted:
+            get_runtime_controller().request_pause()
         
         order["revealed_orders"].append(reveal_event)
         order["revealed_size"] += slice_size
@@ -7232,6 +7322,7 @@ class StealthOrderManager:
         target_movement: Optional[float] = None,
         target_movement_type: str = "P",
         follow_up_stealth_order_id: Optional[str] = None,
+        decision_context: Optional[Mapping[str, Any]] = None,
     ) -> TerminalFollowUpCommitResult:
         """Serialize root-strategy resolution with follow-up persistence."""
 
@@ -7249,6 +7340,7 @@ class StealthOrderManager:
                 target_movement=target_movement,
                 target_movement_type=target_movement_type,
                 follow_up_stealth_order_id=follow_up_stealth_order_id,
+                decision_context=decision_context,
             )
 
     def _create_follow_up_stealth_order_locked(
@@ -7265,6 +7357,7 @@ class StealthOrderManager:
         target_movement: Optional[float] = None,
         target_movement_type: str = "P",
         follow_up_stealth_order_id: Optional[str] = None,
+        decision_context: Optional[Mapping[str, Any]] = None,
     ) -> TerminalFollowUpCommitResult:
         """Create a follow-up stealth order with same conditions as original.
         
@@ -7302,7 +7395,10 @@ class StealthOrderManager:
                 .record_terminal_follow_up_decision(
                     terminal_follow_up_origin,
                     TerminalFollowUpDecision.OPERATOR_STOPPED,
-                    context={"reason": "durable_operator_stop_marker"},
+                    context={
+                        **dict(decision_context or {}),
+                        "reason": "durable_operator_stop_marker",
+                    },
                 )
             )
 
@@ -7426,6 +7522,7 @@ class StealthOrderManager:
             target_movement_type=follow_up_target_movement_type,
             stealth_order_id=follow_up_stealth_order_id,
             _terminal_follow_up_origin=terminal_follow_up_origin,
+            _terminal_follow_up_decision_context=decision_context,
         )
         if not isinstance(commit_result, TerminalFollowUpCommitResult):
             raise OrderCreationError(

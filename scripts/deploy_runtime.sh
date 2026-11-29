@@ -47,14 +47,6 @@ for variable_name in COINBASE_API_KEY COINBASE_API_SECRET; do
     }
 done
 
-case "${DISABLE_RECONCILER:-}" in
-    ""|0|false|FALSE|False|no|NO|No|off|OFF|Off)
-        ;;
-    *)
-        fail "DISABLE_RECONCILER must be unset or explicitly false for deployment"
-        ;;
-esac
-
 case "${ENGINE_START_PAUSED:-}" in
     ""|1|true|TRUE|True|yes|YES|Yes|on|ON|On)
         export ENGINE_START_PAUSED=true

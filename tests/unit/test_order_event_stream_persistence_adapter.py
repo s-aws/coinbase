@@ -60,11 +60,6 @@ def test_adapter_preserves_event_storage_initialization_order() -> None:
             "create_stealth_order_snapshots_table",
             parent.snapshots,
         ),
-        patch.object(
-            order_db,
-            "create_partial_fill_progress_table",
-            parent.partial_progress,
-        ),
     ):
         adapter.ensure_event_stream_storage()
 
@@ -73,7 +68,6 @@ def test_adapter_preserves_event_storage_initialization_order() -> None:
         call.lifecycle_history(db_client=db_client),
         call.reveal_history(db_client=db_client),
         call.snapshots(db_client=db_client),
-        call.partial_progress(db_client=db_client),
     ]
 
 

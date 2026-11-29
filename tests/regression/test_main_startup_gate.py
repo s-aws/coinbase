@@ -2,14 +2,18 @@
 
 import threading
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
 import main
 import core.order_engine as order_engine_module
 from core import startup_reconciler
-from core.enums import EngineState, UserFeedPhase
+from core.enums import (
+    EngineState,
+    ExecutionReconciliationReason,
+    UserFeedPhase,
+)
 from core.runtime_controller import RuntimeController
 
 
@@ -30,6 +34,7 @@ def _bare_order_engine() -> main.OrderEngine:
     engine._shutdown_event = threading.Event()
     engine._market_tick_recorder = None
     engine._hotpoint_decay_sweeper = None
+    engine.execution_reconciler = Mock(name="execution_reconciler")
     engine.event_executor = Mock(name="event_executor")
     engine.fee_manager = None
     engine.projection_sink = Mock(name="projection_sink")
@@ -55,6 +60,10 @@ def _actors():
     return bridge, controller, engine
 
 
+def _reconciliation_report():
+    return startup_reconciler.ReconciliationReport()
+
+
 def test_unavailable_reconciliation_result_blocks_activation_and_engine(
     monkeypatch,
 ) -> None:
@@ -65,7 +74,6 @@ def test_unavailable_reconciliation_result_blocks_activation_and_engine(
 
     with pytest.raises(RuntimeError, match="could not verify"):
         main._run_reconciled_engine(
-            reconciler_disabled=False,
             stealth_bridge=bridge,
             controller=controller,
             engine=engine,
@@ -87,7 +95,6 @@ def test_reconciliation_exception_blocks_activation_and_engine(monkeypatch) -> N
 
     with pytest.raises(RuntimeError, match="REST unavailable"):
         main._run_reconciled_engine(
-            reconciler_disabled=False,
             stealth_bridge=bridge,
             controller=controller,
             engine=engine,
@@ -107,13 +114,12 @@ def test_activation_failure_blocks_periodic_reconciler_and_engine(monkeypatch) -
     monkeypatch.setattr(
         main,
         "run_startup_reconciliation",
-        Mock(return_value=object()),
+        Mock(return_value=_reconciliation_report()),
     )
     monkeypatch.setattr(main, "PeriodicReconciler", periodic_factory)
 
     with pytest.raises(RuntimeError, match="scheduler failed"):
         main._run_reconciled_engine(
-            reconciler_disabled=False,
             stealth_bridge=bridge,
             controller=controller,
             engine=engine,
@@ -136,10 +142,17 @@ def test_successful_startup_crosses_each_gate_in_order(monkeypatch) -> None:
     monkeypatch.setattr(
         main,
         "run_startup_reconciliation",
-        Mock(side_effect=lambda **_kwargs: events.append("reconcile") or object()),
+        Mock(
+            side_effect=lambda **_kwargs: (
+                events.append("reconcile") or _reconciliation_report()
+            )
+        ),
     )
     monkeypatch.setattr(main, "PeriodicReconciler", periodic_factory)
     bridge.activate_decisions.side_effect = lambda: events.append("activate")
+    engine.reconcile_authoritative_execution_startup.side_effect = (
+        lambda _open_ids: events.append("authoritative_execution")
+    )
     def start_startup_component(_name, start, _stop):
         events.append("register_periodic_stop")
         start()
@@ -159,7 +172,6 @@ def test_successful_startup_crosses_each_gate_in_order(monkeypatch) -> None:
     engine.run_forever.side_effect = run_forever
 
     main._run_reconciled_engine(
-        reconciler_disabled=False,
         stealth_bridge=bridge,
         controller=controller,
         engine=engine,
@@ -168,6 +180,7 @@ def test_successful_startup_crosses_each_gate_in_order(monkeypatch) -> None:
 
     assert events == [
         "reconcile",
+        "authoritative_execution",
         "activate",
         "register_periodic_stop",
         "periodic_start",
@@ -175,40 +188,33 @@ def test_successful_startup_crosses_each_gate_in_order(monkeypatch) -> None:
         "complete_startup",
         "engine_wait",
     ]
-    periodic_factory.assert_called_once_with(
-        rest_client=TEST_REST_CLIENT,
-        auto_heal=True,
-        audit_fills=True,
+    periodic_factory.assert_called_once()
+    assert periodic_factory.call_args.kwargs["rest_client"] is TEST_REST_CLIENT
+    assert callable(periodic_factory.call_args.kwargs["on_report"])
+    route_periodic_drift = periodic_factory.call_args.kwargs["on_report"]
+    engine.request_authoritative_execution.reset_mock()
+    route_periodic_drift(
+        startup_reconciler.ReconciliationReport(
+            closed_on_exchange_open_locally=["closed-local"],
+            open_on_exchange_terminal_locally=["open-terminal-local"],
+        )
     )
+    assert engine.request_authoritative_execution.call_args_list == [
+        call(
+            "closed-local",
+            reason=ExecutionReconciliationReason.STARTUP_CLOSED,
+        ),
+        call(
+            "open-terminal-local",
+            reason=(
+                ExecutionReconciliationReason.OPEN_STATUS_CONTRADICTION
+            ),
+        ),
+    ]
     controller.start_startup_component.assert_called_once_with(
         "periodic_reconciler",
         periodic_reconciler.start,
         periodic_reconciler.stop,
-    )
-
-
-def test_explicit_reconciler_disable_is_the_only_bypass(monkeypatch) -> None:
-    bridge, controller, engine = _actors()
-    reconcile = Mock(name="run_startup_reconciliation")
-    periodic_factory = Mock(name="PeriodicReconciler")
-    monkeypatch.setattr(main, "run_startup_reconciliation", reconcile)
-    monkeypatch.setattr(main, "PeriodicReconciler", periodic_factory)
-
-    main._run_reconciled_engine(
-        reconciler_disabled=True,
-        stealth_bridge=bridge,
-        controller=controller,
-        engine=engine,
-        rest_client=TEST_REST_CLIENT,
-    )
-
-    reconcile.assert_not_called()
-    bridge.activate_decisions.assert_called_once_with()
-    periodic_factory.assert_not_called()
-    controller.start_startup_component.assert_not_called()
-    engine.run_forever.assert_called_once()
-    assert callable(
-        engine.run_forever.call_args.kwargs["on_background_threads_started"]
     )
 
 
@@ -252,7 +258,7 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
     def reconcile(**_kwargs):
         assert controller.state is EngineState.STARTING
         events.append("reconciled")
-        return object()
+        return _reconciliation_report()
 
     def run_forever(*, on_background_threads_started):
         assert controller.state is EngineState.STARTING
@@ -264,9 +270,11 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
     monkeypatch.setattr(main, "run_startup_reconciliation", reconcile)
     monkeypatch.setattr(main, "PeriodicReconciler", Mock(return_value=periodic))
     engine.run_forever.side_effect = run_forever
+    engine.reconcile_authoritative_execution_startup.side_effect = (
+        lambda _open_ids: events.append("authoritative_execution")
+    )
 
     main._run_application(
-        reconciler_disabled=False,
         start_paused=start_paused,
         stealth_bridge=bridge,
         controller=controller,
@@ -280,6 +288,7 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
         "bridge_hydrated",
         "dashboard_exposed",
         "reconciled",
+        "authoritative_execution",
         "decisions_active",
         "periodic_started",
         "background_threads_started",
@@ -326,7 +335,9 @@ def test_admin_pause_during_reconciliation_survives_readiness(monkeypatch) -> No
     monkeypatch.setattr(
         main,
         "run_startup_reconciliation",
-        lambda **_kwargs: controller.request_pause() and object(),
+        lambda **_kwargs: (
+            controller.request_pause() and _reconciliation_report()
+        ),
     )
     monkeypatch.setattr(main, "PeriodicReconciler", Mock(return_value=Mock()))
     engine.run_forever.side_effect = (
@@ -334,7 +345,6 @@ def test_admin_pause_during_reconciliation_survives_readiness(monkeypatch) -> No
     )
 
     main._run_application(
-        reconciler_disabled=False,
         start_paused=False,
         stealth_bridge=bridge,
         controller=controller,
@@ -362,7 +372,6 @@ def test_startup_failure_drains_every_started_component(monkeypatch) -> None:
 
     with pytest.raises(RuntimeError, match="REST unavailable"):
         main._run_application(
-            reconciler_disabled=False,
             start_paused=False,
             stealth_bridge=bridge,
             controller=controller,
@@ -396,7 +405,6 @@ def test_hydration_failure_never_exposes_dashboard_or_later_stages(
 
     with pytest.raises(RuntimeError, match="hydration failed"):
         main._run_application(
-            reconciler_disabled=False,
             start_paused=False,
             stealth_bridge=bridge,
             controller=controller,
@@ -414,41 +422,6 @@ def test_hydration_failure_never_exposes_dashboard_or_later_stages(
     engine.stop.assert_called_once_with()
 
 
-def test_explicit_reconciler_bypass_reaches_readiness_without_audit(
-    monkeypatch,
-) -> None:
-    controller = RuntimeController()
-    bridge = Mock(name="bridge")
-    engine = Mock(name="engine")
-    reconcile = Mock(name="run_startup_reconciliation")
-    periodic_factory = Mock(name="PeriodicReconciler")
-
-    monkeypatch.setattr(main, "set_stealth_order_bridge", Mock())
-    monkeypatch.setattr(main, "start_dashboard_server", Mock())
-    monkeypatch.setattr(main, "_install_shutdown_signal_handlers", Mock())
-    monkeypatch.setattr(main, "run_startup_reconciliation", reconcile)
-    monkeypatch.setattr(main, "PeriodicReconciler", periodic_factory)
-    engine.run_forever.side_effect = (
-        lambda *, on_background_threads_started:
-        on_background_threads_started()
-    )
-
-    main._run_application(
-        reconciler_disabled=True,
-        start_paused=False,
-        stealth_bridge=bridge,
-        controller=controller,
-        engine=engine,
-        rest_client=TEST_REST_CLIENT,
-    )
-
-    assert controller.state is EngineState.RUNNING
-    assert controller.is_admitting() is True
-    reconcile.assert_not_called()
-    periodic_factory.assert_not_called()
-    bridge.activate_decisions.assert_called_once_with()
-
-
 def test_background_thread_start_failure_never_publishes_readiness(
     monkeypatch,
 ) -> None:
@@ -463,14 +436,13 @@ def test_background_thread_start_failure_never_publishes_readiness(
     monkeypatch.setattr(
         main,
         "run_startup_reconciliation",
-        Mock(return_value=object()),
+        Mock(return_value=_reconciliation_report()),
     )
     monkeypatch.setattr(main, "PeriodicReconciler", Mock(return_value=periodic))
     engine.run_forever.side_effect = RuntimeError("worker start failed")
 
     with pytest.raises(RuntimeError, match="worker start failed"):
         main._run_application(
-            reconciler_disabled=False,
             start_paused=False,
             stealth_bridge=bridge,
             controller=controller,
@@ -490,6 +462,11 @@ def test_shutdown_before_worker_readiness_cannot_reopen_admission(
     controller = RuntimeController()
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
+    monkeypatch.setattr(
+        main,
+        "run_startup_reconciliation",
+        Mock(return_value=_reconciliation_report()),
+    )
     monkeypatch.setattr(main, "PeriodicReconciler", Mock(return_value=Mock()))
 
     def run_forever(*, on_background_threads_started):
@@ -504,7 +481,6 @@ def test_shutdown_before_worker_readiness_cannot_reopen_admission(
 
     with pytest.raises(RuntimeError, match="readiness publication refused"):
         main._run_reconciled_engine(
-            reconciler_disabled=True,
             stealth_bridge=bridge,
             controller=controller,
             engine=engine,
@@ -529,7 +505,7 @@ def test_startup_exception_finishes_drain_even_if_state_is_already_draining(
     monkeypatch.setattr(
         main,
         "run_startup_reconciliation",
-        Mock(return_value=object()),
+        Mock(return_value=_reconciliation_report()),
     )
     monkeypatch.setattr(main, "PeriodicReconciler", Mock(return_value=Mock()))
 
@@ -542,7 +518,6 @@ def test_startup_exception_finishes_drain_even_if_state_is_already_draining(
 
     with pytest.raises(RuntimeError, match="startup interrupted"):
         main._run_application(
-            reconciler_disabled=False,
             start_paused=False,
             stealth_bridge=bridge,
             controller=controller,
@@ -986,7 +961,6 @@ def test_order_engine_stop_during_fee_refresh_prevents_websocket_start(
 ) -> None:
     engine = _bare_order_engine()
     engine.load_parent_child_order_ids = Mock(return_value=True)
-    engine._hydrate_order_progress_tracker_from_db = Mock()
     engine._build_engine_status_payload = Mock(return_value={})
     engine._start_hotpoint_background = Mock()
     engine.reconcile_parent_child_order_ids_periodically = lambda **_kwargs: None
@@ -1059,7 +1033,6 @@ def test_shutdown_after_fee_worker_commit_skips_initial_fee_rest(
     controller = RuntimeController()
     engine = _bare_order_engine()
     engine.load_parent_child_order_ids = Mock(return_value=True)
-    engine._hydrate_order_progress_tracker_from_db = Mock()
     engine._build_engine_status_payload = Mock(return_value={})
     engine._start_hotpoint_background = Mock()
     engine.reconcile_parent_child_order_ids_periodically = lambda **_kwargs: None
@@ -1269,28 +1242,6 @@ def test_local_open_query_failure_makes_reconciliation_unavailable(
     assert report is None
 
 
-def test_all_local_id_query_failure_makes_reconciliation_unavailable(
-    monkeypatch,
-) -> None:
-    monkeypatch.setattr(
-        startup_reconciler,
-        "_fetch_exchange_open_client_order_ids",
-        lambda _rest_client: {"known-coid"},
-    )
-    with patch(
-        "database.database.PostgresDB",
-        side_effect=(
-            _QueryDB(rows=[{"client_order_id": "known-coid", "status": "OPEN"}]),
-            _QueryDB(error=RuntimeError("all-local query unavailable")),
-        ),
-    ):
-        report = startup_reconciler.run_startup_reconciliation(
-            rest_client=TEST_REST_CLIENT,
-        )
-
-    assert report is None
-
-
 class _RestClient:
     def __init__(self, response):
         self.response = response
@@ -1314,16 +1265,11 @@ def test_malformed_exchange_response_cannot_be_treated_as_zero_open_orders(
     response,
 ) -> None:
     rest_client = _RestClient(response)
-    auto_heal = Mock(name="apply_auto_heal")
-    monkeypatch.setattr(startup_reconciler, "apply_auto_heal", auto_heal)
-
     report = startup_reconciler.run_startup_reconciliation(
         rest_client=rest_client,
-        auto_heal=True,
     )
 
     assert report is None
-    auto_heal.assert_not_called()
 
 
 def test_explicit_empty_exchange_orders_list_is_authoritative() -> None:

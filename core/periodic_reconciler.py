@@ -12,9 +12,10 @@ A low-frequency REST audit (5–30 minute cadence) catches:
   * Drift introduced by external order placements (other clients)
   * Delayed exchange-side state transitions
 
-Read-only by default. The auditor never mutates DB or exchange state on
-its own; ``auto_heal`` follows the same opt-in semantics as the startup
-reconciler so the first deployment in any environment is observe-only.
+The auditor never mutates exchange state. It produces a read-only drift
+report; the composition callback durably routes owned status contradictions
+into the authoritative execution reconciler. Unknown exchange orders remain
+report-only.
 
 Lifecycle integration
 ---------------------
@@ -32,10 +33,10 @@ This module is a stop-hookable subsystem:
 from __future__ import annotations
 
 import threading
-from datetime import timedelta
-from typing import Optional
+from typing import Callable, Optional
 
 from core.startup_reconciler import (
+    ReconciliationReport,
     ReconciliationRestClient,
     run_startup_reconciliation,
 )
@@ -56,12 +57,8 @@ class PeriodicReconciler:
 
     Attributes:
         interval_seconds: Cadence between audits.
-        auto_heal: Whether each audit should apply :func:`apply_auto_heal`
-            to the safe drift bucket. Defaults to False (observe-only).
-        audit_fills: Whether each audit should additionally invoke
-            :func:`audit_missed_fills`. Defaults to False.
-        fills_lookback: Override for the fills-audit lookback window
-            (only consulted when ``audit_fills`` is True).
+        on_report: Optional observer for routing closed owned placements into
+            the authoritative execution reconciler.
     """
 
     def __init__(
@@ -69,9 +66,7 @@ class PeriodicReconciler:
         *,
         rest_client: ReconciliationRestClient,
         interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
-        auto_heal: bool = False,
-        audit_fills: bool = False,
-        fills_lookback: Optional[timedelta] = None,
+        on_report: Optional[Callable[[ReconciliationReport], None]] = None,
     ) -> None:
         if interval_seconds <= 0:
             raise ValueError(
@@ -79,9 +74,7 @@ class PeriodicReconciler:
             )
         self.interval_seconds = interval_seconds
         self.rest_client = rest_client
-        self.auto_heal = auto_heal
-        self.audit_fills = audit_fills
-        self.fills_lookback = fills_lookback
+        self.on_report = on_report
 
         self._shutdown_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -112,8 +105,6 @@ class PeriodicReconciler:
             "PeriodicReconciler started",
             extra={
                 "interval_seconds": self.interval_seconds,
-                "auto_heal": self.auto_heal,
-                "audit_fills": self.audit_fills,
             },
         )
 
@@ -140,13 +131,12 @@ class PeriodicReconciler:
         while not self._shutdown_event.is_set():
             self._iterations += 1
             try:
-                run_startup_reconciliation(
+                report = run_startup_reconciliation(
                     rest_client=self.rest_client,
                     fail_on_drift=False,
-                    auto_heal=self.auto_heal,
-                    audit_fills=self.audit_fills,
-                    fills_lookback=self.fills_lookback,
                 )
+                if report is not None and self.on_report is not None:
+                    self.on_report(report)
             except Exception:
                 logger.exception(
                     "Periodic reconciliation iteration raised; continuing",

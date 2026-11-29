@@ -3,9 +3,9 @@
 Background (2026-05-02)
 ========================
 
-The 2026-04-28 hoist (``_ensure_order_parent_row_exists`` runs before
-``_process_ws_order_delta`` in ``process_user_order``) fixed the
-single-threaded ordering bug. Production lifecycle work now reaches this
+The 2026-04-28 hoist (``_ensure_order_parent_row_exists`` runs before execution
+observation persistence in ``process_user_order``) fixed the single-threaded
+ordering bug. Production lifecycle work now reaches this
 method through a keyed dispatcher on a ThreadPoolExecutor, while direct and
 synthetic callers remain possible. ``resolve_parent_client_order_id`` populates
 ``orderbook.parent_order_ids[coid]`` BEFORE its DB INSERT commits.
@@ -13,8 +13,8 @@ synthetic callers remain possible. ``resolve_parent_client_order_id`` populates
 Race window:
     T_A: ensure → cache miss → resolve sets cache → starts DB INSERT
     T_B: ensure → cache HIT (T_A's in-memory write) → skips ensure
-    T_B: _process_ws_order_delta → upsert_partial_fill_progress
-         → ForeignKeyViolation (T_A's INSERT not yet committed)
+    T_B: execution observation insert → ForeignKeyViolation
+         (T_A's parent INSERT not yet committed)
     T_A: INSERT commits much later
 
 Production symptom (May 02 01:39:33):
@@ -22,7 +22,7 @@ Production symptom (May 02 01:39:33):
     01:39:33,100  ForeignKeyViolation on partial_fill_progress
     01:39:33,107  ✓ Root parent order inserted: 1f5ea609
 
-Fix: per-COID lock around the ensure→delta pair so that T_B blocks until
+Fix: per-COID lock around the ensure→observation pair so that T_B blocks until
 T_A's whole sequence completes (including DB commit).
 
 This test pins:
@@ -59,7 +59,7 @@ def test_per_coid_handler_lock_helper_exists():
 
 def test_process_user_order_uses_per_coid_lock():
     """Steps 3a (_ensure_order_parent_row_exists) and 3b
-    (_process_ws_order_delta) must be inside the per-COID lock."""
+    (_record_execution_observation) must be inside the per-COID lock."""
     fn_match = re.search(
         r"def process_user_order\(.*?(?=\n    def )",
         _ENGINE_SRC,
@@ -72,12 +72,12 @@ def test_process_user_order_uses_per_coid_lock():
         "process_user_order must acquire the per-COID lock"
     )
 
-    # Both step 3a and step 3b must appear AFTER the lock acquisition.
+    # Both parent assurance and observation merge follow lock acquisition.
     lock_pos = body.find("_get_coid_handler_lock(")
     ensure_pos = body.find("_ensure_order_parent_row_exists(")
-    delta_pos = body.find("_process_ws_order_delta(")
-    assert lock_pos < ensure_pos < delta_pos, (
-        "Both _ensure_order_parent_row_exists and _process_ws_order_delta "
+    observation_pos = body.find("_record_execution_observation(")
+    assert lock_pos < ensure_pos < observation_pos, (
+        "Both _ensure_order_parent_row_exists and observation persistence "
         "must execute under the per-COID lock to prevent the FK race."
     )
 

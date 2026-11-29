@@ -147,13 +147,16 @@ def main() -> int:
             fill_row = db.execute_query(
                 """
                 SELECT
-                    timestamp AS fill_time,
+                    trade_time AS fill_time,
                     price AS fill_price,
-                    trade_id,
+                    exchange_trade_id,
+                    exchange_entry_id,
                     instrument AS fill_product_id
                 FROM fill_ledger
                 WHERE client_order_id = %s
-                ORDER BY ABS(EXTRACT(EPOCH FROM (timestamp - %s::timestamp))) ASC
+                ORDER BY ABS(
+                    EXTRACT(EPOCH FROM (trade_time - %s::timestamp))
+                ) ASC
                 LIMIT 1
                 """,
                 (reveal_row["client_order_id"], reveal_time_for_query),

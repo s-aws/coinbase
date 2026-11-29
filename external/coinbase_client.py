@@ -466,10 +466,10 @@ class CoinbaseRestClient:
         """List historical fills (per-match trade records).
 
         Wraps Coinbase's ``GET /api/v3/brokerage/orders/historical/fills``.
-        Used by startup reconciliation and the periodic auditor to detect
-        fills the WebSocket pipeline may have missed during downtime or
-        reconnects, and to recover the authoritative ``trade_id`` /
-        ``entry_id`` pair for ledger rows.
+        Used by authoritative execution reconciliation to page exact fills
+        that cumulative WebSocket order observations cannot reconstruct.
+        ``entry_id`` is the fill-ledger idempotency key; ``trade_id`` and the
+        exchange order ID remain immutable exchange evidence.
 
         Args:
             order_id: Filter to a single exchange order id.

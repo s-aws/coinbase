@@ -23,9 +23,10 @@ Use it to find the single canonical behavior path before editing.
 - Execution persistence, projection, and hook capability contracts:
   `core/execution_ports.py`
 - Concrete execution persistence adapter: `database/execution_persistence.py`
-- Compatibility fill ledger + reconciliation: `business/fill_ledger.py`,
-  `business/fill_reconciler.py`
-- Per-observation cumulative progress deltas: `business/order_progress.py`
+- Authoritative REST execution reconciliation and exact fill reads:
+  `business/execution_reconciliation.py`, `business/fill_ledger.py`
+- Durable execution/observation persistence:
+  `database/execution_persistence.py`, `database/order.py`
 - Size/profit/price calculation helpers: `calculation/*`
 - Cross-venue signal aggregation: `market_intel/*`
 - Enforced module zones and architectural debt budget:
@@ -335,17 +336,19 @@ The heap is disposable derived state, never lifecycle truth.
   reveal/anchor policy materialization.
 
 ### Fill and Reconciliation
-- `business/order_progress.py`: per-order cumulative-observation watermark and
-  compatibility delta derivation. A delta is not proof of an individual fill.
-- `business/fill_ledger.py`: append-only compatibility fill-ledger repository.
-  It consumes `FillLedgerPersistence`, contains no SQL, and owns
-  duplicate-success plus fail-soft query/insert policy.
+- `business/execution_reconciliation.py`: coalesced exact REST work. It brackets
+  fully paginated List Fills with two Get Order reads, validates aggregate and
+  fill identity/completeness, records durable retry/quarantine state, requires
+  two stable terminal passes, and delivers effects only after commit.
+- `business/fill_ledger.py`: read-only authoritative fill-ledger repository for
+  lot/accounting consumers. It consumes `FillLedgerReader` and contains no SQL.
 - `business/order_event_stream.py`: synchronous best-effort audit publisher. It
   consumes `OrderEventStreamPersistence`, contains no database import, and
   preserves independent event, lifecycle-history, snapshot, and latest-marker
   writes through existing hooks.
-- `business/fill_reconciler.py`: synthetic WS-derived vs REST fill matching and
-  status stamping. It does not import unmatched authoritative REST fills.
+- `database/execution_persistence.py`: concrete adapter for accepted execution
+  identity, provisional observation merge/audit, exact fill commit, retry,
+  quarantine, effect acknowledgement, and exact fill reads.
 
 ### Order Lifecycle and Strategy
 - `business/event_processor.py`
@@ -369,7 +372,8 @@ than a second order lifecycle.
 - `business/stealth_condition_evaluator.py`
 - `business/stealth_reveal_strategy.py`
 - `business/profit_threshold_engine.py`
-- `business/post_fill_hook.py`
+- `business/position_lot.py`
+- `business/lot_builder.py`
 
 Follow-up price retreat is a `RepricingPolicy` helper applied to new children.
 It is distinct from moving existing hidden orders after a same-side fill; the

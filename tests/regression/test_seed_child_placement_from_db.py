@@ -47,6 +47,7 @@ from core.orderbook import OrderBook
 from core.enums import FollowUpKind, OrderStatus, StealthOrderStatus
 from core.exceptions import OrderProcessingError
 from core.order_engine import OrderEngine
+from tests.order_engine_support import authoritative_summary
 
 
 def _build_engine():
@@ -84,7 +85,7 @@ def _build_engine():
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=db_module,
-        fill_ledger_persistence=Mock(),
+        execution_reconciliation_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
         terminal_follow_up_persistence=Mock(),
@@ -496,9 +497,11 @@ def test_owner_evidence_conflict_pauses_and_suppresses_origination(monkeypatch):
         "placement_updated": True,
         "execution_owner_updated": False,
     }
-    engine._process_ws_order_delta_without_strategy_origination = Mock(
-        return_value=None
+    observation_commit = Mock(reconciliation_required=True)
+    engine.execution_reconciliation_persistence.merge_order_execution_observation = Mock(
+        return_value=observation_commit
     )
+    engine.execution_reconciler.request = Mock(return_value=True)
     controller = Mock()
     monkeypatch.setattr(
         "core.order_engine.get_runtime_controller",
@@ -508,17 +511,22 @@ def test_owner_evidence_conflict_pauses_and_suppresses_origination(monkeypatch):
     engine.process_user_order(_placement_order(placement))
 
     controller.request_pause.assert_called_once_with()
-    factual_ingest = (
-        engine._process_ws_order_delta_without_strategy_origination
+    observation_ingest = (
+        engine.execution_reconciliation_persistence
+        .merge_order_execution_observation
     )
-    factual_ingest.assert_called_once()
-    delta_call = factual_ingest.call_args
-    assert delta_call.args[0]["client_order_id"] == placement
+    observation_ingest.assert_called_once()
+    observation = observation_ingest.call_args.args[0]
+    assert observation.client_order_id == placement
+    engine.execution_reconciler.request.assert_called_once_with(
+        placement,
+        allow_automation=False,
+    )
 
 
 @pytest.mark.regression
 def test_consumed_rearm_cancel_bypasses_generic_status_and_follow_up():
-    """The manager owns placement and logical rows while its SID lock is held."""
+    """The manager owns placement and logical rows after exact convergence."""
     engine = _build_engine()
     root = "stealth-root-coid"
     placement = "placement-coid"
@@ -533,6 +541,7 @@ def test_consumed_rearm_cancel_bypasses_generic_status_and_follow_up():
     engine.parent_persistence.get_parent_order = Mock(
         side_effect=fake_get_parent_order
     )
+    assert engine._seed_parent_order_cache_from_db(placement) is True
     engine.stealth_order_bridge = Mock()
     engine.stealth_order_bridge.consume_anchor_rearm_cancellation.return_value = (
         StealthOrderStatus.HIDDEN
@@ -541,21 +550,21 @@ def test_consumed_rearm_cancel_bypasses_generic_status_and_follow_up():
     engine.complete_follow_up_processing = Mock()
     engine._update_dashboard_order_status = Mock()
 
-    engine.process_user_order(
-        {
-            "client_order_id": placement,
-            "order_id": "exchange-uuid",
-            "product_id": "BIP-20DEC30-CDE",
-            "order_side": "SELL",
-            "side": "SELL",
-            "status": OrderStatus.CANCELLED.value,
-            "limit_price": "76330.00",
-            "outstanding_hold_amount": "0",
-            "cumulative_quantity": "0",
-            "number_of_fills": "0",
-        }
+    applied = engine._on_authoritative_execution_converged(
+        authoritative_summary(
+            client_order_id=placement,
+            exchange_order_id="exchange-uuid",
+            root_client_order_id=root,
+            product_id="BIP-20DEC30-CDE",
+            side="SELL",
+            status=OrderStatus.CANCELLED,
+            intended_size="1",
+            filled_size="0",
+            price="76330",
+        )
     )
 
+    assert applied is True
     engine.stealth_order_bridge.consume_anchor_rearm_cancellation.assert_called_once_with(
         placement,
         exchange_order_id="exchange-uuid",
@@ -577,6 +586,7 @@ def test_consumed_rearm_cancel_bypasses_generic_status_and_follow_up():
 
 @pytest.mark.regression
 def test_operator_cancel_tombstone_skips_raw_projection_but_retries_follow_up():
+    """Provisional terminal rows cannot consume rearm or originate follow-ups."""
     engine = _build_engine()
     root = "stealth-root-coid"
     placement = "placement-coid"
@@ -608,17 +618,18 @@ def test_operator_cancel_tombstone_skips_raw_projection_but_retries_follow_up():
         "number_of_fills": "0",
     }
 
-    # First post-consumption dispatch and a later duplicate both retain the
-    # newer logical-order OPEN projection, while generic follow-up processing
-    # remains available to finish or retry idempotently.
+    # Duplicate user-channel delivery remains durable observation evidence,
+    # but terminal lifecycle effects wait for exact REST convergence.
     engine.process_user_order(dict(cancelled_order))
     engine.process_user_order(dict(cancelled_order))
 
     engine.parent_persistence.update_order_parent_execution_statuses.assert_not_called()
-    assert engine.handle_cancelled_order.call_count == 2
+    engine.handle_cancelled_order.assert_not_called()
+    engine.stealth_order_bridge.consume_anchor_rearm_cancellation.assert_not_called()
+    engine._update_dashboard_order_status.assert_not_called()
     assert (
-        engine.stealth_order_bridge
-        .is_anchor_rearm_placement_tombstoned.call_count
+        engine.execution_reconciliation_persistence
+        .merge_order_execution_observation.call_count
         == 2
     )
 
@@ -639,27 +650,27 @@ def test_root_backed_rearm_cancel_does_not_project_raw_cancel_to_dashboard():
     engine.complete_follow_up_processing = Mock()
     engine._update_dashboard_order_status = Mock()
 
-    engine.process_user_order(
-        {
-            "client_order_id": root,
-            "order_id": "exchange-uuid",
-            "product_id": "BIP-20DEC30-CDE",
-            "side": "SELL",
-            "status": OrderStatus.CANCELLED.value,
-            "limit_price": "76330.00",
-            "outstanding_hold_amount": "0",
-            "cumulative_quantity": "0",
-            "number_of_fills": "0",
-        }
+    applied = engine._on_authoritative_execution_converged(
+        authoritative_summary(
+            client_order_id=root,
+            exchange_order_id="exchange-uuid",
+            product_id="BIP-20DEC30-CDE",
+            side="SELL",
+            status=OrderStatus.CANCELLED,
+            intended_size="1",
+            filled_size="0",
+            price="76330",
+        )
     )
 
+    assert applied is True
     engine.parent_persistence.update_order_parent_execution_statuses.assert_not_called()
     engine.handle_cancelled_order.assert_not_called()
     engine._update_dashboard_order_status.assert_not_called()
 
 
 @pytest.mark.regression
-def test_rearm_cancel_uses_pre_ingest_monotonic_fill_watermark():
+def test_rearm_cancel_uses_authoritative_fill_summary_not_provisional_regression():
     engine = _build_engine()
     root = "stealth-root-coid"
     placement = "placement-coid"
@@ -674,22 +685,14 @@ def test_rearm_cancel_uses_pre_ingest_monotonic_fill_watermark():
     engine.parent_persistence.get_parent_order = Mock(
         side_effect=fake_get_parent_order
     )
-    engine.order_progress_tracker.ingest(
-        {
-            "client_order_id": placement,
-            "product_id": "BIP-20DEC30-CDE",
-            "side": "SELL",
-            "status": OrderStatus.OPEN.value,
-            "cumulative_quantity": "2",
-            "number_of_fills": "1",
-        }
-    )
+    assert engine._seed_parent_order_cache_from_db(placement) is True
     engine.stealth_order_bridge = Mock()
     engine.stealth_order_bridge.consume_anchor_rearm_cancellation.return_value = (
         StealthOrderStatus.CANCELLED
     )
     engine.handle_cancelled_order = Mock()
 
+    # A regressed terminal observation is admissible but not authoritative.
     engine.process_user_order(
         {
             "client_order_id": placement,
@@ -702,6 +705,21 @@ def test_rearm_cancel_uses_pre_ingest_monotonic_fill_watermark():
             "cumulative_quantity": "0",
             "number_of_fills": "0",
         }
+    )
+    engine.stealth_order_bridge.consume_anchor_rearm_cancellation.assert_not_called()
+
+    engine._on_authoritative_execution_converged(
+        authoritative_summary(
+            client_order_id=placement,
+            exchange_order_id="exchange-uuid",
+            root_client_order_id=root,
+            product_id="BIP-20DEC30-CDE",
+            side="SELL",
+            status=OrderStatus.CANCELLED,
+            intended_size="3",
+            filled_size="2",
+            price="76330",
+        )
     )
 
     engine.stealth_order_bridge.consume_anchor_rearm_cancellation.assert_called_once_with(

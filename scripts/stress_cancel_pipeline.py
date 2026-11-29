@@ -177,7 +177,7 @@ def build_pipeline_engine(
         parent_persistence=DatabaseOrderPersistenceAdapter(
             order_database.DB_CLIENT
         ),
-        fill_ledger_persistence=DatabaseOrderPersistenceAdapter(
+        execution_reconciliation_persistence=DatabaseOrderPersistenceAdapter(
             order_database.DB_CLIENT
         ),
         event_stream_persistence=DatabaseOrderPersistenceAdapter(
@@ -339,8 +339,9 @@ def _database_counts(client_order_ids: list[str]) -> dict[str, int]:
             "order_parent",
             "AND externally_created IS TRUE",
         ),
-        "order_match_audit": count("order_match_audit"),
-        "partial_fill_progress": count("partial_fill_progress"),
+        "order_execution_state": count("order_execution_state"),
+        "order_observation_audit": count("order_observation_audit"),
+        "fill_ledger": count("fill_ledger"),
         "order_event_stream": count("order_event_stream"),
     }
 
@@ -350,10 +351,10 @@ def _cleanup_database(client_order_ids: list[str]) -> None:
         return
     params = (client_order_ids,)
     for table in (
-        "order_match_audit",
+        "order_observation_audit",
+        "order_execution_state",
         "order_event_stream",
         "fill_ledger",
-        "partial_fill_progress",
         "order_parent",
     ):
         order_database.DB_CLIENT.execute_update(
@@ -447,20 +448,21 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
                 len(slots)
                 for slots in orderbook._follow_up_ledger._slots.values()
             )
-        with engine.order_progress_tracker._records_lock:
-            progress_records = len(engine.order_progress_tracker._records)
-        with engine.order_progress_tracker._order_locks_guard:
-            progress_locks = len(engine.order_progress_tracker._order_locks)
+        with engine.execution_reconciler._work_lock:
+            reconciliation_active = len(engine.execution_reconciler._active)
+            reconciliation_requested = len(
+                engine.execution_reconciler._requested_modes
+            )
+            reconciliation_failures = len(
+                engine.execution_reconciler._failure_counts
+            )
 
         database_counts = _database_counts(generated_ids)
         total_orders = args.warmup_orders + args.orders_per_batch * args.batches
         measured_cancellations = args.orders_per_batch * args.batches
         dashboard_bytes = client.bytes_sent - bytes_before
         retained_orders = len(dashboard_server.engine_state["orders"])
-        expected_retained_orders = min(
-            total_orders,
-            dashboard_server._MAX_TERMINAL_DASHBOARD_ORDERS,
-        )
+        expected_retained_orders = 0
         current_task = asyncio.current_task()
         pending_tasks = sum(
             1
@@ -488,12 +490,15 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
             "publisher_scheduled": dashboard_server._state_publish_scheduled,
             "publisher_dirty": dashboard_server._state_publish_dirty,
             "retained_dashboard_orders": retained_orders,
-            "retained_parent_entries": len(orderbook.parent_order_ids),
+            "pending_authoritative_parent_entries": len(
+                orderbook.parent_order_ids
+            ),
             "retained_live_orders": len(orderbook.order),
             "retained_follow_up_claims": follow_up_claims,
             "retained_coid_locks": len(engine._coid_handler_locks),
-            "retained_progress_records": progress_records,
-            "retained_progress_locks": progress_locks,
+            "reconciliation_active": reconciliation_active,
+            "reconciliation_requested": reconciliation_requested,
+            "reconciliation_failures": reconciliation_failures,
             "dispatcher_pending": user_feed_metrics["dispatcher_pending"],
             "dispatcher_queues": user_feed_metrics["dispatcher_queues"],
             "dispatcher_active_keys": user_feed_metrics[
@@ -532,12 +537,12 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
                 )
 
         expected_zero = (
-            "retained_parent_entries",
             "retained_live_orders",
             "retained_follow_up_claims",
             "retained_coid_locks",
-            "retained_progress_records",
-            "retained_progress_locks",
+            "reconciliation_active",
+            "reconciliation_requested",
+            "reconciliation_failures",
             "dispatcher_pending",
             "dispatcher_queues",
             "dispatcher_active_keys",
@@ -546,6 +551,12 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
         for metric in expected_zero:
             if measurements[metric] != 0:
                 violations.append(f"{metric}: expected 0, measured {measurements[metric]}")
+        if measurements["pending_authoritative_parent_entries"] != total_orders:
+            violations.append(
+                "pending_authoritative_parent_entries: expected "
+                f"{total_orders}, measured "
+                f"{measurements['pending_authoritative_parent_entries']}"
+            )
         if retained_orders != expected_retained_orders:
             violations.append(
                 "retained_dashboard_orders: expected "
@@ -563,8 +574,8 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
         for table in (
             "order_parent",
             "external_order_parent",
-            "order_match_audit",
-            "partial_fill_progress",
+            "order_execution_state",
+            "order_observation_audit",
         ):
             if database_counts[table] != total_orders:
                 violations.append(
@@ -575,10 +586,14 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
                 "order_event_stream: expected at least "
                 f"{total_orders}, measured {database_counts['order_event_stream']}"
             )
+        if database_counts["fill_ledger"] != 0:
+            violations.append(
+                "fill_ledger: provisional user rows must not create exact fills"
+            )
 
         report = {
             "status": "fail" if violations else "pass",
-            "scope": "synthetic_user_channel_to_database_to_dashboard_cancellation",
+            "scope": "provisional_user_channel_to_database_to_dashboard_cancellation",
             "workload": {
                 "orders_per_batch": args.orders_per_batch,
                 "measured_batches": args.batches,

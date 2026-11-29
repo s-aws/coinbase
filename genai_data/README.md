@@ -46,10 +46,12 @@ This is a multithreaded Coinbase trading engine with:
   child, lineage, and cancellation-budget persistence.
 - Stealth orders with condition-based reveal, anchor repricing/rearm, manual Rehide, intentional Cancel, and move-revealed flows.
 - Runtime lifecycle control (`STARTING`, `RUNNING`, transitional `PAUSING`, `PAUSED`, `DRAINING`, `STOPPED`) via `core/runtime_controller.py`.
-- Startup and periodic reconciliation against exchange truth (`core/startup_reconciler.py`, `core/periodic_reconciler.py`).
-- Compatibility WebSocket-derived fill ledger plus REST comparison
-  (`business/fill_ledger.py`, `business/fill_reconciler.py`); exact REST fill
-  import and authoritative execution progress remain pending stage 5.4C.4.
+- Startup and periodic exchange/local drift reconciliation
+  (`core/startup_reconciler.py`, `core/periodic_reconciler.py`).
+- Durable provisional observation audit plus authoritative REST execution
+  convergence (`business/execution_reconciliation.py`,
+  `business/fill_ledger.py`); exact fills are keyed by Coinbase `entry_id`, and
+  terminal effects wait for two stable complete passes.
 - Versioned dashboard JSON-RPC adapter (`dashboard_server.py` and
   `operator_api/`) over the typed Execution Core, with complete method
   param/result and notification schemas plus method-correlated producer
@@ -126,7 +128,8 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
 - Order ownership or linkage confusion: see `ORDER_ID_HANDLING.md`.
 - Runtime pause/drain behavior: see `ARCHITECTURE.md` and the versioned runtime
   methods in `API_REFERENCE.md`.
-- Fill mismatches or missed fills: see `ARCHITECTURE.md` reconciliation section and `DEBUGGING_STRATEGY.md`.
+- Execution retries, quarantine, or missing fills: see `ARCHITECTURE.md`
+  reconciliation section and `DEBUGGING_STRATEGY.md`.
 - Operator request/response mismatch: see `API_REFERENCE.md` JSON-RPC method,
   result-validation, error, and notification contracts plus
   `operator_api/schema.json`.

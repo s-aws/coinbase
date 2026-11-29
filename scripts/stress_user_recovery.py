@@ -95,6 +95,16 @@ def _database_status_count(client_order_ids: list[str], status: str) -> int:
     return int(rows[0]["count"])
 
 
+def _pending_execution_count(client_order_ids: list[str]) -> int:
+    rows = order_database.DB_CLIENT.execute_query(
+        "SELECT COUNT(*) AS count FROM order_execution_state "
+        "WHERE client_order_id = ANY(%s) "
+        "AND provisional_status = %s AND sync_status = 'PENDING'",
+        (client_order_ids, OrderStatus.CANCELLED.value),
+    )
+    return int(rows[0]["count"])
+
+
 def _stop_engine(engine) -> None:
     if engine is None:
         return
@@ -308,11 +318,17 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
             timeout_seconds=args.settle_timeout_seconds,
         )
         await _wait_for_publisher(args.settle_timeout_seconds)
+        if _pending_execution_count(client_order_ids) != args.restart_orders:
+            raise RuntimeError(
+                "recovered terminal observations did not persist exact work"
+            )
         if _database_status_count(
             client_order_ids,
-            OrderStatus.CANCELLED.value,
+            OrderStatus.OPEN.value,
         ) != args.restart_orders:
-            raise RuntimeError("recovered orders did not persist terminal status")
+            raise RuntimeError(
+                "provisional terminal observations mutated lifecycle truth"
+            )
 
         user_feed_metrics = restart_engine.get_user_feed_metrics()
         with restart_orderbook._follow_up_ledger._lock:
@@ -369,8 +385,12 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
             "dispatcher_active_keys": user_feed_metrics[
                 "dispatcher_active_keys"
             ],
-            "retained_generated_parent_entries": retained_generated_parent_entries,
-            "retained_generated_live_orders": retained_generated_live_orders,
+            "pending_authoritative_parent_entries": (
+                retained_generated_parent_entries
+            ),
+            "pending_authoritative_live_orders": (
+                retained_generated_live_orders
+            ),
             "retained_follow_up_claims": follow_up_claims,
             "retained_coid_locks": retained_coid_locks,
             "retained_generation_inflight": retained_generation_inflight,
@@ -399,8 +419,6 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
             "dispatcher_pending",
             "dispatcher_queues",
             "dispatcher_active_keys",
-            "retained_generated_parent_entries",
-            "retained_generated_live_orders",
             "retained_follow_up_claims",
             "retained_coid_locks",
             "retained_generation_inflight",
@@ -410,6 +428,24 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
                 violations.append(
                     f"{metric}: expected 0, measured {measurements[metric]}"
                 )
+        if (
+            measurements["pending_authoritative_parent_entries"]
+            != args.restart_orders
+        ):
+            violations.append(
+                "pending_authoritative_parent_entries: expected "
+                f"{args.restart_orders}, measured "
+                f"{measurements['pending_authoritative_parent_entries']}"
+            )
+        if (
+            measurements["pending_authoritative_live_orders"]
+            != args.restart_orders
+        ):
+            violations.append(
+                "pending_authoritative_live_orders: expected "
+                f"{args.restart_orders}, measured "
+                f"{measurements['pending_authoritative_live_orders']}"
+            )
         if stale_messages_dropped != args.reconnect_cycles:
             violations.append(
                 "stale_messages_dropped: expected "
@@ -427,7 +463,9 @@ async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
 
         report = {
             "status": "fail" if violations else "pass",
-            "scope": "private_feed_reconnect_and_database_restart_recovery",
+            "scope": (
+                "private_feed_reconnect_and_provisional_execution_recovery"
+            ),
             "workload": {
                 "reconnect_cycles": args.reconnect_cycles,
                 "restart_orders": args.restart_orders,

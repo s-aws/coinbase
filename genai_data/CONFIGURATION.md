@@ -61,11 +61,11 @@ The complete safe deployment path is:
 
 It first runs `scripts/validate_release.sh`, invokes the guarded database
 bootstrap, forces `ENGINE_START_PAUSED=true`, starts the canonical `python -m
-main` entry point, and waits for correlated `v1.runtime.status` proof of stable `PAUSED`
-health with admission closed and zero in-flight work. It rejects a true
-`DISABLE_RECONCILER`, an already responding engine, and overlapping deployment
-launchers. The script remains in the foreground; a service/container
-supervisor must own it for durable operation.
+main` entry point, and waits for correlated `v1.runtime.status` proof of stable
+`PAUSED` health with admission closed and zero in-flight work. Reconciliation
+has no runtime bypass. The launcher rejects an already responding engine and
+overlapping deployment launchers. It remains in the foreground; a
+service/container supervisor must own it for durable operation.
 
 `__dangerous_delete_all_tables__.py` is not an alternate migration command. It
 irreversibly drops the target's public tables before invoking the canonical
@@ -128,11 +128,6 @@ pages selecting `wss` require TLS termination outside this plain listener.
   - `scripts/deploy_runtime.sh` rejects an explicit false value; supported
     deployment always reaches stable `PAUSED` before operator review.
   - an invalid nonempty value aborts before the dashboard is exposed.
-
-- `DISABLE_RECONCILER`
-  - values like `1`, `true`, `yes`, `on` disable both startup and periodic reconciliation in `main.py`.
-  - `scripts/deploy_runtime.sh` rejects this bypass; deployment reconciliation
-    cannot be disabled.
 
 - `DEPLOYMENT_HEALTHCHECK_URL`
   - operator WebSocket URL used only by deployment automation; the probe sends
@@ -287,10 +282,6 @@ Do not introduce duplicate global settings when a per-order canonical field alre
 
 # Complete foreground deployment after setting DB/API variables
 ./scripts/deploy_runtime.sh
-
-# Disable reconcilers for local troubleshooting
-export DISABLE_RECONCILER=1
-./.venv/bin/python3.14 -m main
 
 # Choose the dashboard listener before process startup (loopback, custom port)
 export DASHBOARD_SERVER_HOST=localhost

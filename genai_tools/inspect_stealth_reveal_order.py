@@ -112,7 +112,7 @@ def main() -> int:
             SELECT *
             FROM fill_ledger
             WHERE client_order_id = %s
-            ORDER BY timestamp DESC
+            ORDER BY trade_time DESC
             LIMIT 20
             """,
             (client_order_id,),

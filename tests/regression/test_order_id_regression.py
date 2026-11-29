@@ -15,6 +15,7 @@ from tests.stealth_persistence_fakes import (
     terminal_child_commit_from_create_kwargs,
     terminal_follow_up_origin,
 )
+from tests.order_engine_support import authoritative_summary
 
 
 def _build_engine():
@@ -33,6 +34,7 @@ def _build_engine():
 
     db_module = Mock()
     db_module.insert_order_parent = Mock(return_value=1)
+    db_module.get_parent_order = Mock(return_value=None)
 
     subscription = Mock()
     subscription.channels = ["user"]
@@ -40,7 +42,7 @@ def _build_engine():
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=db_module,
-        fill_ledger_persistence=Mock(),
+        execution_reconciliation_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
         terminal_follow_up_persistence=Mock(),
@@ -81,6 +83,7 @@ def test_filled_order_lookup_uses_client_order_id_not_exchange_order_id():
     # (which aren't meaningfully mockable on a spec'd OrderBook).
     engine.orderbook.should_replace = {"FILLED": False, "CANCELLED": False}
     engine._handle_external_order_tracking = Mock(return_value=True)
+    engine._is_external_order = Mock(return_value=True)
 
     filled_order = {
         "client_order_id": "client-order-001",
@@ -91,7 +94,12 @@ def test_filled_order_lookup_uses_client_order_id_not_exchange_order_id():
         "outstanding_hold_amount": "0",
     }
 
-    engine.handle_filled_order(filled_order)
+    engine.handle_filled_order(
+        authoritative_summary(
+            client_order_id=filled_order["client_order_id"],
+            exchange_order_id=filled_order["order_id"],
+        )
+    )
 
     stealth_manager.find_stealth_order_by_placed_order_id.assert_called_once_with("client-order-001")
 

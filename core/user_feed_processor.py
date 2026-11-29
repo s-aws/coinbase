@@ -18,8 +18,15 @@ from time import monotonic
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Deque, Dict, List, Optional, Protocol, Tuple
 
-from core.enums import ChannelType, OrderSide, OrderStatus, UserFeedPhase
+from core.enums import (
+    ChannelType,
+    ExecutionObservationSource,
+    OrderSide,
+    OrderStatus,
+    UserFeedPhase,
+)
 from core.exceptions import OrderProcessingError
+from core.models import OrderObservationMetadata
 
 
 USER_SNAPSHOT_PAGE_SIZE = 50
@@ -170,7 +177,12 @@ class UserFeedHost(Protocol):
     def log_message(self, log_type: str, message) -> None: ...
     def process_futures_balance_summary_event(self, event: dict) -> None: ...
     def process_user_event(self, event: dict, **kwargs) -> None: ...
-    def process_user_order(self, order: dict) -> None: ...
+    def process_user_order(
+        self,
+        order: dict,
+        *,
+        observation_metadata: OrderObservationMetadata,
+    ) -> None: ...
     def process_user_snapshot(self, event: dict) -> None: ...
 
 
@@ -197,6 +209,10 @@ class UserFeedProcessor:
         self._user_last_sequence_num = None
         self._user_last_envelope_payload = None
         self._user_bootstrap_orders: Dict[str, dict] = {}
+        self._user_bootstrap_metadata: Dict[
+            str,
+            OrderObservationMetadata,
+        ] = {}
         self._user_bootstrap_deadline_monotonic = None
         self._user_stream_reconnect_event = None
         self._user_generation_inflight: Dict[int, int] = {}
@@ -268,6 +284,7 @@ class UserFeedProcessor:
                 self._user_last_sequence_num = None
                 self._user_last_envelope_payload = None
                 self._user_bootstrap_orders = {}
+                self._user_bootstrap_metadata = {}
                 self._user_bootstrap_deadline_monotonic = (
                     self._clock() + USER_BOOTSTRAP_TIMEOUT_SECONDS
                 )
@@ -302,6 +319,7 @@ class UserFeedProcessor:
             changed = self._user_feed_phase != UserFeedPhase.DESYNCHRONIZED
             self._user_feed_phase = UserFeedPhase.DESYNCHRONIZED
             self._user_bootstrap_orders = {}
+            self._user_bootstrap_metadata = {}
             self._user_bootstrap_deadline_monotonic = None
             reconnect_event = self._user_stream_reconnect_event
             if reconnect_event is not None:
@@ -575,6 +593,9 @@ class UserFeedProcessor:
                         event,
                         dispatch_async=True,
                         generation=envelope.generation,
+                        sequence_num=envelope.sequence_num,
+                        exchange_timestamp=envelope.timestamp,
+                        wire_event_type=event.get("type"),
                         pending_live_orders=pending_live_orders,
                     )
                     with self._user_feed_lock:
@@ -592,7 +613,7 @@ class UserFeedProcessor:
                     "client_order_id": order.get("client_order_id"),
                     "exchange_order_id": order.get("order_id"),
                     "status": order.get("status"),
-                } for order in pending_live_orders]
+                } for order, _metadata in pending_live_orders]
                 dispatch_attempted = bool(pending_live_orders)
                 dispatch_result = self._dispatch_validated_user_orders(
                     pending_live_orders,
@@ -768,6 +789,7 @@ class UserFeedProcessor:
         self,
         generation: int,
         order: dict,
+        observation_metadata: OrderObservationMetadata,
     ) -> None:
         fence_reason = None
         with self._user_generation_condition:
@@ -801,7 +823,10 @@ class UserFeedProcessor:
                 pass
             return
         try:
-            self._host.process_user_order(order)
+            self._host.process_user_order(
+                order,
+                observation_metadata=observation_metadata,
+            )
         except Exception as exc:
             self._host.log_message(
                 "error",
@@ -825,37 +850,6 @@ class UserFeedProcessor:
                     self._user_generation_inflight.pop(generation, None)
                     self._user_generation_condition.notify_all()
 
-    def process_recovered_terminal_order(self, order: dict) -> None:
-        """Synchronously route exact terminal truth through the per-COID FIFO."""
-
-        if not isinstance(order, dict):
-            raise OrderProcessingError("recovered terminal order must be a dict")
-        client_order_id = order.get("client_order_id")
-        if not client_order_id:
-            raise OrderProcessingError(
-                "recovered terminal order is missing client_order_id"
-            )
-        status = str(order.get("status") or "").upper()
-        if status not in {
-            OrderStatus.CANCELLED.value,
-            OrderStatus.FILLED.value,
-        }:
-            raise OrderProcessingError(
-                f"recovered order has non-terminal status {status!r}"
-            )
-
-        dispatcher = getattr(self, "_user_order_dispatcher", None)
-        if dispatcher is None:
-            raise RuntimeError("user order dispatcher is unavailable")
-        recovered_order = dict(order)
-        recovered_order["status"] = status
-        future = dispatcher.submit(
-            str(client_order_id),
-            self._host.process_user_order,
-            recovered_order,
-        )
-        future.result()
-
     def _dispatch_live_user_orders(
         self,
         event: dict,
@@ -863,7 +857,15 @@ class UserFeedProcessor:
         dispatch_async: bool,
         generation: int,
         require_complete_rows: bool,
-        pending_live_orders: Optional[List[dict]] = None,
+        sequence_num: Optional[int] = None,
+        exchange_timestamp: Optional[str] = None,
+        wire_event_type: Optional[str] = None,
+        observation_source: ExecutionObservationSource = (
+            ExecutionObservationSource.WS_USER
+        ),
+        pending_live_orders: Optional[
+            List[tuple[dict, OrderObservationMetadata]]
+        ] = None,
     ) -> bool:
         if "orders" not in event:
             return True
@@ -875,7 +877,14 @@ class UserFeedProcessor:
             )
             return False
 
-        valid_orders = []
+        metadata = OrderObservationMetadata(
+            source=observation_source,
+            generation=generation,
+            sequence_num=sequence_num,
+            exchange_timestamp=exchange_timestamp,
+            wire_event_type=wire_event_type,
+        )
+        valid_orders: List[tuple[dict, OrderObservationMetadata]] = []
         for order in orders:
             if not isinstance(order, dict):
                 self._mark_user_stream_desynchronized(
@@ -916,7 +925,7 @@ class UserFeedProcessor:
                     ),
                 )
                 continue
-            valid_orders.append(order)
+            valid_orders.append((order, metadata))
 
         if pending_live_orders is not None:
             pending_live_orders.extend(valid_orders)
@@ -929,7 +938,7 @@ class UserFeedProcessor:
 
     def _dispatch_validated_user_orders(
         self,
-        valid_orders: List[dict],
+        valid_orders: List[tuple[dict, OrderObservationMetadata]],
         *,
         dispatch_async: bool,
         generation: int,
@@ -946,10 +955,10 @@ class UserFeedProcessor:
                         (
                             order["client_order_id"],
                             self._process_dispatched_user_order,
-                            (generation, order),
+                            (generation, order, metadata),
                             {},
                         )
-                        for order in valid_orders
+                        for order, metadata in valid_orders
                     )
                 )
             except Exception as exc:
@@ -957,12 +966,16 @@ class UserFeedProcessor:
                     generation=generation,
                     reason="user_order_dispatch_rejected",
                     client_order_ids=[
-                        order.get("client_order_id") for order in valid_orders
+                        order.get("client_order_id")
+                        for order, _metadata in valid_orders
                     ],
                     error=str(exc),
                 )
                 return False
         else:
-            for order in valid_orders:
-                self._host.process_user_order(order)
+            for order, metadata in valid_orders:
+                self._host.process_user_order(
+                    order,
+                    observation_metadata=metadata,
+                )
         return True

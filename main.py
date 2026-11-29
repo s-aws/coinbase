@@ -23,7 +23,11 @@ from configuration import (
     persist_product_configuration,
 )
 from core.constants import get_derivatives_per_side_fee
-from core.enums import EngineState, ProductType
+from core.enums import (
+    EngineState,
+    ExecutionReconciliationReason,
+    ProductType,
+)
 from core.execution_core import ExecutionCore
 from core.order_engine import OrderEngine
 from core.orderbook import OrderBook
@@ -241,7 +245,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=execution_persistence,
-        fill_ledger_persistence=execution_persistence,
+        execution_reconciliation_persistence=execution_persistence,
         event_stream_persistence=execution_persistence,
         cancelled_move_persistence=execution_persistence,
         terminal_follow_up_persistence=execution_persistence,
@@ -289,7 +293,6 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
 
 def _run_reconciled_engine(
     *,
-    reconciler_disabled: bool,
     stealth_bridge: StealthOrderBridge,
     controller: Any,
     engine: OrderEngine,
@@ -297,42 +300,61 @@ def _run_reconciled_engine(
 ) -> None:
     """Cross the startup safety barrier, then run the engine."""
 
-    if reconciler_disabled:
-        logger.warning(
-            "DISABLE_RECONCILER is set; skipping startup reconciliation "
-            "AND periodic audits. Drift detection is OFF until unset."
+    report = run_startup_reconciliation(
+        rest_client=rest_client,
+        fail_on_drift=False,
+    )
+    if report is None:
+        raise RuntimeError(
+            "Startup reconciliation could not verify exchange/local state"
         )
-    else:
-        report = run_startup_reconciliation(
-            rest_client=rest_client,
-            fail_on_drift=False,
-            auto_heal=True,
-            audit_fills=True,
-        )
-        if report is None:
-            raise RuntimeError(
-                "Startup reconciliation could not verify exchange/local state"
-            )
+
+    exchange_open_client_order_ids = sorted({
+        *report.in_sync,
+        *report.unknown_to_local,
+        *report.open_on_exchange_terminal_locally,
+    })
+    engine.reconcile_authoritative_execution_startup(
+        exchange_open_client_order_ids
+    )
 
     _raise_if_startup_is_stopping(controller, "startup reconciliation")
     stealth_bridge.activate_decisions()
     _raise_if_startup_is_stopping(controller, "stealth decision activation")
 
-    if not reconciler_disabled:
-        periodic_reconciler = PeriodicReconciler(
-            rest_client=rest_client,
-            auto_heal=True,
-            audit_fills=True,
+    def _route_periodic_drift(periodic_report) -> None:
+        drift_work = (
+            (
+                periodic_report.closed_on_exchange_open_locally,
+                ExecutionReconciliationReason.STARTUP_CLOSED,
+            ),
+            (
+                periodic_report.open_on_exchange_terminal_locally,
+                ExecutionReconciliationReason.OPEN_STATUS_CONTRADICTION,
+            ),
         )
-        if not controller.start_startup_component(
-            "periodic_reconciler",
-            periodic_reconciler.start,
-            periodic_reconciler.stop,
-        ):
-            raise RuntimeError(
-                "Periodic reconciliation startup refused in engine state "
-                f"{controller.state.value}"
-            )
+        for client_order_ids, reason in drift_work:
+            for client_order_id in client_order_ids:
+                if engine.request_authoritative_execution(
+                    client_order_id,
+                    reason=reason,
+                ):
+                    continue
+                controller.request_pause()
+
+    periodic_reconciler = PeriodicReconciler(
+        rest_client=rest_client,
+        on_report=_route_periodic_drift,
+    )
+    if not controller.start_startup_component(
+        "periodic_reconciler",
+        periodic_reconciler.start,
+        periodic_reconciler.stop,
+    ):
+        raise RuntimeError(
+            "Periodic reconciliation startup refused in engine state "
+            f"{controller.state.value}"
+        )
 
     _raise_if_startup_is_stopping(controller, "periodic reconciliation startup")
 
@@ -383,7 +405,6 @@ def _install_shutdown_signal_handlers(controller: Any) -> None:
 
 def _run_application(
     *,
-    reconciler_disabled: bool,
     start_paused: bool,
     stealth_bridge: StealthOrderBridge,
     controller: Any,
@@ -418,7 +439,6 @@ def _run_application(
 
         start_dashboard_server(dashboard_host, dashboard_port)
         _run_reconciled_engine(
-            reconciler_disabled=reconciler_disabled,
             stealth_bridge=stealth_bridge,
             controller=controller,
             engine=engine,
@@ -442,11 +462,6 @@ def main(*, environ: Optional[Mapping[str, str]] = None) -> None:
     runtime = build_application_runtime(settings)
 
     _run_application(
-        reconciler_disabled=_read_strict_boolean_env(
-            "DISABLE_RECONCILER",
-            default=False,
-            environ=source,
-        ),
         start_paused=_read_strict_boolean_env(
             "ENGINE_START_PAUSED",
             default=True,

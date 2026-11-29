@@ -31,9 +31,9 @@ Common buckets:
 
 - Parent/child + statuses: `order_parent` and in-memory orderbook maps
 - Stealth state: `stealth_orders` + lifecycle/reveal history tables
-- Exact fill truth: REST historical fills. Current `fill_ledger` rows with
-  `WS_DERIVED` status are synthetic cumulative-observation deltas, not
-  authoritative individual executions.
+- Exact fill truth: validated REST historical fills committed in `fill_ledger`.
+  WebSocket evidence is retained separately in `order_observation_audit` and
+  provisional high-watermarks in `order_execution_state`.
 - Ownership evidence: `order_event_stream` submission rows
 - Terminal follow-up outcome: `terminal_follow_up_decisions`, joined by source
   placement `client_order_id` and `FollowUpKind`
@@ -69,7 +69,8 @@ Examples:
 - Terminal follow-up replay issue: preserve the engine/manager/persistence path;
   do not add an economic-value lookup or UI-side duplicate filter.
 - Stealth move/reprice race: patch mutation claim/release flow in `StealthOrderManager`.
-- Missed-fill false positives: patch ownership partitioning in reconciler path, not ad hoc filters.
+- Exact-execution gap: patch the single observation/REST reconciliation path,
+  not an ad hoc ledger insert or WebSocket fill decomposition.
 
 ### Step 6: Add or update regression coverage
 
@@ -94,7 +95,11 @@ validation:
   - `process_user_order`
   - `_ensure_order_parent_row_exists`
   - follow-up creation/claim paths
-  - cumulative-observation delta and compatibility progress handling
+  - provisional observation merge and authoritative execution callbacks
+
+- `business/execution_reconciliation.py`
+  - complete-pass paging and validation
+  - stable-pass convergence, retry, quarantine, and post-commit delivery
 
 - `core/stealth_order_manager.py`
   - `build_reveal_execution_plan`
@@ -133,10 +138,14 @@ Check:
 - pre-registration callback from stealth manager/bridge to order engine
 - root linkage resolution (`resolve_stealth_chain_root`)
 
-### Symptom: missed-fill warnings that are not real
+### Symptom: exact execution remains in retry or quarantine
 Check:
-- whether fills are unowned (no `order_submitted/rest_submit` mapping)
-- whether WS-derived pending rows exist but are not yet REST-stamped
+- immutable accepted identity and the exchange `order_id` mapping
+- Get Order before/after signatures and complete List Fills pagination
+- fill count, exact size, VWAP, commission, hold, and intended-size checks
+- duplicate `exchange_entry_id` rows with changed immutable evidence
+- `order_execution_state.last_error`, `quarantine_reason`, stable-pass count,
+  next attempt, and effect status
 
 ### Symptom: pause/drain still admits new work
 Check:

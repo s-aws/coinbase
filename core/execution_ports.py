@@ -9,7 +9,8 @@ construction; the canonical runtime always installs the real adapters.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence
 
 from core.enums import (
     OrderStatus,
@@ -17,7 +18,12 @@ from core.enums import (
     TerminalFollowUpDecision,
 )
 from core.models import (
+    AuthoritativeExecutionSummary,
+    ExecutionObservationCommit,
+    ExecutionWorkItem,
     ManualMoveCommitResult,
+    OrderExecutionObservation,
+    ReconciliationPassCommit,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -281,6 +287,24 @@ class StealthParentPersistence(Protocol):
         expected_execution_owner_client_order_id: Optional[str] = None,
     ) -> Mapping[str, Any]: ...
 
+    def record_accepted_execution(
+        self,
+        *,
+        client_order_id: str,
+        root_client_order_id: str,
+        exchange_order_id: str,
+        product_id: str,
+        side: str,
+        intended_size: Any,
+    ) -> bool: ...
+
+    def request_execution_reconciliation(
+        self,
+        client_order_id: str,
+        *,
+        reason: str,
+    ) -> bool: ...
+
 
 class CancelledOrderMovePersistence(Protocol):
     """Persistence capability owned by the cancelled-parent move workflow."""
@@ -355,27 +379,91 @@ class CancelledOrderMovePersistence(Protocol):
     ) -> Optional[int]: ...
 
 
-class FillLedgerPersistence(Protocol):
-    """Narrow persistence capability consumed by the fill-ledger repository."""
+class ExecutionReconciliationPersistence(Protocol):
+    """Atomic exact-execution state, fill, and recovery persistence."""
 
-    def ensure_fill_ledger(self) -> None: ...
-
-    def append_fill_record(
+    def record_accepted_execution(
         self,
         *,
-        derived_trade_key: str,
-        instrument: str,
+        client_order_id: str,
+        root_client_order_id: str,
+        exchange_order_id: str,
+        product_id: str,
         side: str,
-        quantity: float,
-        price: float,
-        timestamp: Any,
-        fees: float,
-        commission_percentage: float,
-        client_order_id: Optional[str],
-        exchange_trade_id: Optional[str],
-        exchange_entry_id: Optional[str],
-        reconciliation_status: str,
-    ) -> Optional[int]: ...
+        intended_size: Any,
+    ) -> bool: ...
+
+    def merge_order_execution_observation(
+        self,
+        observation: OrderExecutionObservation,
+    ) -> ExecutionObservationCommit: ...
+
+    def request_execution_reconciliation(
+        self,
+        client_order_id: str,
+        *,
+        reason: str,
+    ) -> bool: ...
+
+    def get_execution_work_item(
+        self,
+        client_order_id: str,
+    ) -> Optional[ExecutionWorkItem]: ...
+
+    def list_strict_startup_execution_work(
+        self,
+        exchange_open_client_order_ids: Sequence[str],
+    ) -> List[ExecutionWorkItem]: ...
+
+    def list_due_execution_work(
+        self,
+        *,
+        now: datetime,
+        limit: int,
+    ) -> List[ExecutionWorkItem]: ...
+
+    def find_client_order_id_by_exchange_order_id(
+        self,
+        exchange_order_id: str,
+    ) -> Optional[str]: ...
+
+    def record_execution_reconciliation_pass(
+        self,
+        *,
+        work_item: ExecutionWorkItem,
+        summary: AuthoritativeExecutionSummary,
+        complete_signature: str,
+        observed_at: datetime,
+        minimum_stable_seconds: float,
+    ) -> ReconciliationPassCommit: ...
+
+    def mark_execution_reconciliation_retry(
+        self,
+        client_order_id: str,
+        *,
+        error: str,
+        next_attempt_at: datetime,
+    ) -> bool: ...
+
+    def mark_execution_quarantined(
+        self,
+        client_order_id: str,
+        *,
+        reason: str,
+    ) -> bool: ...
+
+    def mark_execution_effect_applied(
+        self,
+        client_order_id: str,
+        *,
+        fill_set_digest: str,
+    ) -> bool: ...
+
+
+class FillLedgerReader(Protocol):
+    """Read-only exact-fill capability consumed by lot reconstruction."""
+
+    def ensure_fill_ledger(self) -> None: ...
 
     def list_fills_by_instrument(
         self,
@@ -383,9 +471,9 @@ class FillLedgerPersistence(Protocol):
         side: Optional[str] = None,
     ) -> List[Dict[str, Any]]: ...
 
-    def find_fill_by_derived_trade_key(
+    def find_fill_by_exchange_entry_id(
         self,
-        derived_trade_key: str,
+        exchange_entry_id: str,
     ) -> Optional[Dict[str, Any]]: ...
 
     def list_fills_by_order(
@@ -528,11 +616,9 @@ class WebSocketHooks(Protocol):
 
 
 class FillEventHooks(Protocol):
-    """Ordered pre/post fill-ledger callback capability."""
+    """Ordered post-commit exact-fill observer capability."""
 
     def register_post_fill(self, callback: FillCallback) -> None: ...
-
-    def call_pre_fill_hooks(self, fill_data: OrderPayload) -> None: ...
 
     def call_post_fill_hooks(
         self,
@@ -661,9 +747,6 @@ class NoOpFillEventHooks:
 
     def register_post_fill(self, callback: FillCallback) -> None:
         del callback
-
-    def call_pre_fill_hooks(self, fill_data: OrderPayload) -> None:
-        del fill_data
 
     def call_post_fill_hooks(
         self,

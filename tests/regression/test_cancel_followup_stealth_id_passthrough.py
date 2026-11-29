@@ -58,11 +58,39 @@ import pytest
 
 from core.enums import (
     FollowUpKind,
+    OrderStatus,
     StealthOrderStatus,
     TerminalFollowUpDecision,
 )
 from core.models import TerminalFollowUpCommitResult
-from tests.order_engine_support import build_order_engine_test_double
+from tests.order_engine_support import (
+    authoritative_summary,
+    build_order_engine_test_double,
+)
+
+
+def _handle_cancel(engine, order: dict, *, intended_size="1", filled_size="0"):
+    payload = {
+        "order_id": f"exchange-{order['client_order_id']}",
+        "product_id": "BIP-20DEC30-CDE",
+        "side": "SELL",
+        "status": OrderStatus.CANCELLED.value,
+        "price": 80355.0,
+        **order,
+    }
+    return engine.handle_cancelled_order(
+        payload,
+        execution_summary=authoritative_summary(
+            client_order_id=payload["client_order_id"],
+            exchange_order_id=payload["order_id"],
+            product_id=payload["product_id"],
+            side=payload["side"],
+            status=OrderStatus.CANCELLED,
+            intended_size=intended_size,
+            filled_size=filled_size,
+            price=str(payload["price"]),
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -223,7 +251,7 @@ def test_pending_move_executes_only_for_the_cancelled_root():
     engine._new_move_manager = Mock(return_value=move_manager)
     engine.compute_order_template = Mock()
 
-    engine.handle_cancelled_order({"client_order_id": root_id})
+    _handle_cancel(engine, {"client_order_id": root_id})
 
     engine.cancelled_move_persistence.has_pending_move.assert_called_once_with(
         root_id
@@ -246,7 +274,7 @@ def test_child_cancellation_cannot_consume_the_roots_pending_move():
     engine._new_move_manager = Mock()
     engine.compute_order_template = Mock(return_value=None)
 
-    engine.handle_cancelled_order({"client_order_id": child_id})
+    _handle_cancel(engine, {"client_order_id": child_id})
 
     engine.cancelled_move_persistence.has_pending_move.assert_not_called()
     engine._new_move_manager.assert_not_called()
@@ -283,7 +311,7 @@ def test_cancel_followup_passes_stealth_order_id_not_placement_uuid():
             "target_movement_type": "P",
         },
     ):
-        engine.handle_cancelled_order({
+        _handle_cancel(engine, {
             "client_order_id": placement_uuid,
             "product_id": "BIP-20DEC30-CDE",
             "side": "SELL",
@@ -339,7 +367,7 @@ def test_cancel_followup_none_return_records_operator_stop_without_phantom():
             "target_movement_type": "P",
         },
     ):
-        engine.handle_cancelled_order({
+        _handle_cancel(engine, {
             "client_order_id": placement_uuid,
             "product_id": "BIP-20DEC30-CDE",
             "side": "SELL",
@@ -384,7 +412,8 @@ def test_cancel_followup_waits_for_terminal_execution_persistence():
         wraps=engine.complete_follow_up_processing
     )
 
-    engine.handle_cancelled_order(
+    _handle_cancel(
+        engine,
         {
             "client_order_id": placement_uuid,
             "product_id": "BIP-20DEC30-CDE",
@@ -435,7 +464,7 @@ def test_cancel_followup_exception_releases_process_claim_for_retry():
             "target_movement_type": "P",
         },
     ):
-        engine.handle_cancelled_order({
+        _handle_cancel(engine, {
             "client_order_id": placement_uuid,
             "product_id": "BIP-20DEC30-CDE",
             "side": "SELL",
@@ -496,7 +525,7 @@ def test_cancel_followup_respects_exhausted_replacement_cap():
             "target_movement_type": "P",
         },
     ):
-        engine.handle_cancelled_order({
+        _handle_cancel(engine, {
             "client_order_id": placement_uuid,
             "product_id": "BIP-20DEC30-CDE",
             "side": "SELL",

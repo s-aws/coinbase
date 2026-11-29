@@ -104,6 +104,12 @@ def _guard_only_engine(bridge: StealthOrderBridge) -> OrderEngine:
         lambda event, **details: {"event": event, **details}
     )
     engine._update_dashboard_order_status = MagicMock()
+    engine._get_coid_handler_lock = lambda _client_order_id: threading.Lock()
+    engine._ensure_order_parent_row_exists = MagicMock()
+    engine._record_execution_observation = MagicMock()
+    engine.orderbook_lock = threading.RLock()
+    engine.orderbook = MagicMock()
+    engine.orderbook.order = {}
     return engine
 
 
@@ -203,11 +209,14 @@ def test_exact_cancel_tombstone_blocks_stale_nonterminal_parent_replay(
     engine = _guard_only_engine(bridge)
     engine.process_user_order(_stale_order(stale_status))
 
-    # The stale row never reaches orderbook/progress/parent/dashboard routing.
+    # The stale row is durably retained as provisional evidence but cannot
+    # resurrect orderbook, parent status, or dashboard state.
     assert parent_statuses == statuses_before_replay
     assert parent_statuses["placement-1"] == OrderStatus.CANCELLED.value
     assert parent_statuses["stealth-1"] == expected_root_status
     engine._update_dashboard_order_status.assert_not_called()
+    engine._ensure_order_parent_row_exists.assert_called_once()
+    engine._record_execution_observation.assert_called_once()
     engine.websocket_hooks.call_post_order_status.assert_not_called()
     assert engine.log_message.call_args.args[1]["event"] == (
         "tombstoned_anchor_rearm_nonterminal_replay_ignored"

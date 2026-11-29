@@ -10,7 +10,10 @@ from core.enums import (
     TerminalFollowUpDecision,
 )
 from core.models import TerminalFollowUpCommitResult
-from tests.order_engine_support import build_order_engine_test_double
+from tests.order_engine_support import (
+    authoritative_summary,
+    build_order_engine_test_double,
+)
 
 
 @pytest.mark.regression
@@ -137,12 +140,25 @@ def test_external_terminal_source_is_tracked_before_durable_decision(
         "outstanding_hold_amount": "0",
     }
 
-    getattr(engine, handler_name)(order)
+    summary = authoritative_summary(
+        client_order_id=order["client_order_id"],
+        exchange_order_id=order["order_id"],
+        status=OrderStatus(status),
+        filled_size=("1" if status == OrderStatus.FILLED.value else "0"),
+    )
+    if handler_name == "handle_filled_order":
+        engine.handle_filled_order(summary)
+    else:
+        engine.handle_cancelled_order(
+            order,
+            execution_summary=summary,
+        )
 
     assert sequence == ["track", "decide"]
+    tracked_order = engine._handle_external_order_tracking.call_args.args[1]
     engine._handle_external_order_tracking.assert_called_once_with(
         order["client_order_id"],
-        order,
+        tracked_order,
         event_type,
         processed_flag_name=None,
     )
@@ -172,13 +188,22 @@ def test_known_stealth_cancel_is_not_finalized_as_external_on_cache_miss():
     engine._handle_external_order_tracking = Mock()
     engine._replay_existing_terminal_follow_up = Mock(return_value=True)
 
-    engine.handle_cancelled_order({
+    order = {
         "client_order_id": source_client_order_id,
         "order_id": "known-stealth-exchange-1",
         "product_id": "BTC-USDC",
         "side": "BUY",
         "status": OrderStatus.CANCELLED.value,
-    })
+    }
+    engine.handle_cancelled_order(
+        order,
+        execution_summary=authoritative_summary(
+            client_order_id=source_client_order_id,
+            exchange_order_id="known-stealth-exchange-1",
+            status=OrderStatus.CANCELLED,
+            filled_size="0",
+        ),
+    )
 
     engine._handle_external_order_tracking.assert_not_called()
     replay_origin = engine._replay_existing_terminal_follow_up.call_args.args[0]

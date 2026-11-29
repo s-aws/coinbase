@@ -30,8 +30,10 @@ Used for:
   (`order_parent.execution_owner_client_order_id`).
 - in-memory orderbook keys (`OrderBook._orders`, parent/child maps).
 - process-local follow-up claims and durable terminal-decision identity.
-- compatibility execution observations (`partial_fill_progress.client_order_id`, legacy name).
-- fill-ledger derived key lineage (`FillLedger.client_order_id`).
+- durable execution state and provisional observations
+  (`order_execution_state.client_order_id`,
+  `order_observation_audit.client_order_id`).
+- exact fill-ledger placement and root lineage.
 - dashboard-level order references.
 
 ### 2) `order_id` (exchange-assigned identifier)
@@ -110,21 +112,27 @@ Related code:
 
 ## Fill and Reconciliation IDs
 
-The fill pipeline uses three identifier classes:
+The exact execution path keeps order identity and fill identity separate:
 
-1. `derived_trade_key`
-- deterministic UUID5 from `(client_order_id, cumulative_quantity)`.
-- idempotency key for WS-derived fill rows.
+1. `client_order_id`
+- internal placement/root identity and the key for `order_execution_state`.
 
-2. `exchange_trade_id` / `exchange_entry_id`
-- authoritative IDs from REST historical fills.
-- stamped during reconciliation (`RECONCILED`).
+2. `exchange_entry_id`
+- immutable REST historical-fill entry identity and the unique idempotency key
+  for `fill_ledger`.
 
-3. `order_id`
-- exchange order reference used to fetch historical fills and map ownership.
+3. `exchange_trade_id`
+- corroborating exchange trade evidence retained with the exact fill; it is not
+  an internal order key or the ledger uniqueness boundary.
 
-Do not replace `derived_trade_key` with exchange ids in live WS ingestion path.
-That would break idempotency and reprocessing safety.
+4. `order_id`
+- exchange order reference used for Get Order/List Fills and immutable accepted
+  placement correlation.
+
+WebSocket rows do not contain exact fill identity. Store them as provisional
+order observations keyed internally by `client_order_id`; never synthesize a
+fill ID from cumulative quantity. A repeated `exchange_entry_id` must match all
+stored immutable fill fields or the placement is quarantined.
 
 ## Parent/Child Lineage Contract
 
@@ -176,11 +184,15 @@ That would break idempotency and reprocessing safety.
 - Need to partition owned vs unowned exchange fills/orders?
   - Use `order_event_stream` submission evidence to resolve `order_id -> client_order_id` first.
 
+- Need to deduplicate an exact REST fill?
+  - Use `exchange_entry_id`; retain `exchange_trade_id` and `order_id` as
+    exchange evidence, never as parent/child linkage.
+
 ## Enforcement References
 
 - `core/order_engine.py`
 - `core/startup_reconciler.py`
-- `business/fill_reconciler.py`
+- `business/execution_reconciliation.py`
 - `database/order.py`
 - `tests/regression/test_order_id_regression.py`
 - `tests/regression/test_cross_source_reconciliation.py`

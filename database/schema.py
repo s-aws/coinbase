@@ -14,10 +14,10 @@ from database.database import PostgresDB
 from database.order import (
     create_fill_ledger_table,
     create_order_event_stream_table,
-    create_order_match_audit_table,
+    create_order_execution_state_table,
+    create_order_observation_audit_table,
     create_order_moves_table,
     create_order_parent_table,
-    create_partial_fill_progress_table,
     create_stealth_order_lifecycle_history_table,
     create_stealth_order_moves_table,
     create_stealth_order_reveal_history_table,
@@ -41,8 +41,8 @@ SCHEMA_INITIALIZERS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("stealth_order_moves", create_stealth_order_moves_table),
     ("fill_ledger", create_fill_ledger_table),
     ("order_event_stream", create_order_event_stream_table),
-    ("partial_fill_progress", create_partial_fill_progress_table),
-    ("order_match_audit", create_order_match_audit_table),
+    ("order_execution_state", create_order_execution_state_table),
+    ("order_observation_audit", create_order_observation_audit_table),
 )
 
 REQUIRED_TABLES: tuple[str, ...] = tuple(

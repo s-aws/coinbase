@@ -5,6 +5,8 @@ from unittest.mock import Mock
 from core.orderbook import OrderBook
 from core.enums import FollowUpKind, OrderStatus, StealthOrderStatus
 from core.order_engine import OrderEngine
+from tests.order_engine_support import authoritative_summary
+from tests.stealth_persistence_fakes import inert_stealth_persistence
 
 
 def _build_engine():
@@ -38,10 +40,10 @@ def _build_engine():
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=db_module,
-        fill_ledger_persistence=Mock(),
+        execution_reconciliation_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
-        terminal_follow_up_persistence=Mock(),
+        terminal_follow_up_persistence=inert_stealth_persistence(),
         subscription=subscription,
         api_key="test_key",
         api_secret="test_secret",
@@ -64,6 +66,7 @@ def test_handle_filled_order_uses_client_order_id_for_stealth_lookup():
     engine.orderbook.should_replace = {"FILLED": False, "CANCELLED": False}
     engine.fill_repo = None
     engine._handle_external_order_tracking = Mock(return_value=True)
+    engine._is_external_order = Mock(return_value=True)
 
     filled_order = {
         "client_order_id": "550e8400-e29b-41d4-a716-446655440000",
@@ -74,7 +77,12 @@ def test_handle_filled_order_uses_client_order_id_for_stealth_lookup():
         "outstanding_hold_amount": "0",
     }
 
-    engine.handle_filled_order(filled_order)
+    engine.handle_filled_order(
+        authoritative_summary(
+            client_order_id=filled_order["client_order_id"],
+            exchange_order_id=filled_order["order_id"],
+        )
+    )
 
     stealth_manager.find_stealth_order_by_placed_order_id.assert_called_once_with(
         filled_order["client_order_id"]
@@ -92,14 +100,12 @@ def test_filled_stealth_updates_execution_before_follow_up_policy_returns():
     engine.orderbook.should_replace = {"FILLED": False, "CANCELLED": False}
 
     engine.handle_filled_order(
-        {
-            "client_order_id": "placement-1",
-            "order_id": "exchange-1",
-            "product_id": "BTC-USDC",
-            "side": "BUY",
-            "status": OrderStatus.FILLED.value,
-            "cumulative_quantity": "1.25",
-        }
+        authoritative_summary(
+            client_order_id="placement-1",
+            exchange_order_id="exchange-1",
+            intended_size="1.25",
+            filled_size="1.25",
+        )
     )
 
     engine.stealth_order_bridge.update_execution.assert_called_once_with(
@@ -125,14 +131,12 @@ def test_filled_stealth_releases_claim_when_execution_persistence_fails():
     engine.compute_order_template = Mock()
 
     engine.handle_filled_order(
-        {
-            "client_order_id": "placement-1",
-            "order_id": "exchange-1",
-            "product_id": "BTC-USDC",
-            "side": "BUY",
-            "status": OrderStatus.FILLED.value,
-            "cumulative_quantity": "1.25",
-        }
+        authoritative_summary(
+            client_order_id="placement-1",
+            exchange_order_id="exchange-1",
+            intended_size="1.25",
+            filled_size="1.25",
+        )
     )
 
     engine.release_follow_up_processing.assert_called_once_with(
@@ -142,13 +146,14 @@ def test_filled_stealth_releases_claim_when_execution_persistence_fails():
     engine.compute_order_template.assert_not_called()
 
 
-def test_process_user_order_syncs_exchange_order_id_before_fill_handling():
+def test_process_user_order_syncs_exchange_order_id_before_reconciliation():
     engine, _ = _build_engine()
 
     stealth_manager = Mock()
     stealth_bridge = Mock(stealth_manager=stealth_manager)
     engine.stealth_order_bridge = stealth_bridge
     engine.handle_filled_order = Mock()
+    engine._record_execution_observation = Mock()
 
     order = {
         "client_order_id": "660e8400-e29b-41d4-a716-446655440000",
@@ -166,7 +171,8 @@ def test_process_user_order_syncs_exchange_order_id_before_fill_handling():
         order["client_order_id"],
         order["order_id"],
     )
-    engine.handle_filled_order.assert_called_once()
+    engine._record_execution_observation.assert_called_once()
+    engine.handle_filled_order.assert_not_called()
 
 
 def test_child_replacement_resolves_to_original_parent(monkeypatch):

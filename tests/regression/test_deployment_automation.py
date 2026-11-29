@@ -91,7 +91,7 @@ def test_runtime_deployment_reuses_canonical_paths_and_stays_foreground():
     assert '"${python_bin}" -m main &' in source
     assert 'wait "${engine_pid}"' in source
     assert "ENGINE_START_PAUSED=true" in source
-    assert "DISABLE_RECONCILER" in source
+    assert "DISABLE_RECONCILER" not in source
     assert "runtime_healthcheck.py" in source
     assert source.count("assert_no_running_dashboard") >= 3
     assert "__dangerous_delete_all_tables__" not in source

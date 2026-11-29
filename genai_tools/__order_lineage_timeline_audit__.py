@@ -269,21 +269,27 @@ def _load_timeline_events(
     fill_events = db.execute_query(
         f"""
         SELECT
-            fl.timestamp AS event_time,
+            fl.trade_time AS event_time,
             'fill_ledger'::text AS source_table,
             'fill_ledger_recorded'::text AS event_type,
             fl.client_order_id,
-            NULL::text AS exchange_order_id,
+            fl.exchange_order_id,
             NULL::text AS parent_order_id,
             fl.instrument AS product_id,
             fl.side,
             fl.price,
             fl.quantity AS size,
             NULL::text AS status,
-            jsonb_build_object('trade_id', fl.trade_id, 'fees', fl.fees, 'commission_percentage', fl.commission_percentage) AS payload
+            jsonb_build_object(
+                'exchange_trade_id', fl.exchange_trade_id,
+                'exchange_entry_id', fl.exchange_entry_id,
+                'fees', fl.fees,
+                'sequence_timestamp', fl.sequence_timestamp,
+                'liquidity_indicator', fl.liquidity_indicator
+            ) AS payload
         FROM fill_ledger fl
         WHERE fl.client_order_id IN {in_sql}
-        ORDER BY fl.timestamp ASC
+        ORDER BY fl.trade_time ASC
         LIMIT %s
         """,
         in_params + (half_limit,),

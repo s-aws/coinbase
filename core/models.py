@@ -2,10 +2,15 @@
 
 import math
 from dataclasses import dataclass, field
-from typing import List, Optional, Dict, Any, Mapping, TypedDict
+from decimal import Decimal
+from typing import List, Optional, Dict, Any, Mapping, Tuple, TypedDict
 from datetime import datetime
 
 from core.enums import (
+    ExecutionEffectStatus,
+    ExecutionObservationSource,
+    ExecutionReconciliationReason,
+    ExecutionSyncStatus,
     FollowUpKind,
     ManualMoveCommitOutcome,
     OrderSide,
@@ -16,6 +21,121 @@ from core.enums import (
     RepricingUpdateMode,
     TerminalFollowUpDecision,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class OrderObservationMetadata:
+    """Immutable authenticated-envelope identity retained with one order row."""
+
+    source: ExecutionObservationSource
+    generation: Optional[int]
+    sequence_num: Optional[int]
+    exchange_timestamp: Optional[str]
+    wire_event_type: Optional[str]
+
+
+@dataclass(frozen=True, slots=True)
+class OrderExecutionObservation:
+    """One provisional cumulative exchange-order observation."""
+
+    client_order_id: str
+    exchange_order_id: str
+    root_client_order_id: str
+    product_id: str
+    side: OrderSide
+    status: OrderStatus
+    intended_size: Decimal
+    cumulative_filled_size: Decimal
+    filled_value: Decimal
+    total_fees: Decimal
+    number_of_fills: int
+    completion_percentage: Decimal
+    outstanding_hold_amount: Decimal
+    metadata: OrderObservationMetadata
+    raw_payload: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionObservationCommit:
+    """Result of atomically merging one provisional observation."""
+
+    observation_revision: int
+    reconciliation_required: bool
+    reason: Optional[ExecutionReconciliationReason]
+
+
+@dataclass(frozen=True, slots=True)
+class AuthoritativeFill:
+    """One immutable Coinbase REST historical-fill entry."""
+
+    exchange_entry_id: str
+    exchange_trade_id: str
+    exchange_order_id: str
+    client_order_id: str
+    root_client_order_id: str
+    product_id: str
+    side: OrderSide
+    price: Decimal
+    size: Decimal
+    commission: Decimal
+    trade_time: datetime
+    sequence_timestamp: Optional[datetime]
+    liquidity_indicator: Optional[str]
+    size_in_quote: bool
+    raw_payload: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class AuthoritativeExecutionSummary:
+    """Stable exact order-and-fill evidence used by strategy consumers."""
+
+    client_order_id: str
+    root_client_order_id: str
+    exchange_order_id: str
+    product_id: str
+    side: OrderSide
+    status: OrderStatus
+    intended_size: Decimal
+    filled_size: Decimal
+    remaining_size: Decimal
+    fill_count: int
+    weighted_average_price: Decimal
+    total_commission: Decimal
+    outstanding_hold_amount: Decimal
+    settled: Optional[bool]
+    fill_set_digest: str
+    fills: Tuple[AuthoritativeFill, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReconciliationPassCommit:
+    """Durable outcome of recording one complete REST reconciliation pass."""
+
+    sync_status: ExecutionSyncStatus
+    effect_status: ExecutionEffectStatus
+    stable_pass_count: int
+    newly_inserted_fills: Tuple[AuthoritativeFill, ...]
+    converged_summary: Optional[AuthoritativeExecutionSummary]
+    stale_observation: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionWorkItem:
+    """Typed durable work selected for one exact reconciliation attempt."""
+
+    client_order_id: str
+    root_client_order_id: str
+    exchange_order_id: str
+    product_id: str
+    side: OrderSide
+    intended_size: Decimal
+    observation_revision: int
+    provisional_status: Optional[OrderStatus]
+    sync_status: ExecutionSyncStatus
+    effect_status: ExecutionEffectStatus
+    last_complete_signature: Optional[str]
+    stable_pass_count: int
+    last_complete_pass_at: Optional[datetime]
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +180,7 @@ class TerminalFollowUpChildIntent:
     anchor_repricing_state_json: str
     target_movement: float
     target_movement_type: str
+    decision_context: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

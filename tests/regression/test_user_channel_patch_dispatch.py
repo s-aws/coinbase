@@ -12,12 +12,13 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from queue import Full, Queue
-from unittest.mock import Mock, call
+from unittest.mock import ANY, Mock, call
 
 import pytest
 
 import core.order_engine as order_engine_module
-from core.enums import ChannelType, UserFeedPhase
+from core.enums import ChannelType, ExecutionObservationSource, UserFeedPhase
+from core.models import OrderObservationMetadata
 from core.order_engine import OrderEngine, UserStreamEnvelope
 from core.user_feed_processor import UserFeedProcessor
 
@@ -61,7 +62,26 @@ def _bare_user_engine() -> OrderEngine:
         lambda event, **details: {"event": event, **details}
     )
     engine.include_debug_fields = lambda **fields: fields
+    engine.normalize_product_type = lambda _order: "SPOT"
+    engine._ensure_order_parent_row_exists = Mock(
+        name="ensure_order_parent_row_exists"
+    )
+    engine._record_execution_observation = Mock(
+        name="record_execution_observation"
+    )
+    engine._get_coid_handler_lock = lambda _client_order_id: threading.Lock()
+    engine.execution_reconciler = Mock(name="execution_reconciler")
     return engine
+
+
+def _metadata(generation: int = 1) -> OrderObservationMetadata:
+    return OrderObservationMetadata(
+        source=ExecutionObservationSource.WS_USER,
+        generation=generation,
+        sequence_num=1,
+        exchange_timestamp=None,
+        wire_event_type="patch",
+    )
 
 
 def _private_ingress_engine(*, queue_size: int = 8):
@@ -240,8 +260,8 @@ def test_post_bootstrap_update_and_patch_use_the_canonical_order_path(live_type)
     )
 
     assert engine.process_user_order.call_args_list == [
-        call(first),
-        call(second),
+        call(first, observation_metadata=ANY),
+        call(second, observation_metadata=ANY),
     ]
     engine.snapshot_drift_check.assert_called_once_with(
         set(), source="ws_user_snapshot"
@@ -294,7 +314,10 @@ def test_private_ingress_treats_outstanding_hold_as_optional_metadata(
         engine.event_queue[ChannelType.USER.value].get_nowait()
     )
 
-    engine.process_user_order.assert_called_once_with(order)
+    engine.process_user_order.assert_called_once_with(
+        order,
+        observation_metadata=ANY,
+    )
     assert engine._user_feed_phase is UserFeedPhase.LIVE
     assert reconnect_event.is_set() is False
 
@@ -367,8 +390,8 @@ def test_incident_terminal_rows_are_not_suppressed_by_noncanonical_hold():
         )
 
     assert engine.process_user_order.call_args_list == [
-        *(call(order) for order in first_rows),
-        *(call(order) for order in terminal_rows),
+        *(call(order, observation_metadata=ANY) for order in first_rows),
+        *(call(order, observation_metadata=ANY) for order in terminal_rows),
     ]
     assert engine._user_feed_phase is UserFeedPhase.LIVE
     assert reconnect_event.is_set() is False
@@ -381,7 +404,10 @@ def test_patch_envelope_does_not_rewrite_expired_lifecycle_status():
 
     engine.process_user_event({"type": "patch", "orders": [expired]})
 
-    engine.process_user_order.assert_called_once_with(expired)
+    engine.process_user_order.assert_called_once_with(
+        expired,
+        observation_metadata=ANY,
+    )
     assert expired["status"] == "EXPIRED"
 
 
@@ -475,7 +501,10 @@ def test_orders_and_positions_in_one_live_event_are_dispatched_independently():
 
     engine.process_user_event(event)
 
-    engine.process_user_order.assert_called_once_with(order)
+    engine.process_user_order.assert_called_once_with(
+        order,
+        observation_metadata=ANY,
+    )
     engine.process_user_snapshot.assert_called_once_with(event)
 
 
@@ -698,7 +727,10 @@ def test_user_envelope_reduction_audits_live_lifecycle_dispatch():
         events=({"type": "patch", "orders": [filled_order]},),
     ))
 
-    engine.process_user_order.assert_called_once_with(filled_order)
+    engine.process_user_order.assert_called_once_with(
+        filled_order,
+        observation_metadata=ANY,
+    )
     reduced_payloads = [
         args.args[1]
         for args in engine.log_message.call_args_list
@@ -784,7 +816,10 @@ def test_user_envelope_reduction_audit_failure_is_nonfatal():
         events=({"type": "patch", "orders": [filled_order]},),
     ))
 
-    engine.process_user_order.assert_called_once_with(filled_order)
+    engine.process_user_order.assert_called_once_with(
+        filled_order,
+        observation_metadata=ANY,
+    )
 
 
 def test_private_ingress_ignores_an_exact_sequence_duplicate():
@@ -1089,7 +1124,11 @@ def test_dispatched_order_from_old_generation_is_dropped_after_reconnect():
     )
     assert second_generation == first_generation + 1
 
-    engine._process_dispatched_user_order(first_generation, stale_order)
+    engine._process_dispatched_user_order(
+        first_generation,
+        stale_order,
+        _metadata(first_generation),
+    )
 
     engine.process_user_order.assert_not_called()
     assert any(
@@ -1113,14 +1152,14 @@ def test_new_generation_waits_for_running_old_generation_lifecycle():
     lifecycle_started = threading.Event()
     release_lifecycle = threading.Event()
 
-    def process_order(_order):
+    def process_order(_order, **_kwargs):
         lifecycle_started.set()
         assert release_lifecycle.wait(timeout=2)
 
     engine.process_user_order.side_effect = process_order
     lifecycle_thread = threading.Thread(
         target=engine._process_dispatched_user_order,
-        args=(first_generation, _order(1)),
+        args=(first_generation, _order(1), _metadata(first_generation)),
     )
     lifecycle_thread.start()
     assert lifecycle_started.wait(timeout=2)
@@ -1276,7 +1315,7 @@ def test_private_channels_reduce_in_connection_sequence_order():
         lambda _summary: effects.append("fee")
     )
 
-    def process_order(_order):
+    def process_order(_order, **_kwargs):
         effects.append("order")
         engine._shutdown_event.set()
 
@@ -1589,7 +1628,6 @@ def test_startup_launches_configured_public_fanout_and_one_private_owner(
 ):
     engine = _websocket_connection_engine()
     engine.load_parent_child_order_ids = Mock(return_value=True)
-    engine._hydrate_order_progress_tracker_from_db = Mock()
     engine._raise_if_background_startup_stopped = Mock()
     engine._publish_engine_status = Mock()
     engine._start_hotpoint_background = Mock()
@@ -1640,7 +1678,7 @@ def test_live_envelopes_are_fifo_per_coid_but_concurrent_across_coids():
     completed = []
     completed_lock = threading.Lock()
 
-    def process_order(order):
+    def process_order(order, **_kwargs):
         marker = order["marker"]
         if marker == "first-a":
             first_a_started.set()
@@ -1694,73 +1732,6 @@ def test_live_envelopes_are_fifo_per_coid_but_concurrent_across_coids():
     finally:
         release_first_a.set()
         engine._user_order_dispatcher.close()
-        executor.shutdown(wait=True)
-
-
-def test_recovered_terminal_order_waits_in_same_coid_fifo():
-    engine = _bare_user_engine()
-    executor = ThreadPoolExecutor(max_workers=1)
-    dispatcher = order_engine_module._KeyedSerialDispatcher(
-        executor,
-        max_pending=4,
-    )
-    engine._user_order_dispatcher = dispatcher
-    first_started = threading.Event()
-    release_first = threading.Event()
-    recovered_started = threading.Event()
-    recovery_returned = threading.Event()
-    processed = []
-    failures = []
-
-    first = {**_order(1), "marker": "websocket-first"}
-    recovered = {
-        **_order(1, status="filled"),
-        "marker": "recovered-terminal",
-    }
-
-    def process_order(order):
-        if order["marker"] == "websocket-first":
-            first_started.set()
-            assert release_first.wait(timeout=1.0)
-        else:
-            recovered_started.set()
-        processed.append(order["marker"])
-
-    def route_recovered():
-        try:
-            engine.process_recovered_terminal_order(recovered)
-        except BaseException as exc:
-            failures.append(exc)
-        finally:
-            recovery_returned.set()
-
-    engine.process_user_order.side_effect = process_order
-    recovery_thread = threading.Thread(target=route_recovered)
-
-    try:
-        first_future = dispatcher.submit(
-            first["client_order_id"],
-            engine.process_user_order,
-            first,
-        )
-        assert first_started.wait(timeout=1.0)
-        recovery_thread.start()
-
-        assert recovered_started.wait(timeout=0.05) is False
-        assert recovery_returned.is_set() is False
-
-        release_first.set()
-        recovery_thread.join(timeout=1.0)
-
-        assert recovery_thread.is_alive() is False
-        first_future.result(timeout=1.0)
-        assert failures == []
-        assert processed == ["websocket-first", "recovered-terminal"]
-        assert engine.process_user_order.call_args.args[0]["status"] == "FILLED"
-    finally:
-        release_first.set()
-        recovery_thread.join(timeout=1.0)
-        dispatcher.close()
         executor.shutdown(wait=True)
 
 

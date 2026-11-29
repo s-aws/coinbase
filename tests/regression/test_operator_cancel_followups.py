@@ -11,14 +11,19 @@ import core.order_engine as engine_module
 from bridges.stealth_order_bridge import StealthOrderBridge
 from core.enums import (
     FollowUpKind,
+    OrderStatus,
     StealthOrderStatus,
     TerminalFollowUpDecision,
 )
 from core.models import TerminalFollowUpCommitResult, TerminalFollowUpOrigin
 from core.runtime_controller import RuntimeController
-from tests.regression.test_cancel_followup_stealth_id_passthrough import _wire_cancel_path
+from tests.regression.test_cancel_followup_stealth_id_passthrough import (
+    _handle_cancel,
+    _wire_cancel_path,
+)
 from tests.order_engine_support import (
     attach_stealth_bridge,
+    authoritative_summary,
     build_order_engine_test_double,
     configure_common_followup_mocks,
     filled_order,
@@ -215,7 +220,7 @@ def test_exchange_cancel_replaces_but_project_cancel_suppresses(monkeypatch, sto
     )
     monkeypatch.setattr("database.order.get_parent_order", lambda *_args: {})
 
-    engine.handle_cancelled_order({"client_order_id": PLACEMENT})
+    _handle_cancel(engine, {"client_order_id": PLACEMENT})
 
     assert bridge.create_follow_up_stealth_order.call_count == (0 if stopped else 1)
     engine.register_child_order.assert_not_called()
@@ -231,7 +236,7 @@ def test_cancel_race_records_operator_stop_without_a_phantom(monkeypatch):
     engine.complete_follow_up_processing = Mock()
     monkeypatch.setattr("database.order.get_parent_order", lambda *_args: {})
 
-    engine.handle_cancelled_order({"client_order_id": PLACEMENT})
+    _handle_cancel(engine, {"client_order_id": PLACEMENT})
 
     engine.register_child_order.assert_not_called()
     engine.complete_follow_up_processing.assert_called_once_with(FollowUpKind.CANCELLED, PLACEMENT)
@@ -248,10 +253,16 @@ def test_full_fill_is_recorded_but_stopped_followup_is_not_registered(monkeypatc
         bridge.create_follow_up_stealth_order.side_effect = lambda **_kwargs: _stop(order)
     else:
         _stop(order)
-    monkeypatch.setattr("database.order.get_partial_fill_progress", lambda *_args: None)
     monkeypatch.setattr("database.order.get_parent_order", lambda *_args: {})
 
-    engine.handle_filled_order(filled_order())
+    engine.handle_filled_order(
+        authoritative_summary(
+            client_order_id="placed-1",
+            exchange_order_id="exchange-1",
+            intended_size="40",
+            filled_size="40",
+        )
+    )
 
     bridge.update_execution.assert_called_once()
     assert bridge.update_execution.call_args.kwargs["executed_size"] == 40.0
@@ -261,7 +272,10 @@ def test_full_fill_is_recorded_but_stopped_followup_is_not_registered(monkeypatc
 
 
 @pytest.mark.parametrize("stopped", [False, True])
-def test_hotpoint_uses_source_stop_guard_and_does_not_skip_fill_ledger(monkeypatch, stopped):
+def test_hotpoint_uses_source_stop_guard_and_does_not_skip_exact_fill_hooks(
+    monkeypatch,
+    stopped,
+):
     engine = build_order_engine_test_double()
     order = {"stealth_order_id": SID}
     if stopped:
@@ -271,25 +285,20 @@ def test_hotpoint_uses_source_stop_guard_and_does_not_skip_fill_ledger(monkeypat
     engine._hotpoint_rate_limiter = Mock()
     engine._hotpoint_policy = Mock()
     engine._get_parent_enable_hotpoint_replication = Mock(return_value=True)
-    engine.fill_repo = Mock()
-    engine._append_derived_fill_with_hooks = Mock()
-    engine.order_progress_tracker = Mock()
-    delta = SimpleNamespace(
-        client_order_id=PLACEMENT, product_id="BTC-USDC", side="BUY",
-        derived_price=100.0, is_new_match=True, is_terminal=True,
-        cumulative_quantity=1.0, number_of_fills=1, completion_percentage=100.0,
-    )
-    engine.order_progress_tracker.ingest.return_value = delta
+    engine.fill_event_hooks = Mock()
+    fill = authoritative_summary(
+        client_order_id=PLACEMENT,
+        exchange_order_id="exchange-placement",
+        root_client_order_id=SID,
+    ).fills[0]
     controller = RuntimeController()
     controller.complete_startup()
     monkeypatch.setattr(engine_module, "get_runtime_controller", lambda: controller)
     placer = Mock()
     monkeypatch.setattr("business.hotpoint_placer.place_hotpoint_order", placer)
 
-    assert engine._process_ws_order_delta({}) is delta
+    engine._on_authoritative_fill_committed(fill, True)
 
-    engine._append_derived_fill_with_hooks.assert_called_once_with(delta)
-    engine._append_order_match_audit.assert_called_once()
-    engine._persist_progress_from_record.assert_called_once()
+    engine.fill_event_hooks.call_post_fill_hooks.assert_called_once()
     assert placer.call_count == (0 if stopped else 1)
     assert engine._hotpoint_detector.record_fill.call_count == (0 if stopped else 1)

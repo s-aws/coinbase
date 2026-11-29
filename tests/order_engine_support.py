@@ -1,13 +1,21 @@
 """Shared OrderEngine test doubles for focused unit and regression coverage."""
 
+from datetime import datetime, timezone
+from decimal import Decimal
+
 from unittest.mock import Mock
 
 from core.enums import (
     FollowUpKind,
+    OrderSide,
     OrderStatus,
     TerminalFollowUpDecision,
 )
-from core.models import TerminalFollowUpCommitResult
+from core.models import (
+    AuthoritativeExecutionSummary,
+    AuthoritativeFill,
+    TerminalFollowUpCommitResult,
+)
 from core.order_engine import OrderEngine
 from core.orderbook import ClaimLedger, OrderBook
 from tests.stealth_persistence_fakes import inert_stealth_persistence
@@ -71,7 +79,7 @@ def build_order_engine_test_double() -> OrderEngine:
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=parent_persistence,
-        fill_ledger_persistence=Mock(),
+        execution_reconciliation_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=cancelled_move_persistence,
         terminal_follow_up_persistence=terminal_persistence,
@@ -80,8 +88,6 @@ def build_order_engine_test_double() -> OrderEngine:
         api_secret="test_secret",
         order_post_only={"BUY": False, "SELL": False},
     )
-    engine._persist_progress_from_record = Mock()
-    engine._append_order_match_audit = Mock()
     return engine
 
 
@@ -113,6 +119,65 @@ def filled_order() -> dict:
         "status": OrderStatus.FILLED.value,
         "outstanding_hold_amount": "0",
     }
+
+
+def authoritative_summary(
+    *,
+    client_order_id: str = "placed-1",
+    exchange_order_id: str = "exchange-1",
+    root_client_order_id: str | None = None,
+    product_id: str = "BTC-USDC",
+    side: str = "BUY",
+    status: OrderStatus = OrderStatus.FILLED,
+    intended_size: str = "1",
+    filled_size: str = "1",
+    price: str = "100",
+    commission: str = "0",
+) -> AuthoritativeExecutionSummary:
+    """Build exact REST evidence for lifecycle tests."""
+
+    intended = Decimal(intended_size)
+    filled = Decimal(filled_size)
+    root = root_client_order_id or client_order_id
+    fills = ()
+    if filled > 0:
+        fills = (
+            AuthoritativeFill(
+                exchange_entry_id=f"entry-{client_order_id}",
+                exchange_trade_id=f"trade-{client_order_id}",
+                exchange_order_id=exchange_order_id,
+                client_order_id=client_order_id,
+                root_client_order_id=root,
+                product_id=product_id,
+                side=OrderSide(side),
+                price=Decimal(price),
+                size=filled,
+                commission=Decimal(commission),
+                trade_time=datetime.now(timezone.utc),
+                sequence_timestamp=None,
+                liquidity_indicator="MAKER",
+                size_in_quote=False,
+                raw_payload={"entry_id": f"entry-{client_order_id}"},
+            ),
+        )
+    return AuthoritativeExecutionSummary(
+        client_order_id=client_order_id,
+        root_client_order_id=root,
+        exchange_order_id=exchange_order_id,
+        product_id=product_id,
+        side=OrderSide(side),
+        status=status,
+        intended_size=intended,
+        filled_size=filled,
+        remaining_size=max(Decimal(0), intended - filled),
+        fill_count=len(fills),
+        weighted_average_price=(Decimal(price) if fills else Decimal(0)),
+        total_commission=Decimal(commission),
+        outstanding_hold_amount=Decimal(0),
+        settled=(status is not OrderStatus.OPEN),
+        fill_set_digest=f"digest-{client_order_id}-{status.value}-{filled}",
+        fills=fills,
+    )
 
 
 def attach_stealth_bridge(engine: OrderEngine) -> Mock:

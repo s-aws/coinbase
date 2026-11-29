@@ -1,0 +1,981 @@
+"""Authoritative Advanced Trade execution reconciliation.
+
+Authenticated WebSocket order rows are cumulative observations. This service
+is the only path that turns Coinbase REST historical-fill entries into exact
+local fills or terminal strategy effects.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Sequence
+
+from core.enums import (
+    ExecutionEffectStatus,
+    ExecutionReconciliationReason,
+    ExecutionSyncStatus,
+    OrderSide,
+    OrderStatus,
+)
+from core.execution_ports import ExecutionReconciliationPersistence
+from core.models import (
+    AuthoritativeExecutionSummary,
+    AuthoritativeFill,
+    ExecutionWorkItem,
+    ReconciliationPassCommit,
+)
+
+
+class ExecutionReconciliationRestClient(Protocol):
+    """Read-only exchange capabilities used by exact reconciliation."""
+
+    def get_order(self, order_id: str) -> Any: ...
+
+    def list_fills(self, **kwargs: Any) -> Any: ...
+
+
+class IncompleteExecutionEvidence(RuntimeError):
+    """The exchange response may still converge; retry without mutation."""
+
+
+class ExecutionEvidenceConflict(RuntimeError):
+    """The exchange response contradicts immutable local identity or effects."""
+
+
+FillCallback = Callable[[AuthoritativeFill, bool], None]
+ExecutionCallback = Callable[[AuthoritativeExecutionSummary], bool]
+LogCallback = Callable[[str, Any], None]
+PauseCallback = Callable[[], Any]
+ProductMetadataReader = Callable[[str], Mapping[str, Any]]
+
+
+_TERMINAL_STATUSES = frozenset(
+    {
+        OrderStatus.FILLED,
+        OrderStatus.CANCELLED,
+        OrderStatus.FAILED,
+        OrderStatus.EXPIRED,
+    }
+)
+
+
+def _mapping(value: Any, *, label: str) -> Dict[str, Any]:
+    if hasattr(value, "to_dict"):
+        value = value.to_dict()
+    if not isinstance(value, Mapping):
+        raise IncompleteExecutionEvidence(f"{label} was not a mapping")
+    return dict(value)
+
+
+def _decimal(value: Any, *, label: str, positive: bool = False) -> Decimal:
+    if isinstance(value, bool) or value in (None, ""):
+        raise IncompleteExecutionEvidence(f"{label} is missing or invalid")
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise IncompleteExecutionEvidence(f"{label} is not a decimal") from exc
+    if not parsed.is_finite() or parsed < 0 or (positive and parsed <= 0):
+        raise IncompleteExecutionEvidence(f"{label} is outside its valid range")
+    return parsed
+
+
+def _nonnegative_int(value: Any, *, label: str) -> int:
+    parsed = _decimal(value, label=label)
+    integral = parsed.to_integral_value()
+    if parsed != integral:
+        raise IncompleteExecutionEvidence(f"{label} is not an integer")
+    return int(integral)
+
+
+def _datetime(value: Any, *, label: str, required: bool = True) -> Optional[datetime]:
+    if value in (None, ""):
+        if required:
+            raise IncompleteExecutionEvidence(f"{label} is missing")
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise IncompleteExecutionEvidence(f"{label} is not RFC 3339") from exc
+    else:
+        raise IncompleteExecutionEvidence(f"{label} is not a timestamp")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _boolean(value: Any, *, label: str, default: Optional[bool] = None) -> Optional[bool]:
+    if value is None and default is not None:
+        return default
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.lower() in {"true", "false"}:
+        return value.lower() == "true"
+    raise IncompleteExecutionEvidence(f"{label} is not a boolean")
+
+
+class ExecutionReconciler:
+    """Coalesce exact REST work and deliver post-commit execution effects."""
+
+    FILL_PAGE_SIZE = 100
+    FILL_PAGE_CEILING = 1_000
+    STABLE_PASS_SECONDS = 2.0
+    IMMEDIATE_RETRY_LIMIT = 3
+    DUE_POLL_SECONDS = 1.0
+    ACCOUNT_SCAN_SECONDS = 30.0
+    ACCOUNT_SCAN_LOOKBACK = timedelta(hours=24)
+    ACCOUNT_SCAN_OVERLAP = timedelta(minutes=5)
+
+    def __init__(
+        self,
+        *,
+        persistence: ExecutionReconciliationPersistence,
+        rest_client: Optional[ExecutionReconciliationRestClient],
+        on_fill_committed: FillCallback,
+        on_execution_converged: ExecutionCallback,
+        product_metadata_reader: ProductMetadataReader,
+        request_pause: PauseCallback,
+        log_callback: LogCallback,
+        max_workers: int = 4,
+    ) -> None:
+        if persistence is None:
+            raise ValueError("ExecutionReconciler requires persistence")
+        self._persistence = persistence
+        self._rest_client = rest_client
+        self._on_fill_committed = on_fill_committed
+        self._on_execution_converged = on_execution_converged
+        self._product_metadata_reader = product_metadata_reader
+        self._request_pause = request_pause
+        self._log = log_callback
+        self._max_workers = max_workers
+        self._executor: Optional[ThreadPoolExecutor] = None
+        self._shutdown = threading.Event()
+        self._poll_thread: Optional[threading.Thread] = None
+        self._work_lock = threading.RLock()
+        self._active: set[str] = set()
+        self._requested_modes: Dict[str, bool] = {}
+        self._failure_counts: Dict[str, int] = {}
+        self._last_account_scan: Optional[datetime] = None
+
+    @property
+    def running(self) -> bool:
+        with self._work_lock:
+            return self._executor is not None and not self._shutdown.is_set()
+
+    def start(self) -> None:
+        with self._work_lock:
+            if self._executor is not None:
+                return
+            self._shutdown.clear()
+            self._executor = ThreadPoolExecutor(
+                max_workers=self._max_workers,
+                thread_name_prefix="execution-reconcile",
+            )
+            self._poll_thread = threading.Thread(
+                target=self._poll_loop,
+                name="execution-reconcile-poll",
+                daemon=True,
+            )
+            self._poll_thread.start()
+
+    def stop(self) -> None:
+        self._shutdown.set()
+        poll_thread = self._poll_thread
+        if poll_thread is not None and poll_thread.is_alive():
+            poll_thread.join(timeout=5.0)
+        with self._work_lock:
+            executor = self._executor
+            self._executor = None
+            self._poll_thread = None
+            self._active.clear()
+            self._requested_modes.clear()
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
+
+    def request(self, client_order_id: str, *, allow_automation: bool) -> bool:
+        """Coalesce live work without blocking the WebSocket order FIFO."""
+
+        if not client_order_id:
+            return False
+        with self._work_lock:
+            executor = self._executor
+            if executor is None or self._shutdown.is_set():
+                # The durable work row is the pre-start/restart queue. Do not
+                # retain an unbounded parallel in-memory queue while the
+                # reconciler is stopped; startup and due-work scans replay it.
+                return False
+            self._requested_modes[client_order_id] = (
+                self._requested_modes.get(client_order_id, False)
+                or allow_automation
+            )
+            if client_order_id in self._active:
+                return True
+            self._active.add(client_order_id)
+            executor.submit(self._run_requested_key, client_order_id)
+            return True
+
+    def _run_requested_key(self, client_order_id: str) -> None:
+        try:
+            while not self._shutdown.is_set():
+                with self._work_lock:
+                    allow_automation = self._requested_modes.pop(
+                        client_order_id,
+                        False,
+                    )
+                self.reconcile_once(
+                    client_order_id,
+                    allow_automation=allow_automation,
+                    startup=False,
+                )
+                with self._work_lock:
+                    if client_order_id not in self._requested_modes:
+                        break
+        finally:
+            with self._work_lock:
+                self._active.discard(client_order_id)
+                if (
+                    client_order_id in self._requested_modes
+                    and self._executor is not None
+                    and not self._shutdown.is_set()
+                ):
+                    self._active.add(client_order_id)
+                    self._executor.submit(
+                        self._run_requested_key,
+                        client_order_id,
+                    )
+
+    def reconcile_startup(
+        self,
+        exchange_open_client_order_ids: Sequence[str],
+    ) -> None:
+        """Converge every strict owned item before strategy activation."""
+
+        work_items = self._persistence.list_strict_startup_execution_work(
+            exchange_open_client_order_ids
+        )
+        for initial in work_items:
+            if initial.sync_status is ExecutionSyncStatus.QUARANTINED:
+                raise RuntimeError(
+                    "Execution reconciliation is quarantined for "
+                    f"{initial.client_order_id}"
+                )
+            last_commit: Optional[ReconciliationPassCommit] = None
+            last_error: Optional[Exception] = None
+            for attempt in range(self.IMMEDIATE_RETRY_LIMIT):
+                try:
+                    last_commit = self.reconcile_once(
+                        initial.client_order_id,
+                        allow_automation=False,
+                        startup=True,
+                    )
+                    last_error = None
+                except Exception as exc:
+                    last_error = exc
+                current = self._persistence.get_execution_work_item(
+                    initial.client_order_id
+                )
+                if current is None:
+                    raise RuntimeError(
+                        "Execution state disappeared during startup: "
+                        f"{initial.client_order_id}"
+                    )
+                if current.sync_status is ExecutionSyncStatus.QUARANTINED:
+                    raise RuntimeError(
+                        "Execution reconciliation quarantined during startup: "
+                        f"{initial.client_order_id}"
+                    )
+                if (
+                    current.sync_status is ExecutionSyncStatus.CONVERGED
+                    and current.effect_status
+                    in {ExecutionEffectStatus.NONE, ExecutionEffectStatus.APPLIED}
+                ):
+                    break
+                if attempt + 1 < self.IMMEDIATE_RETRY_LIMIT:
+                    time.sleep(self.STABLE_PASS_SECONDS)
+            else:
+                detail = f": {last_error}" if last_error is not None else ""
+                raise RuntimeError(
+                    "Exact execution did not converge during startup for "
+                    f"{initial.client_order_id}{detail}"
+                )
+            del last_commit
+
+    def reconcile_once(
+        self,
+        client_order_id: str,
+        *,
+        allow_automation: bool,
+        startup: bool,
+    ) -> Optional[ReconciliationPassCommit]:
+        """Fetch, validate, commit, and deliver one complete REST pass."""
+
+        work_item = self._persistence.get_execution_work_item(client_order_id)
+        if work_item is None:
+            return None
+        if work_item.sync_status is ExecutionSyncStatus.QUARANTINED:
+            self._request_pause()
+            return None
+        if self._rest_client is None:
+            error = RuntimeError("exact reconciliation REST client is unavailable")
+            self._record_retry(work_item, error, startup=startup)
+            if startup:
+                raise error
+            return None
+
+        try:
+            summary, signature = self._fetch_complete_pass(work_item)
+            if (
+                summary.status in {OrderStatus.FAILED, OrderStatus.EXPIRED}
+                and summary.filled_size > 0
+            ):
+                raise ExecutionEvidenceConflict(
+                    f"{summary.status.value} order has exact nonzero fills"
+                )
+            commit = self._persistence.record_execution_reconciliation_pass(
+                work_item=work_item,
+                summary=summary,
+                complete_signature=signature,
+                observed_at=datetime.now(timezone.utc),
+                minimum_stable_seconds=self.STABLE_PASS_SECONDS,
+            )
+        except ExecutionEvidenceConflict as exc:
+            self._quarantine(work_item.client_order_id, str(exc))
+            if startup:
+                raise
+            return None
+        except Exception as exc:
+            self._record_retry(work_item, exc, startup=startup)
+            if startup:
+                raise
+            return None
+
+        self._failure_counts.pop(client_order_id, None)
+        callback_allow_automation = (
+            allow_automation
+            and commit.sync_status is not ExecutionSyncStatus.QUARANTINED
+        )
+        for fill in commit.newly_inserted_fills:
+            try:
+                self._on_fill_committed(fill, callback_allow_automation)
+            except Exception as exc:
+                self._log(
+                    "warning",
+                    {
+                        "event": "authoritative_fill_post_commit_callback_failed",
+                        "client_order_id": client_order_id,
+                        "exchange_entry_id": fill.exchange_entry_id,
+                        "error": str(exc),
+                    },
+                )
+
+        if commit.sync_status is ExecutionSyncStatus.QUARANTINED:
+            self._request_pause()
+            return commit
+        if commit.converged_summary is not None:
+            try:
+                applied = self._on_execution_converged(commit.converged_summary)
+            except Exception as exc:
+                applied = False
+                self._log(
+                    "error",
+                    {
+                        "event": "authoritative_execution_projection_failed",
+                        "client_order_id": client_order_id,
+                        "error": str(exc),
+                    },
+                )
+            if not applied:
+                error = RuntimeError("authoritative execution effect was not applied")
+                self._record_retry(work_item, error, startup=startup)
+                if startup:
+                    raise error
+                return commit
+            if commit.effect_status is ExecutionEffectStatus.PENDING:
+                try:
+                    acknowledged = (
+                        self._persistence.mark_execution_effect_applied(
+                            client_order_id,
+                            fill_set_digest=(
+                                commit.converged_summary.fill_set_digest
+                            ),
+                        )
+                    )
+                except Exception as exc:
+                    acknowledged = False
+                    error = RuntimeError(
+                        "authoritative terminal effect acknowledgement failed: "
+                        f"{exc}"
+                    )
+                else:
+                    error = RuntimeError(
+                        "authoritative terminal effect acknowledgement failed"
+                    )
+                if not acknowledged:
+                    self._record_retry(work_item, error, startup=startup)
+                    if startup:
+                        raise error
+        return commit
+
+    def _record_retry(
+        self,
+        work_item: ExecutionWorkItem,
+        error: Exception,
+        *,
+        startup: bool,
+    ) -> None:
+        count = self._failure_counts.get(work_item.client_order_id, 0) + 1
+        self._failure_counts[work_item.client_order_id] = count
+        delay_seconds = min(60.0, float(2 ** max(0, count - 1)))
+        terminal = work_item.provisional_status in _TERMINAL_STATUSES
+        retry_persisted = False
+        retry_persistence_error: Optional[Exception] = None
+        try:
+            retry_persisted = (
+                self._persistence.mark_execution_reconciliation_retry(
+                    work_item.client_order_id,
+                    error=f"{type(error).__name__}: {error}",
+                    next_attempt_at=datetime.now(timezone.utc)
+                    + timedelta(seconds=delay_seconds),
+                )
+            )
+        except Exception as exc:
+            retry_persistence_error = exc
+        if not retry_persisted:
+            self._request_pause()
+            self._log(
+                "error",
+                {
+                    "event": "authoritative_execution_retry_persistence_failed",
+                    "client_order_id": work_item.client_order_id,
+                    "error": (
+                        str(retry_persistence_error)
+                        if retry_persistence_error is not None
+                        else "retry state update affected no row"
+                    ),
+                    "reconciliation_error": str(error),
+                },
+            )
+        if startup or (terminal and count >= self.IMMEDIATE_RETRY_LIMIT):
+            self._request_pause()
+        self._log(
+            "warning",
+            {
+                "event": "authoritative_execution_reconciliation_retry",
+                "client_order_id": work_item.client_order_id,
+                "attempt": count,
+                "next_attempt_seconds": delay_seconds,
+                "error": str(error),
+            },
+        )
+
+    def _quarantine(self, client_order_id: str, reason: str) -> None:
+        quarantine_persisted = False
+        quarantine_persistence_error: Optional[Exception] = None
+        try:
+            quarantine_persisted = self._persistence.mark_execution_quarantined(
+                client_order_id,
+                reason=reason,
+            )
+        except Exception as exc:
+            quarantine_persistence_error = exc
+        self._request_pause()
+        if not quarantine_persisted:
+            self._log(
+                "error",
+                {
+                    "event": "authoritative_execution_quarantine_persistence_failed",
+                    "client_order_id": client_order_id,
+                    "error": (
+                        str(quarantine_persistence_error)
+                        if quarantine_persistence_error is not None
+                        else "quarantine state update affected no row"
+                    ),
+                    "reason": reason,
+                },
+            )
+        self._log(
+            "error",
+            {
+                "event": "authoritative_execution_quarantined",
+                "client_order_id": client_order_id,
+                "reason": reason,
+            },
+        )
+
+    def _fetch_complete_pass(
+        self,
+        work_item: ExecutionWorkItem,
+    ) -> tuple[AuthoritativeExecutionSummary, str]:
+        before = self._fetch_order(work_item)
+        fills = self._fetch_order_fills(work_item)
+        after = self._fetch_order(work_item)
+        before_signature = self._order_aggregate_signature(before)
+        after_signature = self._order_aggregate_signature(after)
+        if before_signature != after_signature:
+            raise IncompleteExecutionEvidence(
+                "Get Order aggregate changed while List Fills was paged"
+            )
+        summary = self._build_summary(work_item, after, fills)
+        signature_payload = {
+            "order": after_signature,
+            "fill_set_digest": summary.fill_set_digest,
+        }
+        signature = hashlib.sha256(
+            json.dumps(
+                signature_payload,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        return summary, signature
+
+    def _fetch_order(self, work_item: ExecutionWorkItem) -> Dict[str, Any]:
+        response = self._rest_client.get_order(work_item.exchange_order_id)
+        payload = _mapping(response, label="Get Order response")
+        order = payload.get("order", payload)
+        order = _mapping(order, label="Get Order order")
+        if str(order.get("order_id") or "") != work_item.exchange_order_id:
+            raise ExecutionEvidenceConflict("Get Order exchange identity mismatch")
+        reported_client_id = order.get("client_order_id")
+        if (
+            reported_client_id not in (None, "")
+            and str(reported_client_id) != work_item.client_order_id
+        ):
+            raise ExecutionEvidenceConflict("Get Order client identity mismatch")
+        if str(order.get("product_id") or "") != work_item.product_id:
+            raise ExecutionEvidenceConflict("Get Order product identity mismatch")
+        raw_side = order.get("side", order.get("order_side"))
+        try:
+            side = OrderSide(str(raw_side).upper())
+        except ValueError as exc:
+            raise IncompleteExecutionEvidence("Get Order side is invalid") from exc
+        if side is not work_item.side:
+            raise ExecutionEvidenceConflict("Get Order side identity mismatch")
+        try:
+            OrderStatus(str(order.get("status") or "").upper())
+        except ValueError as exc:
+            raise IncompleteExecutionEvidence("Get Order status is invalid") from exc
+        return order
+
+    def _fetch_order_fills(
+        self,
+        work_item: ExecutionWorkItem,
+    ) -> tuple[AuthoritativeFill, ...]:
+        by_entry: Dict[str, AuthoritativeFill] = {}
+        cursor: Optional[str] = None
+        seen_cursors: set[str] = set()
+        for _page_number in range(1, self.FILL_PAGE_CEILING + 1):
+            page = _mapping(
+                self._rest_client.list_fills(
+                    order_id=work_item.exchange_order_id,
+                    cursor=cursor,
+                    limit=self.FILL_PAGE_SIZE,
+                ),
+                label="List Fills page",
+            )
+            raw_fills = page.get("fills")
+            if not isinstance(raw_fills, list):
+                raise IncompleteExecutionEvidence(
+                    "List Fills page omitted a valid fills list"
+                )
+            for raw_fill in raw_fills:
+                fill = self._parse_fill(work_item, raw_fill)
+                existing = by_entry.get(fill.exchange_entry_id)
+                if existing is not None and existing != fill:
+                    raise ExecutionEvidenceConflict(
+                        "List Fills repeated an entry_id with different data"
+                    )
+                by_entry[fill.exchange_entry_id] = fill
+            has_next = page.get("has_next", bool(raw_fills and page.get("cursor")))
+            if not isinstance(has_next, bool):
+                raise IncompleteExecutionEvidence(
+                    "List Fills has_next is not a boolean"
+                )
+            if not has_next:
+                break
+            next_cursor = page.get("cursor")
+            if not isinstance(next_cursor, str) or not next_cursor:
+                raise IncompleteExecutionEvidence(
+                    "List Fills indicated another page without a cursor"
+                )
+            if next_cursor in seen_cursors:
+                raise IncompleteExecutionEvidence(
+                    "List Fills pagination repeated a cursor"
+                )
+            if not raw_fills:
+                raise IncompleteExecutionEvidence(
+                    "List Fills returned an empty intermediate page"
+                )
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        else:
+            raise IncompleteExecutionEvidence("List Fills hit its page ceiling")
+        return tuple(by_entry[key] for key in sorted(by_entry))
+
+    def _parse_fill(
+        self,
+        work_item: ExecutionWorkItem,
+        raw_fill: Any,
+    ) -> AuthoritativeFill:
+        fill = _mapping(raw_fill, label="List Fills entry")
+        entry_id = str(fill.get("entry_id") or "")
+        trade_id = str(fill.get("trade_id") or "")
+        exchange_order_id = str(fill.get("order_id") or "")
+        if not entry_id or not trade_id:
+            raise IncompleteExecutionEvidence("REST fill is missing entry/trade identity")
+        if exchange_order_id != work_item.exchange_order_id:
+            raise ExecutionEvidenceConflict("REST fill exchange order mismatch")
+        if str(fill.get("product_id") or "") != work_item.product_id:
+            raise ExecutionEvidenceConflict("REST fill product mismatch")
+        try:
+            side = OrderSide(str(fill.get("side") or "").upper())
+        except ValueError as exc:
+            raise IncompleteExecutionEvidence("REST fill side is invalid") from exc
+        if side is not work_item.side:
+            raise ExecutionEvidenceConflict("REST fill side mismatch")
+        trade_type = fill.get("trade_type")
+        if (
+            trade_type not in (None, "")
+            and str(trade_type).upper() != "FILL"
+        ):
+            raise ExecutionEvidenceConflict(
+                "unsupported REST fill trade type"
+            )
+        size_in_quote = _boolean(
+            fill.get("size_in_quote", False),
+            label="fill.size_in_quote",
+            default=False,
+        )
+        if size_in_quote:
+            raise ExecutionEvidenceConflict(
+                "Owned limit execution unexpectedly reports size_in_quote"
+            )
+        raw_commission = fill.get("commission")
+        if raw_commission in (None, ""):
+            raw_commission = fill.get("fee", 0)
+        raw_liquidity = fill.get("liquidity_indicator")
+        if raw_liquidity in (None, ""):
+            raw_liquidity = fill.get("liquidity")
+        return AuthoritativeFill(
+            exchange_entry_id=entry_id,
+            exchange_trade_id=trade_id,
+            exchange_order_id=exchange_order_id,
+            client_order_id=work_item.client_order_id,
+            root_client_order_id=work_item.root_client_order_id,
+            product_id=work_item.product_id,
+            side=side,
+            price=_decimal(fill.get("price"), label="fill.price", positive=True),
+            size=_decimal(fill.get("size"), label="fill.size", positive=True),
+            commission=_decimal(
+                raw_commission,
+                label="fill.commission",
+            ),
+            trade_time=_datetime(fill.get("trade_time"), label="fill.trade_time"),
+            sequence_timestamp=_datetime(
+                fill.get("sequence_timestamp"),
+                label="fill.sequence_timestamp",
+                required=False,
+            ),
+            liquidity_indicator=(
+                str(raw_liquidity)
+                if raw_liquidity not in (None, "")
+                else None
+            ),
+            size_in_quote=False,
+            raw_payload=fill,
+        )
+
+    def _build_summary(
+        self,
+        work_item: ExecutionWorkItem,
+        order: Mapping[str, Any],
+        fills: tuple[AuthoritativeFill, ...],
+    ) -> AuthoritativeExecutionSummary:
+        status = OrderStatus(str(order["status"]).upper())
+        filled_size = _decimal(
+            order.get("filled_size", order.get("cumulative_quantity", 0)),
+            label="order.filled_size",
+        )
+        fill_count = _nonnegative_int(
+            order.get("number_of_fills", 0),
+            label="order.number_of_fills",
+        )
+        outstanding_hold = _decimal(
+            order.get("outstanding_hold_amount", 0),
+            label="order.outstanding_hold_amount",
+        )
+        if len(fills) != fill_count:
+            raise IncompleteExecutionEvidence(
+                "REST order fill count does not match the complete fill page set"
+            )
+        exact_size = sum((fill.size for fill in fills), Decimal(0))
+        if exact_size != filled_size:
+            raise IncompleteExecutionEvidence(
+                "REST order filled_size does not match exact fill sizes"
+            )
+        if status in _TERMINAL_STATUSES and outstanding_hold != 0:
+            raise IncompleteExecutionEvidence(
+                "terminal order still reports an outstanding hold"
+            )
+
+        weighted_average = Decimal(0)
+        if exact_size > 0:
+            weighted_average = sum(
+                (fill.price * fill.size for fill in fills),
+                Decimal(0),
+            ) / exact_size
+            reported_average = _decimal(
+                order.get("average_filled_price", order.get("avg_price", 0)),
+                label="order.average_filled_price",
+            )
+            tolerance = self._product_increment(
+                work_item.product_id,
+                "price_increment",
+                Decimal("0.00000001"),
+            )
+            if reported_average > 0 and abs(reported_average - weighted_average) > tolerance:
+                raise IncompleteExecutionEvidence(
+                    "REST order average price disagrees with exact fill VWAP"
+                )
+
+        base_increment = self._product_increment(
+            work_item.product_id,
+            "base_increment",
+            Decimal("0.00000001"),
+        )
+        if (
+            work_item.intended_size > 0
+            and filled_size - work_item.intended_size >= base_increment
+        ):
+            raise ExecutionEvidenceConflict(
+                "exact filled size exceeds the accepted limit size"
+            )
+        if (
+            status is OrderStatus.FILLED
+            and work_item.intended_size > 0
+            and abs(filled_size - work_item.intended_size) >= base_increment
+        ):
+            raise IncompleteExecutionEvidence(
+                "FILLED order size disagrees with the accepted limit size"
+            )
+        remaining = max(Decimal(0), work_item.intended_size - filled_size)
+        total_commission = sum(
+            (fill.commission for fill in fills),
+            Decimal(0),
+        )
+        raw_reported_fees = order.get("total_fees")
+        if raw_reported_fees in (None, ""):
+            raw_reported_fees = order.get("fee", 0)
+        reported_fees = _decimal(
+            raw_reported_fees,
+            label="order.total_fees",
+        )
+        if reported_fees != total_commission:
+            raise IncompleteExecutionEvidence(
+                "REST order total_fees does not match exact fill commissions"
+            )
+        fill_digest_payload = [
+            {
+                "entry_id": fill.exchange_entry_id,
+                "trade_id": fill.exchange_trade_id,
+                "price": str(fill.price),
+                "size": str(fill.size),
+                "commission": str(fill.commission),
+                "trade_time": fill.trade_time.isoformat(),
+                "sequence_timestamp": (
+                    fill.sequence_timestamp.isoformat()
+                    if fill.sequence_timestamp is not None
+                    else None
+                ),
+                "liquidity_indicator": fill.liquidity_indicator,
+                "size_in_quote": fill.size_in_quote,
+            }
+            for fill in fills
+        ]
+        fill_set_digest = hashlib.sha256(
+            json.dumps(
+                fill_digest_payload,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        return AuthoritativeExecutionSummary(
+            client_order_id=work_item.client_order_id,
+            root_client_order_id=work_item.root_client_order_id,
+            exchange_order_id=work_item.exchange_order_id,
+            product_id=work_item.product_id,
+            side=work_item.side,
+            status=status,
+            intended_size=work_item.intended_size,
+            filled_size=filled_size,
+            remaining_size=remaining,
+            fill_count=fill_count,
+            weighted_average_price=weighted_average,
+            total_commission=total_commission,
+            outstanding_hold_amount=outstanding_hold,
+            settled=_boolean(order.get("settled"), label="order.settled"),
+            fill_set_digest=fill_set_digest,
+            fills=fills,
+        )
+
+    def _product_increment(
+        self,
+        product_id: str,
+        field: str,
+        fallback: Decimal,
+    ) -> Decimal:
+        try:
+            metadata = self._product_metadata_reader(product_id)
+            value = metadata.get(field) if isinstance(metadata, Mapping) else None
+            if value not in (None, ""):
+                parsed = _decimal(value, label=f"product.{field}", positive=True)
+                return parsed
+        except Exception:
+            pass
+        return fallback
+
+    @staticmethod
+    def _order_aggregate_signature(order: Mapping[str, Any]) -> Dict[str, Any]:
+        raw_total_fees = order.get("total_fees")
+        if raw_total_fees in (None, ""):
+            raw_total_fees = order.get("fee", 0)
+        return {
+            "order_id": str(order.get("order_id") or ""),
+            "client_order_id": str(order.get("client_order_id") or ""),
+            "status": str(order.get("status") or "").upper(),
+            "filled_size": str(
+                _decimal(
+                    order.get("filled_size", order.get("cumulative_quantity", 0)),
+                    label="order.filled_size",
+                )
+            ),
+            "number_of_fills": _nonnegative_int(
+                order.get("number_of_fills", 0),
+                label="order.number_of_fills",
+            ),
+            "average_filled_price": str(
+                _decimal(
+                    order.get("average_filled_price", order.get("avg_price", 0)),
+                    label="order.average_filled_price",
+                )
+            ),
+            "total_fees": str(
+                _decimal(raw_total_fees, label="order.total_fees")
+            ),
+            "outstanding_hold_amount": str(
+                _decimal(
+                    order.get("outstanding_hold_amount", 0),
+                    label="order.outstanding_hold_amount",
+                )
+            ),
+            "settled": _boolean(order.get("settled"), label="order.settled"),
+        }
+
+    def _poll_loop(self) -> None:
+        next_account_scan = datetime.now(timezone.utc) + timedelta(
+            seconds=self.ACCOUNT_SCAN_SECONDS
+        )
+        while not self._shutdown.wait(self.DUE_POLL_SECONDS):
+            now = datetime.now(timezone.utc)
+            try:
+                due = self._persistence.list_due_execution_work(now=now, limit=100)
+                for work_item in due:
+                    self.request(work_item.client_order_id, allow_automation=False)
+            except Exception as exc:
+                self._request_pause()
+                self._log(
+                    "error",
+                    {
+                        "event": "execution_reconciliation_due_scan_failed",
+                        "error": str(exc),
+                    },
+                )
+            if now >= next_account_scan:
+                try:
+                    self._scan_account_fills(now)
+                except Exception as exc:
+                    self._log(
+                        "warning",
+                        {
+                            "event": "execution_reconciliation_account_scan_failed",
+                            "error": str(exc),
+                        },
+                    )
+                next_account_scan = now + timedelta(seconds=self.ACCOUNT_SCAN_SECONDS)
+
+    def _scan_account_fills(self, now: datetime) -> None:
+        if self._rest_client is None:
+            return
+        since = (
+            self._last_account_scan - self.ACCOUNT_SCAN_OVERLAP
+            if self._last_account_scan is not None
+            else now - self.ACCOUNT_SCAN_LOOKBACK
+        )
+        cursor: Optional[str] = None
+        seen_cursors: set[str] = set()
+        owned: set[str] = set()
+        for _page in range(self.FILL_PAGE_CEILING):
+            page = _mapping(
+                self._rest_client.list_fills(
+                    start_date=since.isoformat(),
+                    end_date=now.isoformat(),
+                    cursor=cursor,
+                    limit=self.FILL_PAGE_SIZE,
+                ),
+                label="account List Fills page",
+            )
+            fills = page.get("fills")
+            if not isinstance(fills, list):
+                raise IncompleteExecutionEvidence(
+                    "account List Fills omitted a fills list"
+                )
+            for fill in fills:
+                if not isinstance(fill, Mapping):
+                    raise IncompleteExecutionEvidence(
+                        "account List Fills contained a malformed entry"
+                    )
+                exchange_order_id = str(fill.get("order_id") or "")
+                if not exchange_order_id:
+                    continue
+                client_order_id = (
+                    self._persistence.find_client_order_id_by_exchange_order_id(
+                        exchange_order_id
+                    )
+                )
+                if client_order_id:
+                    owned.add(client_order_id)
+            has_next = page.get("has_next", bool(fills and page.get("cursor")))
+            if has_next is False:
+                break
+            next_cursor = page.get("cursor")
+            if (
+                not isinstance(next_cursor, str)
+                or not next_cursor
+                or next_cursor in seen_cursors
+            ):
+                raise IncompleteExecutionEvidence(
+                    "account List Fills pagination was not complete"
+                )
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        else:
+            raise IncompleteExecutionEvidence(
+                "account List Fills hit its page ceiling"
+            )
+        for client_order_id in owned:
+            self._persistence.request_execution_reconciliation(
+                client_order_id,
+                reason=ExecutionReconciliationReason.PERIODIC_FILL.value,
+            )
+            self.request(client_order_id, allow_automation=False)
+        self._last_account_scan = now

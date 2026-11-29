@@ -1,110 +1,90 @@
-# Partial-Fill Strategy Status
+# Partial Executions and Exact Fill Authority
 
 Reconciled on 2026-11-28.
 
 ## Current strategy contract
 
-The Python partial-fill follow-up strategy is retired. It was incomplete and
-must not be treated as an available execution policy. There is no public
-`allow_partial_fills` configuration, carry allocator, minimum-size claim,
-partial-fill child factory, or partial-fill-specific lifecycle event.
+The Python partial-fill follow-up strategy is retired. Partial executions are
+recorded as factual exchange fills, but they do not allocate replacement
+capacity or originate child orders. A future mid-order allocation strategy is
+a separately reviewed feature, not an extension of this accounting path.
 
-This retirement does **not** discard exchange observations. Every observed
-cumulative-quantity advance still passes through `business/order_progress.py`
-and `OrderEngine._process_ws_order_delta`, which currently preserve:
+## Observation and fill authority
 
-- cumulative-quantity delta calculation and limited replay suppression;
-- synthetic `WS_DERIVED` fill-ledger insertion;
-- order-match audit evidence; and
-- terminal cleanup of the in-memory progress record.
+Authenticated Advanced Trade WebSocket order rows are provisional cumulative
+observations. They are persisted in `order_observation_audit` and merged as
+monotonic high-watermarks in `order_execution_state`; they are never decomposed
+into individual fills. Terminal WebSocket status is evidence that exact work is
+due, not an end-of-stream or strategy-effect barrier. Snapshot rows follow the
+same rule.
 
-The existing `partial_fill_progress` table and database helper names are
-temporarily retained as compatibility names for observation watermarks. New
-table creation contains only order/progress fields; strategy allocation fields
-are not part of the current schema. These names may be replaced only as part of
-the separately reviewed durable execution-progress redesign.
+`business/execution_reconciliation.py::ExecutionReconciler` owns the single
+exact path. For one accepted placement it:
 
-These retained mechanics are compatibility behavior, not a correct execution
-truth model. They must not be described as individual Coinbase fills.
+1. reads Get Order;
+2. fully pages List Fills by exchange `order_id`;
+3. reads Get Order again and rejects an aggregate that changed during paging;
+4. verifies immutable order identity, fill count, exact size, weighted price,
+   commissions, hold state, intended-size bounds, and supported fill shape;
+5. atomically inserts previously unseen exact entries and advances durable
+   reconciliation state; and
+6. releases terminal effects only after two identical complete passes at least
+   two seconds apart.
 
-## WebSocket and REST authority boundary
+`fill_ledger.exchange_entry_id` is the exact fill idempotency key.
+`exchange_trade_id`, exchange `order_id`, timestamps, liquidity, and raw payload
+are evidence, not internal order identity. Reusing an entry ID with different
+immutable data, receiving an unsupported trade type or quote-sized owned limit
+fill, or discovering changed exact evidence after an applied effect quarantines
+the placement and requests a runtime pause. Incomplete or temporarily changing
+REST evidence remains durable retry work.
 
-The Advanced Trade user WebSocket reports cumulative order projections, not
-distinct fill records. Its messages are not a guaranteed event log. The
-operator has observed a terminal order update with zero remaining quantity
-arrive before a later order update carrying changed cumulative fields. A
-subscription snapshot is a state-convergence mechanism for missed updates; it
-is not historical fill replay. Historically a snapshot could include recently
-terminal orders, but recovery must work whether Coinbase includes them or
-returns open orders only.
+## Consumer barrier and recovery
 
-The approved boundary for the next authoritative-progress design is therefore:
+Exact fill rows are committed before accounting consumers run. Lot building,
+the fill event stream, and fee accounting consume only those committed rows.
+Live exact fills may also trigger an opted-in Hotpoint action; startup-recovered
+fills are accounting-only and cannot replay that automation.
 
-- a WebSocket order update is a provisional execution observation;
-- a cumulative increase is progress, not proof of one individual fill;
-- terminal lifecycle state is independent of execution-detail completeness;
-- later cumulative observations remain admissible after terminal status;
-- snapshots may converge aggregate order state but cannot reconstruct missed
-  individual executions; and
-- Advanced Trade REST historical fills are authoritative for execution
-  identity, exact size, price, fees, and time.
+Filled, cancelled, failed, expired, pending-rearm, and nonterminal corrected
+status effects are projected from a converged authoritative summary. A
+cancelled zero-fill placement can rearm only through that boundary. A cancelled
+placement with exact fills follows cancellation/fill safety policy instead of
+being treated as zero-fill. Ordinary terminal follow-up identity remains the
+immutable `(source placement client_order_id, FollowUpKind)` contract; exact
+REST evidence supplies its price, size, fees, and fill-set digest without
+changing that identity.
 
-Coinbase FIX is unavailable to this operator and is explicitly outside the
-project's migration and recovery design.
+Startup compares exchange-open state, selects every unresolved owned execution
+row, and blocks decision activation until exact work converges and pending
+effects are applied. Missing accepted execution identity for an exchange-open
+owned order, quarantine, unresolved rearm/effect state, or exhausted immediate
+convergence fails closed. A background due-work scan and the periodic drift
+auditor recover later gaps, including local/exchange status contradictions.
+There is no reconciliation-disable environment flag.
 
-## Known implementation faults
+## Schema cutover
 
-The problem is broader than missing durable decomposition fields:
+Stage 5.4C.4 deliberately supports a fresh or operator-reset execution schema.
+The former synthetic `derived_trade_key`, `partial_fill_progress`, and
+`order_match_audit` model is not migrated because those rows were cumulative
+observation deltas rather than exact executions. Canonical runtime schema now
+uses:
 
-- `OrderProgressTracker` labels a cumulative observation delta as a new match
-  and uses the order's cumulative average price as that synthetic row's price.
-  Multiple fills between observations cannot be decomposed, and a changed
-  cumulative average is not the exact price of the latest fill.
-- `OrderEngine` finalizes and removes the progress watermark on the first
-  terminal update. A later cumulative update can therefore initialize a new
-  zero-based watermark and attribute previously observed quantity again.
-- `FillReconciler` assumes a one-to-one pairing between synthetic WebSocket
-  rows and REST fills. It flags REST-only fills for operator investigation
-  instead of importing them, so it cannot repair the delivery gaps for which
-  reconciliation is needed.
-- The compatibility watermark does not persist `last_filled_value`,
-  `last_total_fees`, or `snapshot_seq`. Restart can replay value/fee deltas and
-  restart audit sequence numbering.
-- In-memory progress advances before several independent best-effort writes.
-  A failed write followed by an identical same-process observation can remain
-  suppressed and unpersisted.
-
-Persisting more fields, making the existing writes atomic, or moving the same
-logic behind a port would make an invalid fill decomposition more durable. The
-next implementation must first replace the observation/fill model. Ordinary
-terminal follow-up origination already has a durable source-decision contract
-keyed by `(source placement client_order_id, FollowUpKind)`; authoritative
-progress must integrate with, not bypass or reinterpret, that terminal
-contract.
-
-Stage 5.4C.4 remains separately gated. This approved authority boundary does
-not authorize schema, runtime, reconciliation, follow-up timing, or migration
-changes. Its focused plan must define the REST import/retry barrier, durable
-observation merge rules, terminal-late-update handling, existing-table
-transition, and which price-sensitive consumers must wait for authoritative
-fills.
+- `fill_ledger` for immutable REST fill entries;
+- `order_execution_state` for accepted identity, provisional high-watermarks,
+  retries, stable-pass evidence, quarantine, and effect acknowledgement; and
+- `order_observation_audit` for immutable provisional exchange evidence.
 
 ## Future partial-fill strategy
 
-A replacement is a new feature, not a repair of the retired implementation. It
-requires an approved design covering at least:
+A replacement strategy requires an approved design covering durable allocation
+claims, exact quantity conservation across multiple fills, minimum size and
+increment rules, idempotent child origination, root strategy authority,
+operator stop/cancellation behavior, restart recovery, and complete failure
+coverage. It must consume this exact ledger rather than recreate a WebSocket
+delta pipeline.
 
-- exchange-fill identity and cumulative observation ordering;
-- durable allocation/claim state with crash recovery;
-- exact quantity conservation across one or more fills;
-- idempotent child origination and terminal replay behavior;
-- minimum size, increment, and notional handling;
-- root strategy ownership versus child execution ownership;
-- operator stop, cancellation, and reconciliation semantics; and
-- complete regression and restart/failure coverage.
-
-Internal order lineage continues to use `client_order_id`; `order_id` remains
-an exchange-API identifier only. See `ORDER_ID_HANDLING.md`, `DATA_MODELS.md`,
-and the execution-core design specification for the surrounding contracts.
-The implemented terminal boundary is specified separately in
-`design_specs/TERMINAL_FOLLOW_UP_ORIGINATION.md`.
+Internal order lineage continues to use `client_order_id`; exchange order,
+trade, and entry IDs remain exchange evidence. See `ORDER_ID_HANDLING.md`,
+`DATA_MODELS.md`, and `design_specs/EXECUTION_CORE.md`.

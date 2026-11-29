@@ -6,22 +6,36 @@ updates for strategy roots and directly linked rows in ``order_parent``.
 """
 
 import json
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from psycopg2.errors import UniqueViolation
 from logging_service import get_logger
 from database.database import PostgresDB
 from typing import Dict, List, Any, Optional, Sequence
 from core.constants import DEFAULT_MAX_ORDER_REPLACEMENT, get_local_now
 from core.enums import (
+    ExecutionEffectStatus,
+    ExecutionObservationSource,
+    ExecutionReconciliationReason,
+    ExecutionSyncStatus,
     FollowUpKind,
     FollowUpRevealDirection,
     ManualMoveCommitOutcome,
+    OrderSide,
+    OrderStatus,
     StealthLifecycleEvent,
     StealthOrderStatus,
     TerminalFollowUpDecision,
 )
 from core.exceptions import DatabaseConnectionError, OrderPersistenceError, DatabaseTransactionError
 from core.models import (
+    AuthoritativeExecutionSummary,
+    AuthoritativeFill,
+    ExecutionObservationCommit,
+    ExecutionWorkItem,
     ManualMoveCommitResult,
+    OrderExecutionObservation,
+    ReconciliationPassCommit,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -35,13 +49,8 @@ def _json_default_for_db(value: Any):
     """Serialize common Python runtime types for JSONB database writes."""
     if hasattr(value, "isoformat"):
         return value.isoformat()
-    try:
-        from decimal import Decimal
-
-        if isinstance(value, Decimal):
-            return float(value)
-    except Exception:
-        pass
+    if isinstance(value, Decimal):
+        return str(value)
     return str(value)
 
 
@@ -2132,7 +2141,10 @@ def commit_terminal_follow_up_creation(
                         decision=TerminalFollowUpDecision.OPERATOR_STOPPED,
                         follow_up_client_order_id=None,
                         root_replacement_count=None,
-                        context={"reason": "durable_operator_stop_marker"},
+                        context={
+                            **dict(child.decision_context),
+                            "reason": "durable_operator_stop_marker",
+                        },
                     )
                     return _terminal_decision_result(
                         row,
@@ -2153,6 +2165,7 @@ def commit_terminal_follow_up_creation(
                         follow_up_client_order_id=None,
                         root_replacement_count=current_replacements,
                         context={
+                            **dict(child.decision_context),
                             "current_order_replacement": current_replacements,
                             "max_order_replacement": max_replacements,
                         },
@@ -2252,6 +2265,7 @@ def commit_terminal_follow_up_creation(
                                 committed_replacement_count
                             ),
                             context={
+                                **dict(child.decision_context),
                                 "product_id": child.product_id,
                                 "side": child.side,
                                 "total_size": child.total_size,
@@ -3461,208 +3475,182 @@ def create_fill_ledger_table(
     *,
     db_client: Optional[PostgresDB] = None,
 ) -> None:
-    """
-    Create the fill_ledger table for lot-based profit tracking.
+    """Create the append-only ledger of authoritative REST fill entries.
 
-    Immutable append-only ledger of all fills (both partial and complete),
-    derived from per-match cumulative-counter deltas on the WebSocket user channel.
-
-    Naming distinction (deliberate):
-        derived_trade_key   â€“ synthetic, deterministic UUID5 keyed on
-                              (client_order_id, cumulative_quantity).
-                              Always present. Idempotency / dedup key.
-        exchange_trade_id   â€“ authoritative trade id from REST historical/fills.
-                              NULL until reconciliation populates it.
-
-    Reconciliation lifecycle (``reconciliation_status``):
-        WS_DERIVED  â€“ just inserted from WS counters; not yet checked against REST.
-        RECONCILED  â€“ matched 1:1 with a REST historical/fills row.
-        MISMATCH    â€“ REST disagrees with WS-derived rows; operator review needed.
-
-    Migration: idempotent ALTERs run after CREATE so existing deployments pick
-    up the rename + new columns without manual intervention.
-    """
-    create_table_query = """
-    CREATE TABLE IF NOT EXISTS fill_ledger (
-        id SERIAL PRIMARY KEY,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        derived_trade_key UUID UNIQUE NOT NULL,
-        exchange_trade_id UUID,
-        exchange_entry_id VARCHAR(80),
-        instrument VARCHAR(32) NOT NULL,
-        side VARCHAR(10) NOT NULL CHECK (side IN ('BUY', 'SELL')),
-        quantity DECIMAL(16, 8) NOT NULL,
-        price DECIMAL(16, 2) NOT NULL,
-        timestamp TIMESTAMP NOT NULL,
-        fees DECIMAL(16, 8) DEFAULT 0,
-        commission_percentage DECIMAL(5, 4) DEFAULT 0,
-        client_order_id VARCHAR(40),
-        reconciliation_status VARCHAR(16) NOT NULL DEFAULT 'WS_DERIVED'
-            CHECK (reconciliation_status IN ('WS_DERIVED','RECONCILED','MISMATCH')),
-        reconciled_at TIMESTAMP
-    );
-    -- Forward-migration for deployments that predate this schema.
-    ALTER TABLE fill_ledger RENAME COLUMN trade_id TO derived_trade_key;
-    """
-    # The RENAME is wrapped in its own try/except below because PostgreSQL has no
-    # ALTER ... RENAME ... IF EXISTS for columns. Also handle the additive
-    # columns idempotently with ADD COLUMN IF NOT EXISTS.
-    additive_migrations = """
-    ALTER TABLE fill_ledger ADD COLUMN IF NOT EXISTS exchange_trade_id UUID;
-    ALTER TABLE fill_ledger ADD COLUMN IF NOT EXISTS exchange_entry_id VARCHAR(80);
-    ALTER TABLE fill_ledger ADD COLUMN IF NOT EXISTS reconciliation_status VARCHAR(16)
-        NOT NULL DEFAULT 'WS_DERIVED';
-    ALTER TABLE fill_ledger ADD COLUMN IF NOT EXISTS reconciled_at TIMESTAMP;
-    DO $$
-    BEGIN
-        ALTER TABLE fill_ledger
-            ADD CONSTRAINT fill_ledger_reconciliation_status_check
-            CHECK (reconciliation_status IN ('WS_DERIVED','RECONCILED','MISMATCH'));
-    EXCEPTION WHEN duplicate_object THEN
-        NULL;
-    END $$;
-    CREATE INDEX IF NOT EXISTS idx_fill_ledger_instrument ON fill_ledger(instrument);
-    CREATE INDEX IF NOT EXISTS idx_fill_ledger_timestamp ON fill_ledger(timestamp);
-    CREATE INDEX IF NOT EXISTS idx_fill_ledger_client_order_id ON fill_ledger(client_order_id);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_fill_ledger_exchange_trade_id
-        ON fill_ledger(exchange_trade_id) WHERE exchange_trade_id IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS idx_fill_ledger_reconciliation_status
-        ON fill_ledger(reconciliation_status);
-    """
-    create_only = """
-    CREATE TABLE IF NOT EXISTS fill_ledger (
-        id SERIAL PRIMARY KEY,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        derived_trade_key UUID UNIQUE NOT NULL,
-        exchange_trade_id UUID,
-        exchange_entry_id VARCHAR(80),
-        instrument VARCHAR(32) NOT NULL,
-        side VARCHAR(10) NOT NULL CHECK (side IN ('BUY', 'SELL')),
-        quantity DECIMAL(16, 8) NOT NULL,
-        price DECIMAL(16, 2) NOT NULL,
-        timestamp TIMESTAMP NOT NULL,
-        fees DECIMAL(16, 8) DEFAULT 0,
-        commission_percentage DECIMAL(5, 4) DEFAULT 0,
-        client_order_id VARCHAR(40),
-        reconciliation_status VARCHAR(16) NOT NULL DEFAULT 'WS_DERIVED'
-            CHECK (reconciliation_status IN ('WS_DERIVED','RECONCILED','MISMATCH')),
-        reconciled_at TIMESTAMP
-    );
+    This schema deliberately has no synthetic key or reconciliation lifecycle.
+    A Coinbase ``entry_id`` is the immutable idempotency identity. Populated
+    legacy schemas are not migrated because the former rows do not represent
+    exact exchange executions.
     """
     client = db_client if db_client is not None else DB_CLIENT
     with client.get_cursor() as cursor:
-        cursor.execute(create_only)
-        # Forward-migrate legacy column name only if it still exists.
-        # We pre-check via information_schema rather than wrapping ALTER ...
-        # RENAME in try/except, because a failed ALTER inside an open
-        # transaction aborts every subsequent statement.
         cursor.execute(
             """
-            SELECT 1 FROM information_schema.columns
+            SELECT column_name
+              FROM information_schema.columns
              WHERE table_schema = current_schema()
                AND table_name = 'fill_ledger'
-               AND column_name = 'trade_id'
+             ORDER BY ordinal_position
             """
         )
-        if cursor.fetchone() is not None:
-            cursor.execute(
-                "ALTER TABLE fill_ledger RENAME COLUMN trade_id TO derived_trade_key;"
+        existing_columns = {row[0] for row in cursor.fetchall()}
+        if existing_columns and "derived_trade_key" in existing_columns:
+            raise RuntimeError(
+                "Legacy synthetic fill_ledger schema detected; reset or "
+                "reprovision this fresh execution database before startup"
             )
-        cursor.execute(additive_migrations)
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS fill_ledger (
+                id BIGSERIAL PRIMARY KEY,
+                exchange_entry_id TEXT UNIQUE NOT NULL,
+                exchange_trade_id TEXT NOT NULL,
+                exchange_order_id TEXT NOT NULL,
+                client_order_id VARCHAR(40) NOT NULL,
+                root_client_order_id VARCHAR(40) NOT NULL,
+                instrument VARCHAR(255) NOT NULL,
+                side VARCHAR(10) NOT NULL CHECK (side IN ('BUY', 'SELL')),
+                quantity NUMERIC NOT NULL CHECK (quantity > 0),
+                price NUMERIC NOT NULL CHECK (price > 0),
+                fees NUMERIC NOT NULL DEFAULT 0 CHECK (fees >= 0),
+                trade_time TIMESTAMPTZ NOT NULL,
+                sequence_timestamp TIMESTAMPTZ,
+                liquidity_indicator TEXT,
+                size_in_quote BOOLEAN NOT NULL DEFAULT FALSE,
+                raw_payload_json JSONB NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (client_order_id)
+                    REFERENCES order_parent(client_order_id) ON DELETE CASCADE,
+                FOREIGN KEY (root_client_order_id)
+                    REFERENCES order_parent(client_order_id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_fill_ledger_instrument_trade_time
+                ON fill_ledger(instrument, trade_time);
+            CREATE INDEX IF NOT EXISTS idx_fill_ledger_client_order
+                ON fill_ledger(client_order_id, trade_time);
+            CREATE INDEX IF NOT EXISTS idx_fill_ledger_root_order
+                ON fill_ledger(root_client_order_id, trade_time);
+            CREATE INDEX IF NOT EXISTS idx_fill_ledger_exchange_order
+                ON fill_ledger(exchange_order_id);
+            """
+        )
         print("fill_ledger table done.")
 
 
-def create_order_match_audit_table() -> None:
-    """Create append-only ``order_match_audit`` for full WS-snapshot history per order.
+def create_order_execution_state_table(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> None:
+    """Create durable provisional, exact, retry, and effect state per placement."""
 
-    Every WS snapshot we process for a ``client_order_id`` is logged here in
-    ``snapshot_seq`` order with the absolute counters, the deltas we computed,
-    and the raw payload. Lets us reconstruct any past order's full WS history
-    end-to-end and is the audit substrate for the reconciliation job.
-    """
-    create_table_query = """
-    CREATE TABLE IF NOT EXISTS order_match_audit (
-        id BIGSERIAL PRIMARY KEY,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        client_order_id VARCHAR(40) NOT NULL,
-        snapshot_seq INTEGER NOT NULL,
-        cumulative_quantity DECIMAL(18, 8) NOT NULL,
-        filled_value DECIMAL(20, 8) NOT NULL,
-        total_fees DECIMAL(16, 8) NOT NULL,
-        number_of_fills INTEGER NOT NULL,
-        leaves_quantity DECIMAL(18, 8) NOT NULL,
-        outstanding_hold_amount DECIMAL(20, 8) NOT NULL,
-        status VARCHAR(20) NOT NULL,
-        derived_size_delta DECIMAL(18, 8) NOT NULL,
-        derived_value_delta DECIMAL(20, 8) NOT NULL,
-        derived_fee_delta DECIMAL(16, 8) NOT NULL,
-        derived_price DECIMAL(20, 8),
-        derived_trade_key UUID,
-        emitted_fill_ledger_row BOOLEAN NOT NULL DEFAULT FALSE,
-        raw_payload_json JSONB NOT NULL,
-        UNIQUE (client_order_id, snapshot_seq)
-    );
-    CREATE INDEX IF NOT EXISTS idx_order_match_audit_client_order
-        ON order_match_audit (client_order_id);
-    CREATE INDEX IF NOT EXISTS idx_order_match_audit_derived_trade_key
-        ON order_match_audit (derived_trade_key)
-        WHERE derived_trade_key IS NOT NULL;
-    """
-    with DB_CLIENT.get_cursor() as cursor:
-        cursor.execute(create_table_query)
-        print("order_match_audit table done.")
-
-
-def insert_order_match_audit(
-    client_order_id: str,
-    snapshot_seq: int,
-    cumulative_quantity: float,
-    filled_value: float,
-    total_fees: float,
-    number_of_fills: int,
-    leaves_quantity: float,
-    outstanding_hold_amount: float,
-    status: str,
-    derived_size_delta: float,
-    derived_value_delta: float,
-    derived_fee_delta: float,
-    derived_price: Optional[float],
-    derived_trade_key: Optional[str],
-    emitted_fill_ledger_row: bool,
-    raw_payload_json: str,
-) -> Optional[int]:
-    """Insert one row into ``order_match_audit``. Idempotent on (client_order_id, snapshot_seq)."""
-    query = """
-    INSERT INTO order_match_audit (
-        client_order_id, snapshot_seq,
-        cumulative_quantity, filled_value, total_fees, number_of_fills,
-        leaves_quantity, outstanding_hold_amount, status,
-        derived_size_delta, derived_value_delta, derived_fee_delta,
-        derived_price, derived_trade_key, emitted_fill_ledger_row,
-        raw_payload_json
-    ) VALUES (
-        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb
-    )
-    ON CONFLICT (client_order_id, snapshot_seq) DO NOTHING
-    RETURNING id
-    """
-    params = (
-        client_order_id, snapshot_seq,
-        cumulative_quantity, filled_value, total_fees, number_of_fills,
-        leaves_quantity, outstanding_hold_amount, status,
-        derived_size_delta, derived_value_delta, derived_fee_delta,
-        derived_price, derived_trade_key, emitted_fill_ledger_row,
-        raw_payload_json,
-    )
-    try:
-        results = DB_CLIENT.execute_query(query, params)
-        return results[0]["id"] if results else None
-    except Exception as e:
-        logger.error(
-            f"âœ— Error inserting order_match_audit row for {client_order_id} "
-            f"seq={snapshot_seq}: {type(e).__name__}: {e}"
+    client = db_client if db_client is not None else DB_CLIENT
+    with client.get_cursor() as cursor:
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS order_execution_state (
+                client_order_id VARCHAR(40) PRIMARY KEY,
+                root_client_order_id VARCHAR(40) NOT NULL,
+                exchange_order_id TEXT UNIQUE,
+                product_id VARCHAR(255) NOT NULL,
+                side VARCHAR(10) NOT NULL CHECK (side IN ('BUY', 'SELL')),
+                intended_size NUMERIC NOT NULL CHECK (intended_size >= 0),
+                provisional_status VARCHAR(20),
+                max_provisional_filled_size NUMERIC NOT NULL DEFAULT 0,
+                max_provisional_filled_value NUMERIC NOT NULL DEFAULT 0,
+                max_provisional_total_fees NUMERIC NOT NULL DEFAULT 0,
+                max_provisional_number_of_fills INTEGER NOT NULL DEFAULT 0,
+                max_completion_percentage NUMERIC NOT NULL DEFAULT 0,
+                outstanding_hold_amount NUMERIC NOT NULL DEFAULT 0,
+                observation_revision BIGINT NOT NULL DEFAULT 0,
+                sync_status VARCHAR(20) NOT NULL DEFAULT 'IDLE'
+                    CHECK (sync_status IN (
+                        'IDLE','PENDING','VERIFYING','STABILIZING',
+                        'CONVERGED','RETRY','QUARANTINED'
+                    )),
+                sync_reason VARCHAR(32),
+                effect_status VARCHAR(20) NOT NULL DEFAULT 'NONE'
+                    CHECK (effect_status IN (
+                        'NONE','PENDING','APPLIED','QUARANTINED'
+                    )),
+                rest_status VARCHAR(20),
+                rest_filled_size NUMERIC,
+                rest_fill_count INTEGER,
+                rest_weighted_average_price NUMERIC,
+                rest_total_commission NUMERIC,
+                rest_outstanding_hold_amount NUMERIC,
+                rest_settled BOOLEAN,
+                last_complete_signature TEXT,
+                stable_pass_count INTEGER NOT NULL DEFAULT 0,
+                last_complete_pass_at TIMESTAMPTZ,
+                converged_fill_set_digest TEXT,
+                next_attempt_at TIMESTAMPTZ,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                quarantine_reason TEXT,
+                effect_applied_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (client_order_id)
+                    REFERENCES order_parent(client_order_id) ON DELETE CASCADE,
+                FOREIGN KEY (root_client_order_id)
+                    REFERENCES order_parent(client_order_id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_order_execution_state_due
+                ON order_execution_state(sync_status, next_attempt_at);
+            CREATE INDEX IF NOT EXISTS idx_order_execution_state_effect
+                ON order_execution_state(effect_status);
+            CREATE INDEX IF NOT EXISTS idx_order_execution_state_root
+                ON order_execution_state(root_client_order_id);
+            """
         )
-        return None
+        print("order_execution_state table done.")
+
+
+def create_order_observation_audit_table(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> None:
+    """Create immutable raw evidence for provisional user-channel rows."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    with client.get_cursor() as cursor:
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS order_observation_audit (
+                id BIGSERIAL PRIMARY KEY,
+                client_order_id VARCHAR(40) NOT NULL,
+                exchange_order_id TEXT NOT NULL,
+                source VARCHAR(32) NOT NULL CHECK (source IN (
+                    'WS_USER','WS_SNAPSHOT','PLACEMENT_RESPONSE',
+                    'REST_RECONCILIATION'
+                )),
+                generation BIGINT,
+                sequence_num BIGINT,
+                exchange_timestamp TEXT,
+                wire_event_type TEXT,
+                status VARCHAR(20) NOT NULL,
+                cumulative_filled_size NUMERIC NOT NULL,
+                filled_value NUMERIC NOT NULL,
+                total_fees NUMERIC NOT NULL,
+                number_of_fills INTEGER NOT NULL,
+                completion_percentage NUMERIC NOT NULL,
+                outstanding_hold_amount NUMERIC NOT NULL,
+                raw_payload_json JSONB NOT NULL,
+                observed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (client_order_id)
+                    REFERENCES order_parent(client_order_id) ON DELETE CASCADE
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS
+                idx_order_observation_envelope_identity
+                ON order_observation_audit(
+                    source, generation, sequence_num, client_order_id
+                )
+                WHERE generation IS NOT NULL AND sequence_num IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_order_observation_client_time
+                ON order_observation_audit(client_order_id, observed_at);
+            """
+        )
+        print("order_observation_audit table done.")
 
 
 def create_order_event_stream_table(
@@ -3813,111 +3801,6 @@ def insert_order_event(
         return None
 
 
-def insert_fill_record(
-    derived_trade_key: str,
-    instrument: str,
-    side: str,
-    quantity: float,
-    price: float,
-    timestamp,
-    fees: float = 0.0,
-    commission_percentage: float = 0.0,
-    client_order_id: str = None,
-    exchange_trade_id: Optional[str] = None,
-    exchange_entry_id: Optional[str] = None,
-    reconciliation_status: str = "WS_DERIVED",
-    *,
-    db_client: Optional[PostgresDB] = None,
-    raise_on_error: bool = False,
-) -> Optional[int]:
-    """
-    Insert a fill record into the fill_ledger table.
-
-    Append-only record of one derived match (a per-match cumulative-counter
-    delta on the WS user channel). Idempotent on ``derived_trade_key``: a
-    duplicate insert silently no-ops via the UNIQUE constraint.
-
-    Args:
-        derived_trade_key: Synthetic UUID derived from
-            (client_order_id, cumulative_quantity). Always required.
-        instrument: Product ID (e.g., 'BTC-USDC')
-        side: 'BUY' or 'SELL'
-        quantity: Amount filled in this match
-        price: Fill price for this match
-        timestamp: When the fill occurred
-        fees: Fees attributable to this match
-        commission_percentage: Commission rate as decimal
-        client_order_id: Originating order's client_order_id
-        exchange_trade_id: REST-confirmed exchange trade id (set by reconciler)
-        exchange_entry_id: REST-confirmed entry id (set by reconciler)
-        reconciliation_status: Reconciliation lifecycle marker.
-        db_client: Explicit database connection owner; defaults to ``DB_CLIENT``.
-        raise_on_error: Re-raise database failures so a consumer can distinguish
-            an error from an accepted idempotent duplicate. The compatibility
-            default preserves the helper's historical fail-soft behavior.
-
-    Returns:
-        The inserted row id on success, ``None`` on duplicate or, when
-        ``raise_on_error`` is false, error.
-    """
-    query = """
-    INSERT INTO fill_ledger (
-        derived_trade_key,
-        exchange_trade_id,
-        exchange_entry_id,
-        instrument,
-        side,
-        quantity,
-        price,
-        timestamp,
-        fees,
-        commission_percentage,
-        client_order_id,
-        reconciliation_status
-    )
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-    ON CONFLICT (derived_trade_key) DO NOTHING
-    RETURNING id
-    """
-    params = (
-        derived_trade_key,
-        exchange_trade_id,
-        exchange_entry_id,
-        instrument,
-        side,
-        quantity,
-        price,
-        timestamp,
-        fees,
-        commission_percentage,
-        client_order_id,
-        reconciliation_status,
-    )
-
-    client = db_client if db_client is not None else DB_CLIENT
-    try:
-        results = client.execute_query(query, params)
-        if results:
-            inserted_id = results[0]["id"]
-            logger.info(
-                f"âœ“ Fill recorded: {derived_trade_key} ({instrument} {side} {quantity} @ {price}, "
-                f"fees: {fees}, commission: {commission_percentage})"
-            )
-            return inserted_id
-        return None
-    except Exception as e:
-        logger.error(
-            f"âœ— Error inserting fill record {derived_trade_key}: {type(e).__name__}: {e}"
-        )
-        logger.debug(
-            f"  Fill details - instrument: {instrument}, side: {side}, "
-            f"quantity: {quantity}, price: {price}"
-        )
-        if raise_on_error:
-            raise
-        return None
-
-
 def get_fills_by_instrument(
     instrument: str,
     side: Optional[str] = None,
@@ -3939,33 +3822,33 @@ def get_fills_by_instrument(
         query = """
         SELECT * FROM fill_ledger
         WHERE instrument = %s AND side = %s
-        ORDER BY timestamp ASC
+        ORDER BY trade_time ASC, exchange_entry_id ASC
         """
         params = (instrument, side.upper())
     else:
         query = """
         SELECT * FROM fill_ledger
         WHERE instrument = %s
-        ORDER BY timestamp ASC
+        ORDER BY trade_time ASC, exchange_entry_id ASC
         """
         params = (instrument,)
     client = db_client if db_client is not None else DB_CLIENT
     return client.execute_query(query, params)
 
 
-def get_fill_by_derived_trade_key(
-    derived_trade_key: str,
+def get_fill_by_exchange_entry_id(
+    exchange_entry_id: str,
     *,
     db_client: Optional[PostgresDB] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Return one fill by its application-derived idempotency key."""
+    """Return one exact fill by Coinbase's immutable entry identity."""
 
     query = """
     SELECT * FROM fill_ledger
-    WHERE derived_trade_key = %s
+    WHERE exchange_entry_id = %s
     """
     client = db_client if db_client is not None else DB_CLIENT
-    results = client.execute_query(query, (derived_trade_key,))
+    results = client.execute_query(query, (exchange_entry_id,))
     return results[0] if results else None
 
 
@@ -3986,7 +3869,7 @@ def get_fills_by_order(
     query = """
     SELECT * FROM fill_ledger 
     WHERE client_order_id = %s 
-    ORDER BY timestamp ASC
+    ORDER BY trade_time ASC, exchange_entry_id ASC
     """
     client = db_client if db_client is not None else DB_CLIENT
     return client.execute_query(query, (client_order_id,))
@@ -4012,8 +3895,8 @@ def get_fills_since(
     """
     query = """
     SELECT * FROM fill_ledger 
-    WHERE instrument = %s AND timestamp >= %s 
-    ORDER BY timestamp ASC
+    WHERE instrument = %s AND trade_time >= %s
+    ORDER BY trade_time ASC, exchange_entry_id ASC
     """
     client = db_client if db_client is not None else DB_CLIENT
     return client.execute_query(query, (instrument, since_timestamp))
@@ -4274,187 +4157,1008 @@ def get_stealth_order_lifecycle_history(
 
 
 # ---------------------------------------------------------------------------
-# partial_fill_progress table â€“ legacy factual execution watermarks
+# Authoritative execution state, fill ledger, and observation audit
 # ---------------------------------------------------------------------------
 
-def create_partial_fill_progress_table(
+_EXECUTION_STATE_SELECT = """
+    client_order_id, root_client_order_id, exchange_order_id, product_id,
+    side, intended_size, provisional_status,
+    max_provisional_filled_size, max_provisional_filled_value,
+    max_provisional_total_fees, max_provisional_number_of_fills,
+    max_completion_percentage, outstanding_hold_amount,
+    observation_revision, sync_status, sync_reason, effect_status,
+    rest_status, rest_filled_size, rest_fill_count,
+    rest_weighted_average_price, rest_total_commission,
+    rest_outstanding_hold_amount, rest_settled,
+    last_complete_signature, stable_pass_count, last_complete_pass_at,
+    converged_fill_set_digest, next_attempt_at, retry_count,
+    last_error, quarantine_reason, effect_applied_at, created_at, updated_at
+"""
+
+
+def _execution_state_row(cursor, row) -> Dict[str, Any]:
+    columns = [description[0] for description in cursor.description]
+    return dict(zip(columns, row))
+
+
+def _execution_work_item(row: Dict[str, Any]) -> ExecutionWorkItem:
+    provisional_status = row.get("provisional_status")
+    return ExecutionWorkItem(
+        client_order_id=str(row["client_order_id"]),
+        root_client_order_id=str(row["root_client_order_id"]),
+        exchange_order_id=str(row["exchange_order_id"]),
+        product_id=str(row["product_id"]),
+        side=OrderSide(str(row["side"])),
+        intended_size=Decimal(row["intended_size"]),
+        observation_revision=int(row["observation_revision"]),
+        provisional_status=(
+            OrderStatus(str(provisional_status))
+            if provisional_status is not None
+            else None
+        ),
+        sync_status=ExecutionSyncStatus(str(row["sync_status"])),
+        effect_status=ExecutionEffectStatus(str(row["effect_status"])),
+        last_complete_signature=(
+            str(row["last_complete_signature"])
+            if row.get("last_complete_signature") is not None
+            else None
+        ),
+        stable_pass_count=int(row["stable_pass_count"] or 0),
+        last_complete_pass_at=row.get("last_complete_pass_at"),
+    )
+
+
+def record_accepted_execution(
     *,
+    client_order_id: str,
+    root_client_order_id: str,
+    exchange_order_id: str,
+    product_id: str,
+    side: str,
+    intended_size: Any,
     db_client: Optional[PostgresDB] = None,
-) -> None:
-    """Create the legacy progress table for factual cumulative-fill tracking.
+) -> bool:
+    """Persist the internal/exchange identity immediately after acceptance."""
 
-    Each row holds the high-watermark state for one active order that has been
-    observed through OPEN/UPDATE events. The row is upserted when cumulative
-    fill advances and marked terminal when the order completes or is cancelled.
-    The table name is retained temporarily for compatibility; it does not
-    represent or enable a partial-fill follow-up strategy.
+    try:
+        accepted_size = Decimal(str(intended_size))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise DatabaseTransactionError(
+            "Accepted execution size is invalid",
+            client_order_id=client_order_id,
+        ) from exc
+    if not accepted_size.is_finite() or accepted_size <= 0:
+        raise DatabaseTransactionError(
+            "Accepted execution size must be finite and positive",
+            client_order_id=client_order_id,
+        )
+    if not str(exchange_order_id).strip() or not str(product_id).strip():
+        raise DatabaseTransactionError(
+            "Accepted execution exchange/product identity is incomplete",
+            client_order_id=client_order_id,
+        )
+    try:
+        accepted_side = OrderSide(str(side).upper()).value
+    except ValueError as exc:
+        raise DatabaseTransactionError(
+            "Accepted execution side is invalid",
+            client_order_id=client_order_id,
+        ) from exc
 
-    Table columns:
-        client_order_id               â€“ FK to order_parent; also the natural PK
-        parent_client_order_id        â€“ root parent for flat hierarchy linking
-        product_id                    â€“ trading pair (informational)
-        side                          â€“ BUY / SELL
-        original_order_size           â€“ total size of the placed child order
-        last_cumulative_qty_processed â€“ highest cumulative_quantity observed
-        last_number_of_fills_seen     â€“ dedup helper; mirrors number_of_fills field
-        last_completion_pct_seen      â€“ completion_percentage watermark (0-100)
-        status                        â€“ ACTIVE | FINALIZED | CANCELLED
-        created_at / updated_at       â€“ timestamps
-    """
-    create_table_query = """
-    CREATE TABLE IF NOT EXISTS partial_fill_progress (
-        id SERIAL PRIMARY KEY,
-        client_order_id VARCHAR(40) NOT NULL UNIQUE,
-        parent_client_order_id VARCHAR(40),
-        product_id VARCHAR(32),
-        side VARCHAR(10),
-        original_order_size NUMERIC(18, 8) NOT NULL DEFAULT 0,
-        last_cumulative_qty_processed NUMERIC(18, 8) NOT NULL DEFAULT 0,
-        last_number_of_fills_seen INTEGER NOT NULL DEFAULT 0,
-        last_completion_pct_seen NUMERIC(7, 4) NOT NULL DEFAULT 0,
-        status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (client_order_id) REFERENCES order_parent(client_order_id) ON DELETE CASCADE
-    );
-    CREATE INDEX IF NOT EXISTS idx_partial_fill_progress_status
-        ON partial_fill_progress (status);
-    CREATE INDEX IF NOT EXISTS idx_partial_fill_progress_parent
-        ON partial_fill_progress (parent_client_order_id);
-    """
     client = db_client if db_client is not None else DB_CLIENT
     with client.get_cursor() as cursor:
-        cursor.execute(create_table_query)
-        print("partial_fill_progress table done.")
+        cursor.execute(
+            """
+            SELECT client_order_id, parent_order_id, product_id, side
+              FROM order_parent
+             WHERE client_order_id = %s
+             FOR UPDATE
+            """,
+            (client_order_id,),
+        )
+        parent = cursor.fetchone()
+        if parent is None:
+            raise DatabaseTransactionError(
+                "Accepted execution has no order_parent row",
+                client_order_id=client_order_id,
+            )
+        effective_root = str(parent[1] or parent[0])
+        if effective_root != str(root_client_order_id):
+            raise DatabaseTransactionError(
+                "Accepted execution root identity mismatch",
+                client_order_id=client_order_id,
+            )
+        if (
+            str(parent[2]) != str(product_id)
+            or str(parent[3]) != accepted_side
+        ):
+            raise DatabaseTransactionError(
+                "Accepted execution product/side identity mismatch",
+                client_order_id=client_order_id,
+            )
 
+        cursor.execute(
+            f"""
+            SELECT {_EXECUTION_STATE_SELECT}
+              FROM order_execution_state
+             WHERE client_order_id = %s
+             FOR UPDATE
+            """,
+            (client_order_id,),
+        )
+        existing_raw = cursor.fetchone()
+        if existing_raw is not None:
+            existing = _execution_state_row(cursor, existing_raw)
+            stored_exchange_id = existing.get("exchange_order_id")
+            if (
+                stored_exchange_id is not None
+                and str(stored_exchange_id) != str(exchange_order_id)
+            ):
+                raise DatabaseTransactionError(
+                    "Accepted execution exchange identity conflict",
+                    client_order_id=client_order_id,
+                )
+            if (
+                str(existing["root_client_order_id"])
+                != str(root_client_order_id)
+                or str(existing["product_id"]) != str(product_id)
+                or str(existing["side"]) != accepted_side
+            ):
+                raise DatabaseTransactionError(
+                    "Accepted execution immutable identity conflict",
+                    client_order_id=client_order_id,
+                )
+            stored_size = Decimal(existing["intended_size"])
+            if stored_size > 0 and stored_size != accepted_size:
+                raise DatabaseTransactionError(
+                    "Accepted execution intended-size identity conflict",
+                    client_order_id=client_order_id,
+                )
+            cursor.execute(
+                """
+                UPDATE order_execution_state
+                   SET exchange_order_id = %s,
+                       intended_size = %s,
+                       sync_status = CASE
+                           WHEN sync_status = 'QUARANTINED'
+                           THEN sync_status
+                           ELSE 'PENDING'
+                       END,
+                       sync_reason = CASE
+                           WHEN sync_status = 'QUARANTINED'
+                           THEN sync_reason
+                           ELSE %s
+                       END,
+                       next_attempt_at = CASE
+                           WHEN sync_status = 'QUARANTINED'
+                           THEN next_attempt_at
+                           ELSE CURRENT_TIMESTAMP
+                       END,
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE client_order_id = %s
+                """,
+                (
+                    exchange_order_id,
+                    accepted_size,
+                    ExecutionReconciliationReason.ACCEPTED_PLACEMENT.value,
+                    client_order_id,
+                ),
+            )
+            return True
 
-def upsert_partial_fill_progress(
-    client_order_id: str,
-    parent_client_order_id: Optional[str],
-    product_id: Optional[str],
-    side: Optional[str],
-    original_order_size: float,
-    last_cumulative_qty_processed: float,
-    last_number_of_fills_seen: int,
-    last_completion_pct_seen: float,
-) -> bool:
-    """Insert or update the factual progress watermark for one order.
-
-    Uses INSERT â€¦ ON CONFLICT (client_order_id) DO UPDATE so both the initial
-    row creation and every subsequent watermark advance are handled atomically.
-
-    Returns:
-        True on success, False on error.
-    """
-    query = """
-    INSERT INTO partial_fill_progress (
-        client_order_id,
-        parent_client_order_id,
-        product_id,
-        side,
-        original_order_size,
-        last_cumulative_qty_processed,
-        last_number_of_fills_seen,
-        last_completion_pct_seen,
-        status,
-        updated_at
-    )
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'ACTIVE', CURRENT_TIMESTAMP)
-    ON CONFLICT (client_order_id) DO UPDATE SET
-        last_cumulative_qty_processed = EXCLUDED.last_cumulative_qty_processed,
-        last_number_of_fills_seen     = EXCLUDED.last_number_of_fills_seen,
-        last_completion_pct_seen      = EXCLUDED.last_completion_pct_seen,
-        original_order_size           = EXCLUDED.original_order_size,
-        status                        = 'ACTIVE',
-        updated_at                    = CURRENT_TIMESTAMP
-    """
-    params = (
-        client_order_id,
-        parent_client_order_id,
-        product_id,
-        side,
-        original_order_size,
-        last_cumulative_qty_processed,
-        last_number_of_fills_seen,
-        last_completion_pct_seen,
-    )
-    try:
-        DB_CLIENT.execute_update(query, params)
-        logger.debug(
-            f"[ORDER-PROGRESS] Progress upserted: {client_order_id} "
-            f"cumulative={last_cumulative_qty_processed}"
+        cursor.execute(
+            """
+            INSERT INTO order_execution_state (
+                client_order_id, root_client_order_id, exchange_order_id,
+                product_id, side, intended_size, sync_status, sync_reason,
+                next_attempt_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, 'PENDING', %s,
+                      CURRENT_TIMESTAMP)
+            """,
+            (
+                client_order_id,
+                root_client_order_id,
+                exchange_order_id,
+                product_id,
+                accepted_side,
+                accepted_size,
+                ExecutionReconciliationReason.ACCEPTED_PLACEMENT.value,
+            ),
         )
         return True
-    except Exception as e:
-        logger.error(f"[ORDER-PROGRESS] progress upsert failed for {client_order_id}: {type(e).__name__}: {e}")
-        return False
 
 
-def get_partial_fill_progress(client_order_id: str) -> Optional[Dict[str, Any]]:
-    """Retrieve the current factual progress row for one order.
+def merge_order_execution_observation(
+    observation: OrderExecutionObservation,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> ExecutionObservationCommit:
+    """Atomically append raw evidence and advance provisional high-watermarks."""
 
-    Returns:
-        Dict of column values, or None if no row exists.
-    """
-    query = """
-    SELECT * FROM partial_fill_progress
-    WHERE client_order_id = %s
-    LIMIT 1
-    """
-    try:
-        results = DB_CLIENT.execute_query(query, (client_order_id,))
-        return results[0] if results else None
-    except Exception as e:
-        logger.error(f"[ORDER-PROGRESS] progress read failed for {client_order_id}: {type(e).__name__}: {e}")
-        return None
+    client = db_client if db_client is not None else DB_CLIENT
+    terminal_statuses = {
+        OrderStatus.FILLED,
+        OrderStatus.CANCELLED,
+        OrderStatus.FAILED,
+        OrderStatus.EXPIRED,
+    }
+    with client.get_cursor() as cursor:
+        cursor.execute(
+            f"""
+            SELECT {_EXECUTION_STATE_SELECT}
+              FROM order_execution_state
+             WHERE client_order_id = %s
+             FOR UPDATE
+            """,
+            (observation.client_order_id,),
+        )
+        raw_existing = cursor.fetchone()
+        if raw_existing is None:
+            cursor.execute(
+                """
+                INSERT INTO order_execution_state (
+                    client_order_id, root_client_order_id, exchange_order_id,
+                    product_id, side, intended_size
+                ) VALUES (%s, %s, %s, %s, %s, %s)
+                RETURNING *
+                """,
+                (
+                    observation.client_order_id,
+                    observation.root_client_order_id,
+                    observation.exchange_order_id,
+                    observation.product_id,
+                    observation.side.value,
+                    observation.intended_size,
+                ),
+            )
+            existing = _execution_state_row(cursor, cursor.fetchone())
+        else:
+            existing = _execution_state_row(cursor, raw_existing)
+
+        if str(existing["root_client_order_id"]) != observation.root_client_order_id:
+            raise DatabaseTransactionError(
+                "Execution observation root identity conflict",
+                client_order_id=observation.client_order_id,
+            )
+        stored_exchange_id = existing.get("exchange_order_id")
+        if (
+            stored_exchange_id is not None
+            and str(stored_exchange_id) != observation.exchange_order_id
+        ):
+            raise DatabaseTransactionError(
+                "Execution observation exchange identity conflict",
+                client_order_id=observation.client_order_id,
+            )
+        if (
+            str(existing["product_id"]) != observation.product_id
+            or str(existing["side"]) != observation.side.value
+        ):
+            raise DatabaseTransactionError(
+                "Execution observation product/side identity conflict",
+                client_order_id=observation.client_order_id,
+            )
+        stored_intended_size = Decimal(existing["intended_size"])
+        if (
+            stored_intended_size > 0
+            and observation.intended_size > 0
+            and stored_intended_size != observation.intended_size
+        ):
+            raise DatabaseTransactionError(
+                "Execution observation intended-size identity conflict",
+                client_order_id=observation.client_order_id,
+            )
+
+        metadata = observation.metadata
+        cursor.execute(
+            """
+            INSERT INTO order_observation_audit (
+                client_order_id, exchange_order_id, source, generation,
+                sequence_num, exchange_timestamp, wire_event_type, status,
+                cumulative_filled_size, filled_value, total_fees,
+                number_of_fills, completion_percentage,
+                outstanding_hold_amount, raw_payload_json
+            ) VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s::jsonb
+            )
+            ON CONFLICT DO NOTHING
+            RETURNING id
+            """,
+            (
+                observation.client_order_id,
+                observation.exchange_order_id,
+                metadata.source.value,
+                metadata.generation,
+                metadata.sequence_num,
+                metadata.exchange_timestamp,
+                metadata.wire_event_type,
+                observation.status.value,
+                observation.cumulative_filled_size,
+                observation.filled_value,
+                observation.total_fees,
+                observation.number_of_fills,
+                observation.completion_percentage,
+                observation.outstanding_hold_amount,
+                json.dumps(
+                    dict(observation.raw_payload),
+                    default=_json_default_for_db,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+            ),
+        )
+        if cursor.fetchone() is None:
+            return ExecutionObservationCommit(
+                observation_revision=int(existing["observation_revision"]),
+                reconciliation_required=False,
+                reason=None,
+            )
+
+        cumulative_advance = (
+            observation.cumulative_filled_size
+            > Decimal(existing["max_provisional_filled_size"])
+            or observation.number_of_fills
+            > int(existing["max_provisional_number_of_fills"])
+        )
+        is_terminal = observation.status in terminal_statuses
+        reason: Optional[ExecutionReconciliationReason] = None
+        if is_terminal:
+            reason = ExecutionReconciliationReason.TERMINAL_OBSERVATION
+        elif cumulative_advance:
+            reason = (
+                ExecutionReconciliationReason.SNAPSHOT_ADVANCE
+                if metadata.source is ExecutionObservationSource.WS_SNAPSHOT
+                else ExecutionReconciliationReason.CUMULATIVE_ADVANCE
+            )
+        reconciliation_required = reason is not None
+
+        existing_status = existing.get("provisional_status")
+        latched_status = observation.status.value
+        if existing_status in {status.value for status in terminal_statuses}:
+            latched_status = str(existing_status)
+        sync_status = str(existing["sync_status"])
+        sync_reason = existing.get("sync_reason")
+        next_attempt_at = existing.get("next_attempt_at")
+        if (
+            reconciliation_required
+            and sync_status != ExecutionSyncStatus.QUARANTINED.value
+        ):
+            sync_status = ExecutionSyncStatus.PENDING.value
+            sync_reason = reason.value
+            next_attempt_at = datetime.now(timezone.utc)
+
+        cursor.execute(
+            """
+            UPDATE order_execution_state
+               SET exchange_order_id = COALESCE(exchange_order_id, %s),
+                   intended_size = CASE
+                       WHEN intended_size = 0 THEN %s
+                       ELSE intended_size
+                   END,
+                   provisional_status = %s,
+                   max_provisional_filled_size = GREATEST(
+                       max_provisional_filled_size, %s
+                   ),
+                   max_provisional_filled_value = GREATEST(
+                       max_provisional_filled_value, %s
+                   ),
+                   max_provisional_total_fees = GREATEST(
+                       max_provisional_total_fees, %s
+                   ),
+                   max_provisional_number_of_fills = GREATEST(
+                       max_provisional_number_of_fills, %s
+                   ),
+                   max_completion_percentage = GREATEST(
+                       max_completion_percentage, %s
+                   ),
+                   outstanding_hold_amount = %s,
+                   observation_revision = observation_revision + 1,
+                   sync_status = %s,
+                   sync_reason = %s,
+                   next_attempt_at = %s,
+                   updated_at = CURRENT_TIMESTAMP
+             WHERE client_order_id = %s
+            RETURNING observation_revision
+            """,
+            (
+                observation.exchange_order_id,
+                observation.intended_size,
+                latched_status,
+                observation.cumulative_filled_size,
+                observation.filled_value,
+                observation.total_fees,
+                observation.number_of_fills,
+                observation.completion_percentage,
+                observation.outstanding_hold_amount,
+                sync_status,
+                sync_reason,
+                next_attempt_at,
+                observation.client_order_id,
+            ),
+        )
+        revision = int(cursor.fetchone()[0])
+        return ExecutionObservationCommit(
+            observation_revision=revision,
+            reconciliation_required=reconciliation_required,
+            reason=reason,
+        )
 
 
-def get_all_active_partial_fill_progress() -> List[Dict[str, Any]]:
-    """Retrieve ACTIVE factual watermark rows for compatibility hydration.
+def request_execution_reconciliation(
+    client_order_id: str,
+    *,
+    reason: str,
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    """Durably request exact work without overriding quarantine."""
 
-    Returns:
-        List of dicts; empty list on error or when no active rows exist.
-    """
-    query = """
-    SELECT * FROM partial_fill_progress
-    WHERE status = 'ACTIVE'
-    ORDER BY created_at ASC
-    """
-    try:
-        return DB_CLIENT.execute_query(query) or []
-    except Exception as e:
-        logger.error(f"[ORDER-PROGRESS] active progress read failed: {type(e).__name__}: {e}")
-        return []
+    parsed_reason = ExecutionReconciliationReason(reason)
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_update(
+        """
+        UPDATE order_execution_state
+           SET sync_status = 'PENDING',
+               sync_reason = %s,
+               next_attempt_at = CURRENT_TIMESTAMP,
+               updated_at = CURRENT_TIMESTAMP
+         WHERE client_order_id = %s
+           AND sync_status <> 'QUARANTINED'
+        """,
+        (parsed_reason.value, client_order_id),
+    )
+    return rows == 1
 
 
-def finalize_partial_fill_progress(client_order_id: str, status: str) -> bool:
-    """Mark a factual progress row as terminal (FINALIZED or CANCELLED).
+def get_execution_work_item(
+    client_order_id: str,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> Optional[ExecutionWorkItem]:
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_query(
+        f"""
+        SELECT {_EXECUTION_STATE_SELECT}
+          FROM order_execution_state
+         WHERE client_order_id = %s
+           AND exchange_order_id IS NOT NULL
+        """,
+        (client_order_id,),
+    )
+    return _execution_work_item(rows[0]) if rows else None
 
-    Called when the originating order reaches a terminal exchange status so the
-    engine no longer needs to track it across restarts.
 
-    Args:
-        client_order_id: The child order whose progress row to close.
-        status:          Terminal status string â€“ 'FINALIZED' or 'CANCELLED'.
+def list_strict_startup_execution_work(
+    exchange_open_client_order_ids: Sequence[str],
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> List[ExecutionWorkItem]:
+    """Select owned work that must converge before strategy activation."""
 
-    Returns:
-        True if a row was updated, False otherwise.
-    """
-    query = """
-    UPDATE partial_fill_progress
-    SET status = %s,
-        updated_at = CURRENT_TIMESTAMP
-    WHERE client_order_id = %s
-      AND status = 'ACTIVE'
-    """
-    try:
-        rows = DB_CLIENT.execute_update(query, (status, client_order_id))
-        if rows > 0:
-            logger.info(f"[ORDER-PROGRESS] Progress finalized: {client_order_id} -> {status}")
-        return rows > 0
-    except Exception as e:
-        logger.error(f"[ORDER-PROGRESS] progress finalize failed for {client_order_id}: {type(e).__name__}: {e}")
-        return False
+    client = db_client if db_client is not None else DB_CLIENT
+    open_ids = list(exchange_open_client_order_ids)
+    missing_identity_ids = {
+        str(row["client_order_id"])
+        for row in client.execute_query(
+            """
+            SELECT p.client_order_id
+              FROM order_parent AS p
+              LEFT JOIN order_execution_state AS s
+                ON s.client_order_id = p.client_order_id
+             WHERE p.client_order_id = ANY(%s::varchar[])
+               AND s.client_order_id IS NULL
+            """,
+            (open_ids,),
+        )
+    }
+    missing_identity_ids.update(
+        str(row["client_order_id"])
+        for row in client.execute_query(
+            """
+            WITH accepted_placements AS (
+                SELECT NULLIF(
+                           COALESCE(
+                               event->>'placement_client_order_id',
+                               event->>'placed_order_id'
+                           ),
+                           ''
+                       ) AS client_order_id
+                  FROM stealth_orders AS so
+                  CROSS JOIN LATERAL jsonb_array_elements(
+                      COALESCE(so.revealed_orders, '[]'::jsonb)
+                  ) AS event
+                 WHERE event->'placement_success' = 'true'::jsonb
+                   AND NULLIF(event->>'exchange_order_id', '') IS NOT NULL
+                UNION
+                SELECT NULLIF(
+                           COALESCE(
+                               placement_client_order_id::text,
+                               placed_order_id::text
+                           ),
+                           ''
+                       ) AS client_order_id
+                  FROM stealth_order_reveal_history
+                 WHERE placement_success IS TRUE
+                   AND NULLIF(exchange_order_id, '') IS NOT NULL
+            )
+            SELECT accepted.client_order_id
+              FROM accepted_placements AS accepted
+              LEFT JOIN order_execution_state AS state
+                ON state.client_order_id = accepted.client_order_id
+             WHERE accepted.client_order_id IS NOT NULL
+               AND state.client_order_id IS NULL
+            """
+        )
+    )
+    if missing_identity_ids:
+        ordered_missing = sorted(missing_identity_ids)
+        raise DatabaseTransactionError(
+            "Accepted execution identity is missing at startup",
+            client_order_id=ordered_missing[0],
+            missing_client_order_ids=",".join(ordered_missing),
+        )
+    rows = client.execute_query(
+        f"""
+        SELECT s.*
+          FROM order_execution_state AS s
+          JOIN order_parent AS p
+            ON p.client_order_id = s.client_order_id
+         WHERE s.exchange_order_id IS NOT NULL
+           AND (
+                s.sync_status IN (
+                    'PENDING','VERIFYING','STABILIZING','RETRY','QUARANTINED'
+                )
+                OR s.effect_status IN ('PENDING','QUARANTINED')
+                OR (
+                    s.provisional_status IN (
+                        'FILLED','CANCELLED','FAILED','EXPIRED'
+                    )
+                    AND NOT (
+                        s.sync_status = 'CONVERGED'
+                        AND s.effect_status IN ('NONE','APPLIED')
+                    )
+                )
+                OR (
+                    NOT (s.client_order_id = ANY(%s::varchar[]))
+                    AND p.status NOT IN (
+                        'FILLED','CANCELLED','FAILED','EXPIRED'
+                    )
+                )
+                OR (
+                    s.client_order_id = ANY(%s::varchar[])
+                    AND p.status IN (
+                        'FILLED','CANCELLED','FAILED','EXPIRED'
+                    )
+                )
+                OR EXISTS (
+                    SELECT 1
+                      FROM stealth_orders AS so
+                     WHERE so.anchor_repricing_state_json
+                               ->'pending_rearm'
+                               ->>'placement_client_order_id'
+                           = s.client_order_id
+                )
+           )
+         ORDER BY s.updated_at ASC
+        """,
+        (open_ids, open_ids),
+    )
+    return [_execution_work_item(row) for row in rows]
+
+
+def list_due_execution_work(
+    *,
+    now: datetime,
+    limit: int,
+    db_client: Optional[PostgresDB] = None,
+) -> List[ExecutionWorkItem]:
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_query(
+        f"""
+        SELECT {_EXECUTION_STATE_SELECT}
+          FROM order_execution_state
+         WHERE exchange_order_id IS NOT NULL
+           AND sync_status IN ('PENDING','STABILIZING','RETRY')
+           AND (next_attempt_at IS NULL OR next_attempt_at <= %s)
+         ORDER BY COALESCE(next_attempt_at, created_at), updated_at
+         LIMIT %s
+        """,
+        (now, limit),
+    )
+    return [_execution_work_item(row) for row in rows]
+
+
+def find_client_order_id_by_exchange_order_id(
+    exchange_order_id: str,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> Optional[str]:
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_query(
+        """
+        SELECT client_order_id
+          FROM order_execution_state
+         WHERE exchange_order_id = %s
+        """,
+        (exchange_order_id,),
+    )
+    return str(rows[0]["client_order_id"]) if rows else None
+
+
+def _fill_matches_row(fill: AuthoritativeFill, row: Dict[str, Any]) -> bool:
+    return (
+        str(row["exchange_trade_id"]) == fill.exchange_trade_id
+        and str(row["exchange_order_id"]) == fill.exchange_order_id
+        and str(row["client_order_id"]) == fill.client_order_id
+        and str(row["root_client_order_id"]) == fill.root_client_order_id
+        and str(row["instrument"]) == fill.product_id
+        and str(row["side"]) == fill.side.value
+        and Decimal(row["quantity"]) == fill.size
+        and Decimal(row["price"]) == fill.price
+        and Decimal(row["fees"]) == fill.commission
+        and row["trade_time"] == fill.trade_time
+        and row["sequence_timestamp"] == fill.sequence_timestamp
+        and row["liquidity_indicator"] == fill.liquidity_indicator
+        and bool(row["size_in_quote"]) is fill.size_in_quote
+    )
+
+
+def record_execution_reconciliation_pass(
+    *,
+    work_item: ExecutionWorkItem,
+    summary: AuthoritativeExecutionSummary,
+    complete_signature: str,
+    observed_at: datetime,
+    minimum_stable_seconds: float,
+    db_client: Optional[PostgresDB] = None,
+) -> ReconciliationPassCommit:
+    """Atomically import exact entries and advance convergence evidence."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    newly_inserted: List[AuthoritativeFill] = []
+    with client.get_cursor() as cursor:
+        cursor.execute(
+            f"""
+            SELECT {_EXECUTION_STATE_SELECT}
+              FROM order_execution_state
+             WHERE client_order_id = %s
+             FOR UPDATE
+            """,
+            (work_item.client_order_id,),
+        )
+        raw_state = cursor.fetchone()
+        if raw_state is None:
+            raise DatabaseTransactionError(
+                "Execution reconciliation state disappeared",
+                client_order_id=work_item.client_order_id,
+            )
+        state = _execution_state_row(cursor, raw_state)
+        if (
+            str(state.get("exchange_order_id")) != summary.exchange_order_id
+            or str(state["root_client_order_id"])
+            != summary.root_client_order_id
+            or str(state["product_id"]) != summary.product_id
+            or str(state["side"]) != summary.side.value
+        ):
+            raise DatabaseTransactionError(
+                "Authoritative execution identity conflict",
+                client_order_id=work_item.client_order_id,
+            )
+
+        conflict_reason: Optional[str] = None
+        for fill in summary.fills:
+            cursor.execute(
+                """
+                SELECT exchange_trade_id, exchange_order_id, client_order_id,
+                       root_client_order_id, instrument, side, quantity,
+                       price, fees, trade_time, sequence_timestamp,
+                       liquidity_indicator, size_in_quote
+                  FROM fill_ledger
+                 WHERE exchange_entry_id = %s
+                """,
+                (fill.exchange_entry_id,),
+            )
+            existing_fill_raw = cursor.fetchone()
+            if existing_fill_raw is not None:
+                columns = [description[0] for description in cursor.description]
+                existing_fill = dict(zip(columns, existing_fill_raw))
+                if not _fill_matches_row(fill, existing_fill):
+                    conflict_reason = (
+                        "Coinbase entry_id was reused with conflicting fill data: "
+                        f"{fill.exchange_entry_id}"
+                    )
+                    break
+                continue
+            cursor.execute(
+                """
+                INSERT INTO fill_ledger (
+                    exchange_entry_id, exchange_trade_id, exchange_order_id,
+                    client_order_id, root_client_order_id, instrument, side,
+                    quantity, price, fees, trade_time, sequence_timestamp,
+                    liquidity_indicator, size_in_quote, raw_payload_json
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s::jsonb
+                )
+                """,
+                (
+                    fill.exchange_entry_id,
+                    fill.exchange_trade_id,
+                    fill.exchange_order_id,
+                    fill.client_order_id,
+                    fill.root_client_order_id,
+                    fill.product_id,
+                    fill.side.value,
+                    fill.size,
+                    fill.price,
+                    fill.commission,
+                    fill.trade_time,
+                    fill.sequence_timestamp,
+                    fill.liquidity_indicator,
+                    fill.size_in_quote,
+                    json.dumps(
+                        dict(fill.raw_payload),
+                        default=_json_default_for_db,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    ),
+                ),
+            )
+            newly_inserted.append(fill)
+
+        effect_status = ExecutionEffectStatus(str(state["effect_status"]))
+        previous_digest = state.get("converged_fill_set_digest")
+        previous_rest_status = state.get("rest_status")
+        if conflict_reason is None and effect_status is ExecutionEffectStatus.APPLIED:
+            if (
+                str(previous_digest or "") != summary.fill_set_digest
+                or str(previous_rest_status or "") != summary.status.value
+            ):
+                conflict_reason = (
+                    "Authoritative execution changed after its terminal effect "
+                    "was applied"
+                )
+
+        if conflict_reason is not None:
+            cursor.execute(
+                """
+                UPDATE order_execution_state
+                   SET sync_status = 'QUARANTINED',
+                       effect_status = 'QUARANTINED',
+                       quarantine_reason = %s,
+                       last_error = %s,
+                       next_attempt_at = NULL,
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE client_order_id = %s
+                """,
+                (conflict_reason, conflict_reason, work_item.client_order_id),
+            )
+            return ReconciliationPassCommit(
+                sync_status=ExecutionSyncStatus.QUARANTINED,
+                effect_status=ExecutionEffectStatus.QUARANTINED,
+                stable_pass_count=int(state["stable_pass_count"] or 0),
+                newly_inserted_fills=tuple(newly_inserted),
+                converged_summary=None,
+            )
+
+        if int(state["observation_revision"]) != work_item.observation_revision:
+            cursor.execute(
+                """
+                UPDATE order_execution_state
+                   SET sync_status = 'PENDING',
+                       next_attempt_at = CURRENT_TIMESTAMP,
+                       rest_status = %s,
+                       rest_filled_size = %s,
+                       rest_fill_count = %s,
+                       rest_weighted_average_price = %s,
+                       rest_total_commission = %s,
+                       rest_outstanding_hold_amount = %s,
+                       rest_settled = %s,
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE client_order_id = %s
+                """,
+                (
+                    summary.status.value,
+                    summary.filled_size,
+                    summary.fill_count,
+                    summary.weighted_average_price,
+                    summary.total_commission,
+                    summary.outstanding_hold_amount,
+                    summary.settled,
+                    work_item.client_order_id,
+                ),
+            )
+            return ReconciliationPassCommit(
+                sync_status=ExecutionSyncStatus.PENDING,
+                effect_status=effect_status,
+                stable_pass_count=int(state["stable_pass_count"] or 0),
+                newly_inserted_fills=tuple(newly_inserted),
+                converged_summary=None,
+                stale_observation=True,
+            )
+
+        terminal = summary.status in {
+            OrderStatus.FILLED,
+            OrderStatus.CANCELLED,
+            OrderStatus.FAILED,
+            OrderStatus.EXPIRED,
+        }
+        previous_signature = state.get("last_complete_signature")
+        previous_pass_at = state.get("last_complete_pass_at")
+        previous_count = int(state["stable_pass_count"] or 0)
+        if not terminal:
+            stable_count = 1
+            converged = True
+        elif previous_signature == complete_signature and previous_pass_at:
+            elapsed = (observed_at - previous_pass_at).total_seconds()
+            stable_count = (
+                min(previous_count + 1, 2)
+                if elapsed >= minimum_stable_seconds
+                else max(previous_count, 1)
+            )
+            converged = stable_count >= 2
+        else:
+            stable_count = 1
+            converged = False
+
+        sync_status = (
+            ExecutionSyncStatus.CONVERGED
+            if converged
+            else ExecutionSyncStatus.STABILIZING
+        )
+        if converged and terminal:
+            if effect_status is not ExecutionEffectStatus.APPLIED:
+                effect_status = ExecutionEffectStatus.PENDING
+        next_attempt_at = (
+            None
+            if converged
+            else observed_at + timedelta(seconds=minimum_stable_seconds)
+        )
+        converged_digest = (
+            summary.fill_set_digest
+            if converged
+            else state.get("converged_fill_set_digest")
+        )
+        cursor.execute(
+            """
+            UPDATE order_execution_state
+               SET sync_status = %s,
+                   effect_status = %s,
+                   rest_status = %s,
+                   rest_filled_size = %s,
+                   rest_fill_count = %s,
+                   rest_weighted_average_price = %s,
+                   rest_total_commission = %s,
+                   rest_outstanding_hold_amount = %s,
+                   rest_settled = %s,
+                   last_complete_signature = %s,
+                   stable_pass_count = %s,
+                   last_complete_pass_at = %s,
+                   converged_fill_set_digest = %s,
+                   next_attempt_at = %s,
+                   retry_count = 0,
+                   last_error = NULL,
+                   updated_at = CURRENT_TIMESTAMP
+             WHERE client_order_id = %s
+            """,
+            (
+                sync_status.value,
+                effect_status.value,
+                summary.status.value,
+                summary.filled_size,
+                summary.fill_count,
+                summary.weighted_average_price,
+                summary.total_commission,
+                summary.outstanding_hold_amount,
+                summary.settled,
+                complete_signature,
+                stable_count,
+                observed_at,
+                converged_digest,
+                next_attempt_at,
+                work_item.client_order_id,
+            ),
+        )
+        deliver_summary = None
+        if converged and (
+            not terminal
+            or effect_status is ExecutionEffectStatus.PENDING
+        ):
+            deliver_summary = summary
+        return ReconciliationPassCommit(
+            sync_status=sync_status,
+            effect_status=effect_status,
+            stable_pass_count=stable_count,
+            newly_inserted_fills=tuple(newly_inserted),
+            converged_summary=deliver_summary,
+        )
+
+
+def mark_execution_reconciliation_retry(
+    client_order_id: str,
+    *,
+    error: str,
+    next_attempt_at: datetime,
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_update(
+        """
+        UPDATE order_execution_state
+           SET sync_status = 'RETRY',
+               retry_count = retry_count + 1,
+               last_error = %s,
+               next_attempt_at = %s,
+               updated_at = CURRENT_TIMESTAMP
+         WHERE client_order_id = %s
+           AND sync_status <> 'QUARANTINED'
+        """,
+        (error, next_attempt_at, client_order_id),
+    )
+    return rows == 1
+
+
+def mark_execution_quarantined(
+    client_order_id: str,
+    *,
+    reason: str,
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_update(
+        """
+        UPDATE order_execution_state
+           SET sync_status = 'QUARANTINED',
+               effect_status = 'QUARANTINED',
+               quarantine_reason = %s,
+               last_error = %s,
+               next_attempt_at = NULL,
+               updated_at = CURRENT_TIMESTAMP
+         WHERE client_order_id = %s
+        """,
+        (reason, reason, client_order_id),
+    )
+    return rows == 1
+
+
+def mark_execution_effect_applied(
+    client_order_id: str,
+    *,
+    fill_set_digest: str,
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    """Idempotently acknowledge the exact terminal effect."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    with client.get_cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT effect_status, converged_fill_set_digest
+              FROM order_execution_state
+             WHERE client_order_id = %s
+             FOR UPDATE
+            """,
+            (client_order_id,),
+        )
+        row = cursor.fetchone()
+        if row is None or str(row[1] or "") != fill_set_digest:
+            return False
+        if str(row[0]) == ExecutionEffectStatus.APPLIED.value:
+            return True
+        if str(row[0]) != ExecutionEffectStatus.PENDING.value:
+            return False
+        cursor.execute(
+            """
+            UPDATE order_execution_state
+               SET effect_status = 'APPLIED',
+                   effect_applied_at = CURRENT_TIMESTAMP,
+                   updated_at = CURRENT_TIMESTAMP
+             WHERE client_order_id = %s
+            """,
+            (client_order_id,),
+        )
+        return True
 
 
 # ============================================================================

@@ -84,6 +84,8 @@ def place_hotpoint_order(
     policy: HotpointPlacementPolicy,
     rest_client: Any,
     insert_order_parent_fn: Callable[..., Optional[int]],
+    record_accepted_execution_fn: Optional[Callable[..., bool]] = None,
+    request_pause_callback: Optional[Callable[[], Any]] = None,
     log_callback: Optional[Callable[[str, Any], None]] = None,
     now_epoch: Optional[float] = None,
 ) -> HotpointPlacementResult:
@@ -103,6 +105,10 @@ def place_hotpoint_order(
         insert_order_parent_fn: Callable matching
             :func:`database.order.insert_order_parent`. Injected so tests
             can supply a stub without DB I/O.
+        record_accepted_execution_fn: Required production callback that stores
+            the accepted client/exchange identity for exact reconciliation.
+        request_pause_callback: Runtime safety callback used when accepted
+            identity persistence fails after the exchange side effect.
         log_callback: Optional ``(level, msg_or_payload) -> None`` for
             structured logging into the engine's event log. When omitted,
             the module logger is used.
@@ -295,6 +301,19 @@ def place_hotpoint_order(
             )
             if inserted_parent_id is None:
                 raise RuntimeError("order_parent insert returned no row id")
+            if record_accepted_execution_fn is not None:
+                identity_persisted = record_accepted_execution_fn(
+                    client_order_id=client_order_id,
+                    root_client_order_id=client_order_id,
+                    exchange_order_id=placement.exchange_order_id,
+                    product_id=event.product_id,
+                    side=event.side,
+                    intended_size=submitted_size,
+                )
+                if identity_persisted is not True:
+                    raise RuntimeError(
+                        "accepted execution identity was not persisted"
+                    )
         except Exception as e:
             # Order is already on the exchange. We MUST still commit the
             # rate-limiter slot (the placement is real) and surface the
@@ -320,6 +339,8 @@ def place_hotpoint_order(
                 bucket_id=event.bucket_id,
                 now=now_epoch,
             )
+            if request_pause_callback is not None:
+                request_pause_callback()
             return HotpointPlacementResult(
                 status=STATUS_DB_INSERT_FAILED,
                 client_order_id=client_order_id,

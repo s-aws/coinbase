@@ -22,7 +22,10 @@ from core.enums import (
     UserFeedPhase,
 )
 from core.models import TerminalFollowUpCommitResult
-from tests.order_engine_support import build_order_engine_test_double
+from tests.order_engine_support import (
+    authoritative_summary,
+    build_order_engine_test_double,
+)
 
 
 pytestmark = pytest.mark.regression
@@ -471,8 +474,25 @@ def test_duplicate_delivery_of_100_cancellations_creates_one_follow_up_per_root(
         "database.order.increment_order_parent_replacement_count",
         return_value=1,
     ):
+        def handle_exact_cancellation(row):
+            return engine.handle_cancelled_order(
+                row,
+                execution_summary=authoritative_summary(
+                    client_order_id=row["client_order_id"],
+                    root_client_order_id=placement_to_root[
+                        row["client_order_id"]
+                    ],
+                    product_id=row["product_id"],
+                    side=row["side"],
+                    status=OrderStatus.CANCELLED,
+                    intended_size="1",
+                    filled_size="0",
+                    price="100",
+                ),
+            )
+
         with ThreadPoolExecutor(max_workers=16) as executor:
-            list(executor.map(engine.handle_cancelled_order, cancelled_rows))
+            list(executor.map(handle_exact_cancellation, cancelled_rows))
 
     assert len(creation_counts) == 100
     assert set(creation_counts.values()) == {1}
@@ -537,7 +557,7 @@ def test_linux_cancel_pipeline_stress_releases_per_order_runtime_state():
     assert report["status"] == "pass"
     measurements = report["measurements"]
     assert measurements["user_feed_phase"] == "live"
-    assert measurements["retained_parent_entries"] == 0
+    assert measurements["pending_authoritative_parent_entries"] == 14
     assert measurements["retained_follow_up_claims"] == 0
     assert measurements["retained_coid_locks"] == 0
     assert measurements["dispatcher_pending"] == 0
@@ -571,5 +591,6 @@ def test_linux_user_recovery_stress_fences_and_rehydrates():
     measurements = report["measurements"]
     assert measurements["stale_messages_dropped"] == 5
     assert measurements["user_feed_phase"] == UserFeedPhase.LIVE.value
-    assert measurements["retained_generated_parent_entries"] == 0
+    assert measurements["pending_authoritative_parent_entries"] == 5
+    assert measurements["pending_authoritative_live_orders"] == 5
     assert measurements["retained_generation_inflight"] == 0

@@ -75,16 +75,16 @@ tracks the corresponding Coinbase placement.
 - Runtime states `STARTING`, `RUNNING`, `PAUSING`, `PAUSED`, `DRAINING`, and
   `STOPPED`, with atomic admission/in-flight accounting and bounded graceful
   shutdown.
-- Startup hydration and exchange/local reconciliation before decision
-  activation, followed by periodic drift and missed-fill audits. Exchange-only
-  orders are reported as `unknown_to_local`; they are not reconstructed as
-  stealth orders.
+- Startup hydration plus strict exchange/local and exact-execution
+  reconciliation before decision activation, followed by periodic drift and
+  durable exact-fill recovery. Exchange-only orders are reported as
+  `unknown_to_local`; they are not reconstructed as stealth orders.
 
 ### Persistence, audit, and operator surfaces
 
 - PostgreSQL persistence for parent/child state, stealth lifecycle, reveal and
-  move history, fill ledger, event stream, factual execution progress (under a
-  legacy table name), and market telemetry.
+  move history, authoritative REST fill entries, provisional order-observation
+  audit, exact execution/retry/effect state, event stream, and market telemetry.
 - Two browser tools: stealth management and order-span creation, both using
   the embedded versioned JSON-RPC operator transport.
 - Optional hotpoint auto-replication with per-order opt-in, rate limiting,
@@ -210,9 +210,9 @@ operator page:
 xdg-open ./ui_stealth_orders_manager.html
 ```
 
-`DISABLE_RECONCILER=1` bypasses both startup and periodic reconciliation. It is
-an operational escape hatch, not a normal startup setting; using it removes
-the exchange/local drift safety barrier.
+Startup and periodic reconciliation are mandatory. There is no supported
+environment bypass: unresolved owned terminal, rearm, retry, effect, or
+quarantine work prevents strategy activation instead of being skipped.
 
 ### 5. Connect an operator UI
 

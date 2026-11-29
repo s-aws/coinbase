@@ -3,14 +3,14 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.3 approved 2026-11-28; stages 5.4C.4-5.6 require separate approval |
+| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5-5.6 require separate approval |
 | Checklist or objective | Modular-monolith boundary checklist item 5 |
-| Last evidence review | 2026-11-28, factual-progress authority boundary reviewed after terminal follow-up checkpoint `1c0ff48b` |
-| Implementation | Stages 5.1-5.4C.3 implemented and validated; incomplete partial-fill strategy retired; durable terminal-follow-up checkpoint implemented separately; stages 5.4C.4-5.6 not started |
+| Last evidence review | 2026-11-28, Stage 5.4C.4 authoritative execution implementation reviewed against source, schema, tests, and Coinbase Advanced Trade REST fields |
+| Implementation | Stages 5.1-5.4C.4 implemented; incomplete partial-fill strategy retired; durable terminal-follow-up checkpoint implemented separately; stages 5.4C.5-5.6 not started |
 
 > This spec records the accepted item-5 design. Current behavior is established
-> only by the implementation mapping and tests below. Approval through 5.4C.3
-> does not authorize stages 5.4C.4-5.6. The separately approved durable
+> only by the implementation mapping and tests below. Approval through 5.4C.4
+> does not authorize stages 5.4C.5-5.6. The separately approved durable
 > follow-up-origination checkpoint is specified in
 > `TERMINAL_FOLLOW_UP_ORIGINATION.md`.
 
@@ -40,9 +40,10 @@ rules.
   authoritative dictionaries.
 - `OrderEngine` owns exchange event processing, fills, follow-ups, and
   parent/child execution behavior. Stages 5.3 and 5.4C.3 remove its dashboard,
-  integration-registry, and parent/lineage database-module capabilities. The
-  incomplete partial-fill strategy is now retired while compatibility
-  cumulative-observation accounting remains; hotpoint helpers and the external
+  integration-registry, and parent/lineage database-module capabilities. Stage
+  5.4C.4 replaces cumulative-observation fill decomposition with authoritative
+  REST execution convergence; the incomplete partial-fill strategy remains
+  retired. Hotpoint helpers and the external
   WebSocket implementation remain for later stages.
 - `RuntimeController.track_admitted_inflight` provides the atomic
   admission-and-registration boundary. Stage 5.2 routes all six supported
@@ -394,12 +395,10 @@ structural guard; plural audit history still contains both row types.
 
 #### 5.4C Authoritative-owner persistence ports
 
-Status: stages 5.4C.1-5.4C.3 implemented; stages 5.4C.4-5.4C.5 require
-separate operator approval. The prerequisite review retired the incomplete
-partial-fill strategy. The retained cumulative-progress path is now classified
-as compatibility behavior rather than factual fill accounting: it derives
-synthetic rows from eventually consistent order observations and cannot be
-moved unchanged behind a persistence port.
+Status: stages 5.4C.1-5.4C.4 implemented; stage 5.4C.5 requires separate
+operator approval. The prerequisite review retired the incomplete partial-fill
+strategy. Stage 5.4C.4 replaces, rather than ports, the invalid synthetic
+cumulative-progress path.
 
 Define narrow manager and engine persistence protocols, move their raw SQL and
 module-shaped database access behind the retained database implementation.
@@ -417,7 +416,7 @@ split the work by owner and failure policy:
 4. Replace the WebSocket-observation/authoritative-fill model, then move the
    resulting progress and audit persistence behind dedicated capabilities. Do
    not restore the retired strategy, preserve synthetic per-match assumptions,
-   or make their write ordering an accidental requirement.
+   or make their write ordering an accidental requirement. Implemented.
 5. Move optional hotpoint persistence behind its own capability and retire the
    remaining engine-to-database import debt.
 
@@ -490,18 +489,14 @@ tests with 17 skipped and 11 external tests deselected. Python compilation,
 parse findings, fatal errors, or mismatches.
 
 Partial-fill retirement prerequisite (2026-11-28): the incomplete Python
-follow-up strategy and its public configuration are removed. This includes its
+follow-up strategy and its public configuration were removed. This included its
 carry/minimum-size allocation state, child factory, parent policy column,
-strategy-specific events, UI/operator fields, and feature tests. The
-compatibility cumulative-delta tracker, synthetic fill-ledger write, match
-audit, and terminal progress cleanup remain. The `partial_fill_progress` name
-is retained temporarily for a reduced compatibility watermark and does not
-represent an active strategy.
-This prerequisite does not authorize stage 5.4C.4 or a replacement partial-fill
-feature. Terminal origination durability is now resolved by the separately
-approved `TERMINAL_FOLLOW_UP_ORIGINATION.md` design. Stage 5.4C.4 remains
-blocked on replacing the documented observation/fill conflation and its own
-reviewed plan and approval.
+strategy-specific events, UI/operator fields, and feature tests. At that
+checkpoint the compatibility cumulative-delta tracker, synthetic fill-ledger
+write, match audit, and terminal progress cleanup remained temporarily; Stage
+5.4C.4 now removes them. The prerequisite itself did not authorize either that
+stage or a replacement partial-fill feature. Terminal origination durability is
+specified separately in `TERMINAL_FOLLOW_UP_ORIGINATION.md`.
 Validation passed Python compilation, `git diff --check`, and the complete local
 non-external gate with 1,918 passed, 17 skipped, and 11 external tests
 deselected. Repository-graph build/check passed at 454 files, 8,760 symbols,
@@ -515,10 +510,10 @@ durable identity. The first final decision is immutable, while managed child,
 flat lineage, cancellation replacement-count consumption, and the decision
 commit in one PostgreSQL transaction. `ClaimLedger` remains only a disposable
 same-process guard. See `TERMINAL_FOLLOW_UP_ORIGINATION.md` for the reviewed
-failure, replay, and non-goal contract. This checkpoint does not authorize or
-implement factual-progress stage 5.4C.4.
+failure, replay, and non-goal contract. At that checkpoint factual-progress
+stage 5.4C.4 still required its own approval.
 
-##### 5.4C.4 Approved investigation boundary
+##### 5.4C.4 Authoritative execution reconciliation
 
 Advanced Trade user-channel order messages carry cumulative projections rather
 than individual fill identity. Delivery is not guaranteed, terminal status is
@@ -529,23 +524,48 @@ not depend on whether Coinbase includes recent terminal orders. Advanced Trade
 REST historical fills are the authoritative source for exact executions. FIX
 is unavailable to the operator and is not a proposed migration target.
 
-Current implementation evidence contradicts that boundary in three places:
-`OrderProgressTracker` names cumulative deltas as matches and prices them from
-the cumulative average, terminal routing immediately deletes the watermark,
-and `FillReconciler` requires one synthetic row per REST fill while refusing to
-import REST-only fills. The existing path also retains the separately recorded
-restart-field and memory-before-durability faults. Merely adding fields,
-transactions, or a persistence port is rejected because it would preserve an
-invalid fill decomposition.
+The implementation establishes these contracts:
 
-This investigation result is accepted design input, not implementation
-approval. A separately approved 5.4C.4 plan must cover observation merge and
-late-terminal semantics, idempotent REST fill import and retry/completeness
-evidence, transition of existing ledger/audit/progress tables, price-sensitive
-consumer barriers, restart and duplicate recovery, and integration with the
-immutable terminal-follow-up decision. It must keep `client_order_id` as the
-internal placement identity and confine exchange `order_id`, trade ID, and
-entry ID to exchange evidence and adapter boundaries.
+- `OrderExecutionObservation` rows are atomically appended to
+  `order_observation_audit` and merged into monotonic provisional fields in
+  `order_execution_state`. They never insert a fill or directly apply terminal
+  behavior. Accepted placement freezes internal/root/exchange identity,
+  product, side, and intended size.
+- `ExecutionReconciler` brackets a fully paginated order-filtered List Fills
+  read with two Get Order reads. A complete pass validates immutable identity,
+  page/cursor integrity, exact fill count and size, VWAP, commission, terminal
+  hold release, supported owned-limit sizing/trade type, and intended-size
+  bounds. Incomplete evidence retries; contradictory evidence quarantines and
+  requests a global pause.
+- `fill_ledger` contains only authoritative REST entries and uses unique
+  `exchange_entry_id` for idempotency. Reuse with changed immutable fields is a
+  contradiction. Fill insertion and reconciliation-state advancement share one
+  transaction; callbacks receive only committed rows.
+- A terminal summary is released only after two identical complete passes at
+  least two seconds apart. Exact status, fill/cancel handling, zero-fill rearm,
+  terminal follow-up, lot/event/fee consumers, and operator projection all wait
+  for this boundary. Recovered fills remain accounting-only and never replay
+  Hotpoint origination.
+- Durable pending/retry/stabilizing/quarantine/effect state is selected at
+  startup and by the due-work poller. Startup also selects local/exchange
+  status contradictions and fails closed on missing accepted identity,
+  unresolved rearm/effect work, or quarantine. The periodic drift auditor
+  routes owned contradictions into the same exact path; it does not repair
+  exchange-only orders.
+- The immutable terminal decision key remains
+  `(source placement client_order_id, FollowUpKind)`. Exact REST evidence adds
+  price, size, fee, and fill-set facts without changing ownership or replay
+  identity. Partial executions are factual accounting only; mid-order child
+  allocation remains a non-goal.
+- The cutover requires a fresh or operator-reset execution schema. Populated
+  synthetic ledger/progress data is not migrated. The reconciliation-disable
+  environment bypass is removed.
+
+The resulting boundary adds consumer-owned
+`ExecutionReconciliationPersistence` and `FillLedgerReader` protocols, removes
+the tracker/reconciler/post-fill compatibility modules, and leaves one exact
+behavior path. The executable dependency baseline is 10 reverse imports, zero
+runtime cycles, 26 broad capabilities, and six reflection signatures.
 
 ### 5.5 WebSocket factory
 

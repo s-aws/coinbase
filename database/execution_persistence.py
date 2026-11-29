@@ -7,11 +7,17 @@ operation retains the helper's existing cursor-lock and commit/rollback scope.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional
+from datetime import datetime
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from core.enums import TerminalFollowUpDecision
 from core.models import (
+    AuthoritativeExecutionSummary,
+    ExecutionObservationCommit,
+    ExecutionWorkItem,
     ManualMoveCommitResult,
+    OrderExecutionObservation,
+    ReconciliationPassCommit,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -514,7 +520,6 @@ class DatabaseOrderPersistenceAdapter:
             db_client=self._db_client
         )
         order_db.create_stealth_order_snapshots_table(db_client=self._db_client)
-        order_db.create_partial_fill_progress_table(db_client=self._db_client)
 
     def append_order_event(
         self,
@@ -613,37 +618,140 @@ class DatabaseOrderPersistenceAdapter:
     def ensure_fill_ledger(self) -> None:
         order_db.create_fill_ledger_table(db_client=self._db_client)
 
-    def append_fill_record(
+    def record_accepted_execution(
         self,
         *,
-        derived_trade_key: str,
-        instrument: str,
+        client_order_id: str,
+        root_client_order_id: str,
+        exchange_order_id: str,
+        product_id: str,
         side: str,
-        quantity: float,
-        price: float,
-        timestamp: Any,
-        fees: float,
-        commission_percentage: float,
-        client_order_id: Optional[str],
-        exchange_trade_id: Optional[str],
-        exchange_entry_id: Optional[str],
-        reconciliation_status: str,
-    ) -> Optional[int]:
-        return order_db.insert_fill_record(
-            derived_trade_key=derived_trade_key,
-            instrument=instrument,
-            side=side,
-            quantity=quantity,
-            price=price,
-            timestamp=timestamp,
-            fees=fees,
-            commission_percentage=commission_percentage,
+        intended_size: Any,
+    ) -> bool:
+        return order_db.record_accepted_execution(
             client_order_id=client_order_id,
-            exchange_trade_id=exchange_trade_id,
-            exchange_entry_id=exchange_entry_id,
-            reconciliation_status=reconciliation_status,
+            root_client_order_id=root_client_order_id,
+            exchange_order_id=exchange_order_id,
+            product_id=product_id,
+            side=side,
+            intended_size=intended_size,
             db_client=self._db_client,
-            raise_on_error=True,
+        )
+
+    def merge_order_execution_observation(
+        self,
+        observation: OrderExecutionObservation,
+    ) -> ExecutionObservationCommit:
+        return order_db.merge_order_execution_observation(
+            observation,
+            db_client=self._db_client,
+        )
+
+    def request_execution_reconciliation(
+        self,
+        client_order_id: str,
+        *,
+        reason: str,
+    ) -> bool:
+        return order_db.request_execution_reconciliation(
+            client_order_id,
+            reason=reason,
+            db_client=self._db_client,
+        )
+
+    def get_execution_work_item(
+        self,
+        client_order_id: str,
+    ) -> Optional[ExecutionWorkItem]:
+        return order_db.get_execution_work_item(
+            client_order_id,
+            db_client=self._db_client,
+        )
+
+    def list_strict_startup_execution_work(
+        self,
+        exchange_open_client_order_ids: Sequence[str],
+    ) -> List[ExecutionWorkItem]:
+        return order_db.list_strict_startup_execution_work(
+            exchange_open_client_order_ids,
+            db_client=self._db_client,
+        )
+
+    def list_due_execution_work(
+        self,
+        *,
+        now: datetime,
+        limit: int,
+    ) -> List[ExecutionWorkItem]:
+        return order_db.list_due_execution_work(
+            now=now,
+            limit=limit,
+            db_client=self._db_client,
+        )
+
+    def find_client_order_id_by_exchange_order_id(
+        self,
+        exchange_order_id: str,
+    ) -> Optional[str]:
+        return order_db.find_client_order_id_by_exchange_order_id(
+            exchange_order_id,
+            db_client=self._db_client,
+        )
+
+    def record_execution_reconciliation_pass(
+        self,
+        *,
+        work_item: ExecutionWorkItem,
+        summary: AuthoritativeExecutionSummary,
+        complete_signature: str,
+        observed_at: datetime,
+        minimum_stable_seconds: float,
+    ) -> ReconciliationPassCommit:
+        return order_db.record_execution_reconciliation_pass(
+            work_item=work_item,
+            summary=summary,
+            complete_signature=complete_signature,
+            observed_at=observed_at,
+            minimum_stable_seconds=minimum_stable_seconds,
+            db_client=self._db_client,
+        )
+
+    def mark_execution_reconciliation_retry(
+        self,
+        client_order_id: str,
+        *,
+        error: str,
+        next_attempt_at: datetime,
+    ) -> bool:
+        return order_db.mark_execution_reconciliation_retry(
+            client_order_id,
+            error=error,
+            next_attempt_at=next_attempt_at,
+            db_client=self._db_client,
+        )
+
+    def mark_execution_quarantined(
+        self,
+        client_order_id: str,
+        *,
+        reason: str,
+    ) -> bool:
+        return order_db.mark_execution_quarantined(
+            client_order_id,
+            reason=reason,
+            db_client=self._db_client,
+        )
+
+    def mark_execution_effect_applied(
+        self,
+        client_order_id: str,
+        *,
+        fill_set_digest: str,
+    ) -> bool:
+        return order_db.mark_execution_effect_applied(
+            client_order_id,
+            fill_set_digest=fill_set_digest,
+            db_client=self._db_client,
         )
 
     def list_fills_by_instrument(
@@ -657,12 +765,12 @@ class DatabaseOrderPersistenceAdapter:
             db_client=self._db_client,
         )
 
-    def find_fill_by_derived_trade_key(
+    def find_fill_by_exchange_entry_id(
         self,
-        derived_trade_key: str,
+        exchange_entry_id: str,
     ) -> Optional[Dict[str, Any]]:
-        return order_db.get_fill_by_derived_trade_key(
-            derived_trade_key,
+        return order_db.get_fill_by_exchange_entry_id(
+            exchange_entry_id,
             db_client=self._db_client,
         )
 

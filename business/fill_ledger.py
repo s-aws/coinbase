@@ -1,388 +1,167 @@
-"""
-Fill Ledger - Immutable record of all fills for lot tracking and position reconstruction.
+"""Read models for the append-only authoritative execution ledger.
 
-This module maintains an append-only ledger of all fills, serving as the source of truth
-for position lot derivation and profit target calculations.
-
-The fill ledger enables:
-- Reconstruction of position lots at any historical point
-- Accurate fee tracking per lot
-- P&L computation and reporting
-- Audit trail for all fills
-
-Architecture:
-- FillLedger (dataclass): Immutable fill record
-- FillLedgerRepository: Data access layer
-- Database: fill_ledger table (append-only)
-
-Example:
-    >>> from business.fill_ledger import FillLedger, FillLedgerRepository
-    >>> from core.constants import get_local_now
-    >>>
-    >>> repo = FillLedgerRepository(fill_persistence)
-    >>> fill = FillLedger(
-    ...     trade_id='trade-001',
-    ...     instrument='BTC-USDC',
-    ...     side='BUY',
-    ...     quantity=0.25,
-    ...     price=42000.0,
-    ...     timestamp=get_local_now(),
-    ...     fees=1.25,
-    ...     client_order_id='client-order-123',
-    ... )
-    >>> repo.append_fill(fill)
-    True
+Only Coinbase Advanced Trade REST historical-fill entries are stored. WebSocket
+order observations never construct a :class:`FillLedger` row.
 """
 
-from dataclasses import dataclass, field
-from typing import Optional, Dict, Any, List
+from __future__ import annotations
+
+from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
+from typing import Any, Dict, List, Optional
+
 from core.enums import OrderSide
-from core.execution_ports import FillLedgerPersistence
+from core.execution_ports import FillLedgerReader
 from logging_service import get_logger
+
 
 logger = get_logger("FillLedger")
 
-@dataclass
+
+def _decimal(value: Any) -> Decimal:
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(value))
+
+
+@dataclass(frozen=True, slots=True)
 class FillLedger:
-    """Immutable record of a single derived match.
+    """One exact, immutable Coinbase REST fill entry."""
 
-    A "derived match" is one per-match cumulative-counter delta we observed on
-    the WS user channel. The synthetic ``derived_trade_key`` is our
-    idempotency key; the optional ``exchange_trade_id`` is the authoritative
-    REST-confirmed identifier (populated later by the reconciler, not at
-    insert time).
-
-    Attributes:
-        derived_trade_key:    Synthetic UUID5 of (client_order_id, cumulative).
-        exchange_trade_id:    Authoritative trade id from REST historical/fills.
-        exchange_entry_id:    Authoritative entry id from REST historical/fills.
-        instrument:           Trading pair (e.g., 'BTC-USDC')
-        side:                 BUY or SELL
-        quantity:             Amount filled in this match
-        price:                Per-match price
-        timestamp:            When the fill occurred (datetime)
-        fees:                 Fees attributable to this match
-        commission_percentage: Commission rate applied
-        order_side:           OrderSide enum mirror of ``side``
-        client_order_id:      Originating order's ``client_order_id``
-        product_id:           Product id (often == instrument)
-        average_price:        VWAP across this match (single price for one match)
-        reconciliation_status: 'WS_DERIVED' | 'RECONCILED' | 'MISMATCH'
-    """
-
-    derived_trade_key: str
+    exchange_entry_id: str
+    exchange_trade_id: str
+    exchange_order_id: str
+    client_order_id: str
+    root_client_order_id: str
     instrument: str
     side: str
-    quantity: float
-    price: float
+    quantity: Decimal
+    price: Decimal
     timestamp: datetime
-    fees: float = 0.0
-    commission_percentage: float = 0.0
-    order_side: Optional[OrderSide] = None
-    client_order_id: Optional[str] = None
-    product_id: Optional[str] = None
-    average_price: Optional[float] = None
-    exchange_trade_id: Optional[str] = None
-    exchange_entry_id: Optional[str] = None
-    reconciliation_status: str = "WS_DERIVED"
+    fees: Decimal
+    liquidity_indicator: Optional[str] = None
+    size_in_quote: bool = False
 
-    # Metadata
-    created_at: datetime = field(default_factory=lambda: datetime.utcnow())
+    @property
+    def order_side(self) -> OrderSide:
+        return OrderSide(self.side)
+
+    @property
+    def product_id(self) -> str:
+        return self.instrument
+
+    @property
+    def average_price(self) -> Decimal:
+        return self.price
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> 'FillLedger':
-        """Create FillLedger from dictionary (e.g., database row or API response).
-
-        Accepts both the new ``derived_trade_key`` and legacy ``trade_id`` keys
-        so callers mid-migration keep working until they are updated.
-        """
-        from calculation.formatter import safe_float
-        from core.constants import get_local_now
-
-        timestamp = data.get('timestamp')
+    def from_dict(cls, data: Dict[str, Any]) -> "FillLedger":
+        timestamp = data.get("trade_time") or data.get("timestamp")
         if isinstance(timestamp, str):
-            timestamp = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
-        elif timestamp is None:
-            timestamp = get_local_now()
-
-        side = data.get('side', '').upper()
-        order_side = OrderSide.BUY if side == 'BUY' else OrderSide.SELL if side == 'SELL' else None
-
+            timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if not isinstance(timestamp, datetime):
+            raise ValueError("fill ledger row is missing trade_time")
         return cls(
-            derived_trade_key=data.get('derived_trade_key') or data.get('trade_id'),
-            instrument=data.get('instrument', data.get('product_id')),
-            side=side,
-            quantity=safe_float(data.get('quantity'), 0.0),
-            price=safe_float(data.get('price'), 0.0),
+            exchange_entry_id=str(data["exchange_entry_id"]),
+            exchange_trade_id=str(data["exchange_trade_id"]),
+            exchange_order_id=str(data["exchange_order_id"]),
+            client_order_id=str(data["client_order_id"]),
+            root_client_order_id=str(data["root_client_order_id"]),
+            instrument=str(data.get("instrument") or data["product_id"]),
+            side=OrderSide(str(data["side"]).upper()).value,
+            quantity=_decimal(data["quantity"]),
+            price=_decimal(data["price"]),
             timestamp=timestamp,
-            fees=safe_float(data.get('fees'), 0.0),
-            commission_percentage=safe_float(data.get('commission_percentage'), 0.0),
-            order_side=order_side,
-            client_order_id=data.get('client_order_id'),
-            product_id=data.get('product_id'),
-            average_price=safe_float(data.get('average_price'), None) or safe_float(data.get('price'), 0.0),
-            exchange_trade_id=data.get('exchange_trade_id'),
-            exchange_entry_id=data.get('exchange_entry_id'),
-            reconciliation_status=data.get('reconciliation_status') or "WS_DERIVED",
-            created_at=timestamp if timestamp else get_local_now(),
+            fees=_decimal(data.get("fees") or 0),
+            liquidity_indicator=(
+                str(data["liquidity_indicator"])
+                if data.get("liquidity_indicator") is not None
+                else None
+            ),
+            size_in_quote=bool(data.get("size_in_quote", False)),
         )
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary for database storage."""
         return {
-            'derived_trade_key': self.derived_trade_key,
-            'exchange_trade_id': self.exchange_trade_id,
-            'exchange_entry_id': self.exchange_entry_id,
-            'instrument': self.instrument,
-            'side': self.side,
-            'quantity': self.quantity,
-            'price': self.price,
-            'timestamp': self.timestamp.isoformat() if isinstance(self.timestamp, datetime) else self.timestamp,
-            'fees': self.fees,
-            'commission_percentage': self.commission_percentage,
-            'order_side': self.order_side.name if self.order_side else self.side,
-            'client_order_id': self.client_order_id,
-            'product_id': self.product_id,
-            'average_price': self.average_price,
-            'reconciliation_status': self.reconciliation_status,
-            'created_at': self.created_at.isoformat() if isinstance(self.created_at, datetime) else self.created_at
+            "exchange_entry_id": self.exchange_entry_id,
+            "exchange_trade_id": self.exchange_trade_id,
+            "exchange_order_id": self.exchange_order_id,
+            "client_order_id": self.client_order_id,
+            "root_client_order_id": self.root_client_order_id,
+            "instrument": self.instrument,
+            "side": self.side,
+            "quantity": str(self.quantity),
+            "price": str(self.price),
+            "trade_time": self.timestamp.isoformat(),
+            "fees": str(self.fees),
+            "liquidity_indicator": self.liquidity_indicator,
+            "size_in_quote": self.size_in_quote,
         }
 
 
 class FillLedgerRepository:
-    """Repository for fill ledger operations - data access abstraction."""
-    
-    def __init__(self, persistence: FillLedgerPersistence):
-        """Initialize with the consumer-owned persistence capability.
-        
-        Args:
-            persistence: Narrow fill-ledger persistence implementation.
-        """
+    """Read-only exact-fill repository used for lot reconstruction."""
+
+    def __init__(self, persistence: FillLedgerReader):
         if persistence is None:
-            raise ValueError(
-                "FillLedgerRepository requires explicit fill-ledger persistence"
-            )
+            raise ValueError("FillLedgerRepository requires explicit persistence")
         self.persistence = persistence
-        self._ensure_table_exists()
-    
-    def _ensure_table_exists(self) -> None:
-        """Ensure fill_ledger table exists by calling database function."""
-        try:
-            self.persistence.ensure_fill_ledger()
-            logger.info("Fill ledger table ready")
-        except Exception as e:
-            logger.error(f"Failed to create fill_ledger table: {type(e).__name__}: {e}")
-    
-    def append_fill(self, fill: FillLedger) -> bool:
-        """Append a derived match to the immutable ledger.
+        self.persistence.ensure_fill_ledger()
 
-        Idempotent: re-inserting an existing ``derived_trade_key`` is a no-op
-        thanks to the UNIQUE constraint on the column.
-
-        Args:
-            fill: FillLedger record to append
-
-        Returns:
-            True on a successful new insert (or accepted duplicate), False on
-            unexpected error.
-        """
-        try:
-            inserted_id = self.persistence.append_fill_record(
-                derived_trade_key=fill.derived_trade_key,
-                exchange_trade_id=fill.exchange_trade_id,
-                exchange_entry_id=fill.exchange_entry_id,
-                instrument=fill.instrument,
-                side=fill.side,
-                quantity=fill.quantity,
-                price=fill.price,
-                timestamp=fill.timestamp,
-                fees=fill.fees,
-                commission_percentage=fill.commission_percentage,
-                client_order_id=fill.client_order_id,
-                reconciliation_status=fill.reconciliation_status,
-            )
-
-            if inserted_id is not None:
-                logger.info(
-                    f"[LOT-TRACK] Fill appended to ledger: "
-                    f"derived_trade_key={fill.derived_trade_key}, "
-                    f"instrument={fill.instrument}, "
-                    f"{fill.side} {fill.quantity} @ {fill.price}, fees={fill.fees}"
-                )
-                return True
-            # Duplicate insert is a normal outcome (idempotent re-process).
-            logger.debug(
-                f"[LOT-TRACK] Fill already present (idempotent skip): "
-                f"derived_trade_key={fill.derived_trade_key}"
-            )
-            return True
-
-        except Exception as e:
-            logger.error(
-                f"✗ Error appending fill {fill.derived_trade_key}: "
-                f"{type(e).__name__}: {e}"
-            )
-            return False
-
-    def append_derived_fill(self, delta) -> bool:
-        """Append one fill row derived from an :class:`OrderSnapshotDelta`.
-
-        This is the canonical entry point used by the live order pipeline.
-        ``append_fill`` remains supported for callers that already construct
-        a ``FillLedger`` directly (tests, post-fill hook) but new code should
-        prefer this method so that the WS-derived idempotency key
-        (``derived_trade_key``) and ``WS_DERIVED`` reconciliation status are
-        applied uniformly.
-
-        Args:
-            delta: An ``OrderSnapshotDelta`` from
-                ``business.order_progress.OrderProgressTracker.ingest``.
-                Must satisfy ``delta.is_new_match`` (the caller is responsible
-                for the early-out on no-op snapshots).
-
-        Returns:
-            True on success or accepted duplicate, False on unexpected error.
-        """
-        if delta is None:
-            logger.error("[LOT-TRACK] append_derived_fill called with None delta")
-            return False
-        if not getattr(delta, "is_new_match", False):
-            # Not a real per-match advance — nothing to append. Treat as a no-op
-            # success so callers don't need a second guard.
-            logger.debug(
-                f"[LOT-TRACK] Skipping append_derived_fill (no size delta): "
-                f"coid={delta.client_order_id}"
-            )
-            return True
-
-        fill = FillLedger(
-            derived_trade_key=delta.derived_trade_key,
-            instrument=delta.product_id,
-            side=delta.side,
-            quantity=delta.size_delta,
-            price=delta.derived_price,
-            timestamp=delta.observed_at,
-            fees=delta.fee_delta,
-            commission_percentage=0.0,
-            order_side=OrderSide[delta.side] if delta.side in OrderSide.__members__ else None,
-            client_order_id=delta.client_order_id,
-            product_id=delta.product_id,
-            average_price=delta.derived_price,
-            exchange_trade_id=None,
-            exchange_entry_id=None,
-            reconciliation_status="WS_DERIVED",
-        )
-        return self.append_fill(fill)
+    @staticmethod
+    def _rows_to_fills(rows: List[Dict[str, Any]]) -> List[FillLedger]:
+        return [FillLedger.from_dict(row) for row in rows]
 
     def get_fills_by_instrument(self, instrument: str) -> List[FillLedger]:
-        """Get all fills for an instrument in chronological order.
-        
-        Args:
-            instrument: Trading pair (e.g., 'BTC-USDC')
-        
-        Returns:
-            List of FillLedger records ordered by timestamp
-        """
         try:
-            results = self.persistence.list_fills_by_instrument(instrument)
-            
-            fills = []
-            for row in results:
-                fill = FillLedger.from_dict(row)
-                fills.append(fill)
-            
-            if fills:
-                logger.info(f"[LOT-TRACK] Retrieved {len(fills)} fills for {instrument}")
-            return fills
-            
-        except Exception as e:
-            logger.error(f"✗ Error fetching fills for {instrument}: {type(e).__name__}: {e}")
-            return []
-    
-    def get_fills_by_product(self, product_id: str, side: Optional[str] = None) -> List[FillLedger]:
-        """Get fills by product ID, optionally filtered by side.
-        
-        Args:
-            product_id: Product ID (e.g., 'BTC-USDC')
-            side: Optional side filter ('BUY' or 'SELL')
-        
-        Returns:
-            List of FillLedger records ordered by timestamp
-        """
-        try:
-            results = self.persistence.list_fills_by_instrument(
-                product_id,
-                side=side.upper() if side else None,
+            return self._rows_to_fills(
+                self.persistence.list_fills_by_instrument(instrument)
             )
-            
-            fills = [FillLedger.from_dict(row) for row in results]
-            if fills:
-                logger.info(f"[LOT-TRACK] Retrieved {len(fills)} fills for {product_id}")
-            return fills
-            
-        except Exception as e:
-            logger.error(f"[LOT-TRACK] Error fetching fills for {product_id}: {type(e).__name__}: {e}")
+        except Exception as exc:
+            logger.error(
+                "Exact fills unavailable for %s: %s: %s",
+                instrument,
+                type(exc).__name__,
+                exc,
+            )
             return []
-    
-    def get_fill_by_trade_id(self, trade_id: str) -> Optional[FillLedger]:
-        """Get a specific fill by its derived trade key.
 
-        The argument name is kept as ``trade_id`` for backward compatibility
-        with existing callers, but it queries the new ``derived_trade_key``
-        column.
-
-        Args:
-            trade_id: Derived trade key (UUID) of the fill
-
-        Returns:
-            FillLedger record or None if not found
-        """
+    def get_fills_by_product(
+        self,
+        product_id: str,
+        side: Optional[str] = None,
+    ) -> List[FillLedger]:
         try:
-            result = self.persistence.find_fill_by_derived_trade_key(trade_id)
-            if result:
-                return FillLedger.from_dict(result)
-            return None
-            
-        except Exception as e:
-            logger.error(f"✗ Error fetching fill {trade_id}: {type(e).__name__}: {e}")
-            return None
-    
+            return self._rows_to_fills(
+                self.persistence.list_fills_by_instrument(
+                    product_id,
+                    side=OrderSide(side.upper()).value if side else None,
+                )
+            )
+        except Exception as exc:
+            logger.error(
+                "Exact fills unavailable for %s: %s: %s",
+                product_id,
+                type(exc).__name__,
+                exc,
+            )
+            return []
+
+    def get_fill_by_entry_id(self, exchange_entry_id: str) -> Optional[FillLedger]:
+        row = self.persistence.find_fill_by_exchange_entry_id(exchange_entry_id)
+        return FillLedger.from_dict(row) if row else None
+
     def get_fills_by_order(self, client_order_id: str) -> List[FillLedger]:
-        """Get all fills generated by a specific order.
-        
-        Args:
-            client_order_id: Client order ID
-        
-        Returns:
-            List of FillLedger records ordered by timestamp
-        """
-        try:
-            results = self.persistence.list_fills_by_order(client_order_id)
-            fills = [FillLedger.from_dict(row) for row in results]
-            
-            return fills
-            
-        except Exception as e:
-            logger.error(f"✗ Error fetching fills for order {client_order_id}: {type(e).__name__}: {e}")
-            return []
-    
-    def get_fills_since(self, instrument: str, since: datetime) -> List[FillLedger]:
-        """Get fills for an instrument since a specific time.
-        
-        Args:
-            instrument: Trading pair
-            since: Datetime to query from
-        
-        Returns:
-            List of FillLedger records ordered by timestamp
-        """
-        try:
-            results = self.persistence.list_fills_since(instrument, since)
-            fills = [FillLedger.from_dict(row) for row in results]
-            
-            return fills
-            
-        except Exception as e:
-            logger.error(f"✗ Error fetching fills since {since}: {type(e).__name__}: {e}")
-            return []
+        return self._rows_to_fills(
+            self.persistence.list_fills_by_order(client_order_id)
+        )
+
+    def get_fills_since(
+        self,
+        instrument: str,
+        since: datetime,
+    ) -> List[FillLedger]:
+        return self._rows_to_fills(
+            self.persistence.list_fills_since(instrument, since)
+        )

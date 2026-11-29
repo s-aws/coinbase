@@ -275,16 +275,20 @@ class OrderEventStreamPublisher:
 
         return _hook
 
-    def _post_fill_hook(self, fill_data: Dict[str, Any], trade_id: str) -> None:
-        key = f"fill:{trade_id}"
+    def _post_fill_hook(
+        self,
+        fill_data: Dict[str, Any],
+        exchange_entry_id: str,
+    ) -> None:
+        key = f"fill:{exchange_entry_id}"
         payload = dict(fill_data)
-        payload["trade_id"] = trade_id
+        payload["exchange_entry_id"] = exchange_entry_id
         self.publish_event(
             event_type=EventStreamType.FILL_RECORDED.value,
-            source_channel=EventSourceChannel.FILL_HOOK.value,
+            source_channel=EventSourceChannel.REST_FILL.value,
             payload=payload,
             idempotency_key=key,
-            status_to=OrderStatus.FILLED.value,
+            status_to=None,
         )
 
     def _post_submission_hook(self, order: Dict[str, Any], result: Any) -> None:

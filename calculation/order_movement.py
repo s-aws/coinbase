@@ -35,6 +35,9 @@ def calculate_new_order_move_from_snapshot(
     snapshot: Mapping[str, Any],
     order_id: str,
     target_movement: Optional[Mapping[str, Any]] = None,
+    *,
+    authoritative_size: Optional[float] = None,
+    authoritative_price: Optional[float] = None,
 ) -> dict[str, Any]:
     """Calculate a follow-up template from an isolated orderbook snapshot."""
 
@@ -68,10 +71,18 @@ def calculate_new_order_move_from_snapshot(
         order_side = ORDER_SIDE_SWITCH[order_side]
     if order_status == OrderStatus.CANCELLED.value:
         order_size = safe_float(order.get("leaves_quantity"), default=0.0)
+    if authoritative_size is not None:
+        order_size = safe_float(authoritative_size, default=0.0)
 
-    limit_price = safe_float(order.get("limit_price"), default=0.0)
+    limit_price = safe_float(
+        order.get("limit_price", order.get("price")),
+        default=0.0,
+    )
     average_price = safe_float(order.get("avg_price"), default=0.0)
-    if limit_price > 0:
+    exact_price = safe_float(authoritative_price, default=0.0)
+    if exact_price > 0:
+        order_price = exact_price
+    elif limit_price > 0:
         order_price = limit_price
     elif average_price > 0:
         order_price = average_price

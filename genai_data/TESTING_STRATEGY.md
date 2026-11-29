@@ -26,7 +26,7 @@ repository does not provide a parallel test runner.
 
 ## Current Inventory (2026-11-28)
 
-- `tests/unit/`: 41 test files
+- `tests/unit/`: 37 test files
 - `tests/integration/`: 7 test files
 - `tests/regression/`: 83 test files
 - `tests/e2e/`: 2 test files
@@ -43,7 +43,7 @@ Fast, isolated behavior verification.
 Examples:
 - orderbook and claim-ledger behavior
 - fee/profit/size calculations
-- fill reconciler matching logic
+- exact fill-ledger reads and event-stream projection
 - stealth policy normalization
 - bridge cleanup retry after bounded scheduler joins or stop exceptions
 
@@ -90,7 +90,8 @@ Examples include:
   correlation; response-first bootstrap notification gating, catch-up, failure
   retention, and bootstrap-free health reads; current notification-builder
   conformance; browser cutover; and backup-version contracts
-- missed-fill reconciliation behavior
+- provisional-observation merge, exact REST paging/convergence, retry,
+  quarantine, restart recovery, and terminal consumer barriers
 - fresh-database enforcement, release validation, foreground paused deployment,
   and authoritative dashboard-health contracts
 - source-only modular-monolith enforcement for module classification, allowed

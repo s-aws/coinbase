@@ -1,4 +1,4 @@
-﻿"""Regression: order_parent row must exist BEFORE _process_ws_order_delta.
+﻿"""Regression: order_parent must exist before execution observation storage.
 
 Bug seen 2026-04-28 (production logs):
 
@@ -9,16 +9,16 @@ Bug seen 2026-04-28 (production logs):
     DETAIL: Key (client_order_id)=(8f81799f-...) is not present in table
         "order_parent".
 
-For an externally-placed order arriving on the WS user channel, the parent
-row was created LATE â€” only after the FILLED/CANCELLED routing inside
-``handle_filled_order`` / ``handle_cancelled_order``. The watermark write
-in ``_process_ws_order_delta`` ran first, hit the FK, and the order's
-fills (already in ``fill_ledger``) were left without a watermark row.
+For an externally placed order arriving on the WS user channel, the parent row
+was historically created only after terminal routing. The former progress write
+ran first and hit the FK. The exact model still requires the same ordering:
+`order_execution_state` and `order_observation_audit` reference
+`order_parent`, so parent assurance must precede observation persistence.
 
 Contract pinned by this module:
 
   1. ``process_user_order`` must call ``_ensure_order_parent_row_exists``
-     BEFORE ``_process_ws_order_delta``.
+     before ``_record_execution_observation``.
   2. ``_ensure_order_parent_row_exists`` is idempotent â€” already-tracked
      orders see no extra DB inserts.
   3. ``_is_external_order`` continues to return True for orders that
@@ -76,7 +76,7 @@ def _build_engine():
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=db_module,
-        fill_ledger_persistence=Mock(),
+        execution_reconciliation_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
         terminal_follow_up_persistence=Mock(),
@@ -96,8 +96,8 @@ def _build_engine():
 
 
 @pytest.mark.regression
-def test_parent_row_is_created_before_ws_order_delta_processing():
-    """Pin call order: ensure runs before delta processing.
+def test_parent_row_is_created_before_ws_observation_persistence():
+    """Pin call order: ensure runs before durable observation merge.
 
     Without the hoist, ``_process_ws_order_delta`` would run first against a
     COID with no ``order_parent`` row and produce the FK violation observed
@@ -108,26 +108,26 @@ def test_parent_row_is_created_before_ws_order_delta_processing():
     call_order: list[str] = []
 
     real_ensure = engine._ensure_order_parent_row_exists
-    real_delta = engine._process_ws_order_delta
+    real_observation = engine._record_execution_observation
 
     def spy_ensure(order):
         call_order.append("ensure_parent")
         return real_ensure(order)
 
-    def spy_delta(order):
-        call_order.append("process_delta")
-        # By the time we reach delta processing, the parent row MUST be
+    def spy_observation(order, metadata, **kwargs):
+        call_order.append("persist_observation")
+        # By the time we reach observation persistence, the parent row MUST be
         # present in the in-memory cache (the FK precondition).
         coid = order.get("client_order_id")
         assert coid in engine.orderbook.parent_order_ids, (
             f"FK precondition violated: {coid} reached "
-            f"_process_ws_order_delta without an order_parent row in cache. "
+            f"observation persistence without an order_parent row in cache. "
             f"This is the 2026-04-28 bug."
         )
-        return real_delta(order)
+        return real_observation(order, metadata, **kwargs)
 
     engine._ensure_order_parent_row_exists = spy_ensure
-    engine._process_ws_order_delta = spy_delta
+    engine._record_execution_observation = spy_observation
 
     external_order = {
         "client_order_id": "8f81799f-48da-477d-9f1f-322f89211a90",
@@ -144,8 +144,10 @@ def test_parent_row_is_created_before_ws_order_delta_processing():
     engine.process_user_order(external_order)
 
     assert call_order, "neither hook fired"
-    assert call_order.index("ensure_parent") < call_order.index("process_delta"), (
-        f"ensure_parent must run before process_delta; got {call_order}"
+    assert call_order.index("ensure_parent") < call_order.index(
+        "persist_observation"
+    ), (
+        f"ensure_parent must run before persist_observation; got {call_order}"
     )
     engine.parent_persistence.insert_order_parent.assert_called_once()
     assert (

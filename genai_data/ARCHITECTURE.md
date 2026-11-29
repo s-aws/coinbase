@@ -84,17 +84,19 @@ existing registries, including best-effort stealth lifecycle auditing.
   projection failures are logged and cannot rewrite the terminal response.
 2. **Domain Layer**
 - `OrderEngine` handles flat parent/child cache hydration, placement-to-execution
-  status projection, terminal follow-up creation, compatibility cumulative
-  order progress, and ownership classification. Runtime/operator publication goes through its injected
-  projection sink rather than a reverse import of `dashboard_server.py`.
+  status projection, authoritative execution effects, terminal follow-up
+  creation, and ownership classification. Runtime/operator publication goes
+  through its injected projection sink rather than a reverse import of
+  `dashboard_server.py`.
 - `StealthOrderManager` handles stealth creation, condition checks, reveal, repricing/rearm, manual Rehide, intentional cancellation, and move-revealed execution.
 
 3. **Persistence Layer**
 - `database/order.py` owns canonical table definitions, forward migrations,
   and the trading write/read API.
 - `database/execution_persistence.py` is the concrete execution adapter. The
-  manager consumes its typed stealth-state and parent-row capabilities and
-  never imports database helpers or stores a raw database client.
+  manager and engine consume typed stealth, parent, exact-execution, ledger,
+  and audit capabilities and never import database helpers or store a raw
+  database client.
 - Database-backed order records are the durable authority. `OrderEngine` and
   `StealthOrderManager` hold working execution state; dashboard payloads,
   event-stream rows, and lifecycle audit markers are projections and must not
@@ -234,20 +236,20 @@ reveal decisions. The dashboard may answer queries/admin commands while
 startup continues, but every configured originating message is rejected as
 `STARTING`.
 
-After startup exchange/local reconciliation succeeds,
+After startup exchange/local and exact-execution reconciliation succeeds,
 `activate_decisions()` builds every active order's derived schedule and starts
-one event/deadline worker. An incomplete hydration or failed schedule build
-always blocks engine startup. Unavailable startup reconciliation also blocks
-it unless the operator explicitly set `DISABLE_RECONCILER`; that flag bypasses
-reconciliation only. Periodic reconciliation starts next, followed by
+one event/deadline worker. An incomplete hydration, unresolved exact execution,
+quarantine, pending terminal/rearm effect, or failed schedule build blocks
+engine startup. Reconciliation has no environment bypass. Periodic drift and
+durable exact-work recovery start next, followed by
 `OrderEngine.start_background_threads()`. Only after that method returns does
 the `run_forever()` readiness callback call `RuntimeController.complete_startup()`
 and publish `PAUSED` by default, or `RUNNING` when startup pause was explicitly
 disabled. This boundary proves that every required, non-fail-soft
 `Thread.start()` call and
 the synchronous initial fee-refresh attempt returned. It does not prove that
-the fail-soft market-tick/hotpoint workers started, that parent/child or legacy
-compatibility-progress hydration completed without a swallowed error, that either
+the fail-soft market-tick/hotpoint workers started, that parent/child hydration
+completed without a swallowed error, that either
 filtered fee request succeeded, that websocket connection/subscription
 completed, that a first Coinbase snapshot arrived, or that metrics warm-load
 finished.
@@ -419,36 +421,33 @@ pause either wins first or the already-admitted action drains as existing work.
    terminating page, a sequence discontinuity, channel or dispatcher queue
    overflow, conflicting duplicate, or malformed known payload moves the
    generation to `DESYNCHRONIZED` and requests reconnect.
-3. A completed bootstrap performs exactly one drift comparison and one
-   in-memory hydration. Bootstrap rows never enter DB/fill/follow-up lifecycle
-   processing. Positions are reduced independently and cannot change the order
-   bootstrap phase when no `orders` member is present.
+3. A completed bootstrap performs one drift comparison and in-memory
+   hydration. Snapshot order rows are also persisted as provisional execution
+   observations; they never become fills or directly originate follow-ups.
+   Positions are reduced independently and cannot change the order bootstrap
+   phase when no `orders` member is present.
 4. Post-bootstrap `update` and `patch` rows are validated as complete canonical
    lifecycle snapshots, then all rows from the complete envelope are admitted
    atomically, keyed by `client_order_id`, and routed exactly once through
    `process_user_order`.
-5. `process_user_order` normalizes payload and resolves ownership. Parent-row
-   existence is ensured before delta persistence paths.
-6. `OrderProgressTracker` computes compatibility deltas from cumulative order
-   observations. Delta fan-out:
-- synthetic `fill_ledger` append (`WS_DERIVED` rows) through the injected
-  persistence port
-- `order_match_audit` append
-- compatibility progress-watermark persistence
-7. `FILLED`/`CANCELLED` use their canonical handlers. `EXPIRED` is terminal
-   cleanup only: exact status persistence/dashboard publication, progress
-   finalization, and in-memory eviction without filled/cancelled replacement
-   handling.
-8. Dashboard state/log broadcast updates.
+5. `process_user_order` normalizes payload, resolves ownership, ensures the
+   parent row, and atomically appends the raw observation while advancing only
+   monotonic provisional high-watermarks in `order_execution_state`.
+6. A cumulative advance or terminal observation durably requests exact work.
+   The keyed WebSocket FIFO does not block on REST; `ExecutionReconciler`
+   coalesces work by `client_order_id`.
+7. Nonterminal WebSocket status may update the working projection. Terminal
+   status is logged and retained as evidence only; no terminal persistence,
+   eviction, rearm, fill hook, or follow-up runs from that row.
+8. After authoritative REST convergence, the engine projects exact status,
+   size, price, fees, cancellation/rearm, and terminal effects through the
+   single canonical handlers.
 
-The WebSocket path above is current implementation evidence, not an
-authoritative fill model. User-channel rows are eventually consistent order
-projections, terminal status is not an end-of-stream barrier, and snapshots
-cannot reconstruct individual executions. The current terminal cleanup and
-synthetic one-row-per-observed-delta reconciliation are known faults. REST
-historical fills remain authoritative for exact execution identity, size,
-price, fees, and time; stage 5.4C.4 must replace the compatibility model before
-moving it behind another persistence boundary.
+User-channel rows are eventually consistent cumulative order projections;
+terminal status is not an end-of-stream barrier, and snapshots cannot
+reconstruct individual executions. REST Get Order plus fully paginated List
+Fills are authoritative for exact execution identity, size, price, fees, and
+time.
 
 ### 2. Stealth Lifecycle Flow
 
@@ -564,26 +563,33 @@ Stealth status is operational state, not display-only metadata:
 
 ### 3. Reconciliation Flow
 
-Startup (and periodic deep audit):
+Startup and periodic drift audit:
 - Pull every page of exchange open orders via REST; malformed pagination,
   missing order IDs, and repeated cursors make the reconciliation unavailable.
 - Pull local open view from `order_parent` (excluding terminal and pre-reveal stealth statuses).
 - Diff into `unknown_to_local`, `open_on_exchange_terminal_locally`, `closed_on_exchange_open_locally`, `in_sync`.
-- Optional safe auto-heal marks local-open/exchange-closed rows as `RECONCILED_CLOSED`.
 - Startup accepts only an explicit Coinbase `orders` list plus successful local
   queries. Missing/malformed REST data or failed local reads produce no
   authoritative report and therefore cannot activate stealth decisions or the
   engine loop. An explicit empty `orders: []` is valid exchange truth.
+- Owned closed-on-exchange/local-open and open-on-exchange/local-terminal
+  contradictions are durably routed to exact execution reconciliation;
+  exchange-only rows remain report-only.
 
-Missed-fill audit:
-- Page REST historical fills.
-- Compare against `fill_ledger.exchange_entry_id`.
-- Suppress false positives for pending WS-derived rows.
-- Partition owned vs unowned fills via `order_event_stream` `order_submitted` + `rest_submit` evidence.
+Authoritative execution reconciliation:
 
-This audit detects gaps but does not currently import REST-only fills. The
-separate `FillReconciler` also assumes a one-to-one match with synthetic
-WebSocket rows and flags mismatches rather than repairing them.
+- Persist immutable accepted placement identity immediately after Coinbase
+  acceptance; missing identity for an exchange-open owned row fails startup.
+- Bracket fully paginated List Fills with two Get Order reads and retry if the
+  aggregate changes during paging or any completeness check fails.
+- Insert exact fills by unique `entry_id` and advance execution state in one
+  transaction. Consumers receive only committed rows.
+- Require two identical complete terminal passes at least two seconds apart
+  before lifecycle effects. Pending work, retries, quarantine, rearm, and
+  effect acknowledgement are restart-visible.
+- Quarantine contradictory identity or changed post-effect evidence and request
+  a global pause. Recovered fills update accounting but do not replay Hotpoint
+  automation.
 
 ## Persistence Architecture
 
@@ -597,9 +603,9 @@ Canonical required-table definitions live in `database/order.py`:
 - `order_moves`
 - `stealth_order_moves`
 - `fill_ledger`
-- `order_match_audit`
 - `order_event_stream`
-- `partial_fill_progress`
+- `order_execution_state`
+- `order_observation_audit`
 
 The canonical set contains 12 required tables. The retired parallel
 `ConditionalExecutionWrapper` and its exclusive `conditional_orders` table are

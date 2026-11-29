@@ -100,10 +100,10 @@ class PositionLotBuilder:
             else:
                 # Add fill to existing lot (same side, same price)
                 lot = lots_dict[lot_key]
-                lot.quantity += fill.quantity
+                lot.quantity += float(fill.quantity)
                 lot.entry_value = lot.quantity * lot.entry_price
-                lot.fees += fill.fees
-                lot.source_fills.append(fill.derived_trade_key)
+                lot.fees += float(fill.fees)
+                lot.source_fills.append(fill.exchange_entry_id)
                 
                 logger.debug(f"Extended lot {lot.lot_id}: now {lot.quantity} total")
         
@@ -145,12 +145,12 @@ class PositionLotBuilder:
             lot_id=lot_id,
             instrument=fill.instrument,
             side=OrderSide[fill.side.upper()],
-            quantity=fill.quantity,
-            entry_price=fill.price,
+            quantity=float(fill.quantity),
+            entry_price=float(fill.price),
             entry_timestamp=fill.timestamp,
-            fees=fill.fees,
+            fees=float(fill.fees),
             target_profit_percentage=profit_target_pct,
-            source_fills=[fill.derived_trade_key]
+            source_fills=[fill.exchange_entry_id]
         )
         
         # Compute entry value and profit threshold
@@ -196,10 +196,10 @@ class PositionLotBuilder:
                 position.add_lot(lot)
             else:
                 lot = lots_dict[lot_key]
-                lot.quantity += fill.quantity
+                lot.quantity += float(fill.quantity)
                 lot.entry_value = lot.quantity * lot.entry_price
-                lot.fees += fill.fees
-                lot.source_fills.append(fill.derived_trade_key)
+                lot.fees += float(fill.fees)
+                lot.source_fills.append(fill.exchange_entry_id)
         
         return position
     

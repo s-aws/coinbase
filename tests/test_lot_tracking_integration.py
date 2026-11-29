@@ -1,286 +1,163 @@
-"""
-Integration tests for lot-based profit-aware execution system.
+"""Integration tests for exact-fill lot reconstruction and profit targets."""
 
-Tests the complete flow:
-1. Fill ledger persistence
-2. Position lot construction from fills
-3. Profit threshold computation
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
-These tests preserve the active lot-tracking and profitability primitives.
-"""
-
-import unittest
-import uuid
-from datetime import datetime, timedelta
-from business.fill_ledger import FillLedger, FillLedgerRepository
-from business.position_lot import PositionLot, LotPosition
+from business.fill_ledger import FillLedgerRepository
 from business.lot_builder import PositionLotBuilder
-from business.profit_threshold_engine import ProfitThresholdEngine, ExecutionTarget
+from business.position_lot import LotPosition, PositionLot
+from business.profit_threshold_engine import ProfitThresholdEngine
 from core.enums import OrderSide
-from database.database import PostgresDB
-from database.execution_persistence import DatabaseOrderPersistenceAdapter
 
 
-class TestFillLedger(unittest.TestCase):
-    """Test fill ledger operations."""
-    
-    def setUp(self):
-        """Set up test database."""
-        # Note: This uses a test database on port 9876 with same DB name as production
-        self.db = PostgresDB(
-            host="127.0.0.1",
-            port=9876,  # Test database port
-            database="postgres",
-            user="postgres",
-            password="postgres"
-        )
-        # Initialize tables on test database
-        self._init_test_db_tables()
-        self.fill_repo = FillLedgerRepository(
-            DatabaseOrderPersistenceAdapter(self.db)
-        )
-    
-    def tearDown(self):
-        """Clean up test database."""
-        # Optional: truncate table for clean state
-        pass
-    
-    def _init_test_db_tables(self):
-        """Initialize fill_ledger table on test database."""
-        create_table_query = """
-        CREATE TABLE IF NOT EXISTS fill_ledger (
-            id SERIAL PRIMARY KEY,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            derived_trade_key UUID UNIQUE NOT NULL,
-            instrument VARCHAR(32) NOT NULL,
-            side VARCHAR(10) NOT NULL CHECK (side IN ('BUY', 'SELL')),
-            quantity DECIMAL(16, 8) NOT NULL,
-            price DECIMAL(16, 2) NOT NULL,
-            timestamp TIMESTAMP NOT NULL,
-            fees DECIMAL(16, 8) DEFAULT 0,
-            commission_percentage DECIMAL(5, 4) DEFAULT 0,
-            client_order_id VARCHAR(40)
-        );
-        CREATE INDEX IF NOT EXISTS idx_fill_ledger_instrument ON fill_ledger(instrument);
-        CREATE INDEX IF NOT EXISTS idx_fill_ledger_timestamp ON fill_ledger(timestamp);
-        CREATE INDEX IF NOT EXISTS idx_fill_ledger_client_order_id ON fill_ledger(client_order_id);
-        """
-        try:
-            with self.db.get_cursor() as cursor:
-                cursor.execute(create_table_query)
-                cursor.execute("TRUNCATE TABLE fill_ledger RESTART IDENTITY")
-        except Exception as e:
-            # Table might already exist, that's ok
-            pass
-    
-    def test_append_fill(self):
-        """Test appending a fill to ledger."""
-        trade_id = str(uuid.uuid4())
-        fill = FillLedger(
-            derived_trade_key=trade_id,
-            instrument="BTC-USDC",
-            side="BUY",
-            quantity=0.1,
-            price=50000.0,
-            timestamp=datetime.utcnow(),
-            fees=3.0,
-            client_order_id="order-1"
-        )
-        
-        result = self.fill_repo.append_fill(fill)
-        self.assertTrue(result)
-        
-        # Verify we can retrieve it
-        retrieved = self.fill_repo.get_fill_by_trade_id(trade_id)
-        self.assertIsNotNone(retrieved)
-        self.assertEqual(retrieved.quantity, 0.1)
-        self.assertEqual(retrieved.price, 50000.0)
-    
-    def test_get_fills_by_product(self):
-        """Test retrieving fills by product."""
-        # Insert multiple fills
-        for i in range(3):
-            fill = FillLedger(
-                derived_trade_key=str(uuid.uuid4()),
-                instrument="BTC-USDC",
-                side="BUY" if i % 2 == 0 else "SELL",
-                quantity=0.1 + i * 0.01,
-                price=50000.0 + i * 100,
-                timestamp=datetime.utcnow() + timedelta(hours=i),
-                fees=2.0 + i,
-                product_id="BTC-USDC"
-            )
-            self.fill_repo.append_fill(fill)
-        
-        # Retrieve all
-        fills = self.fill_repo.get_fills_by_product("BTC-USDC")
-        self.assertEqual(len(fills), 3)
-        
-        # Verify chronological order
-        for i in range(len(fills) - 1):
-            self.assertLessEqual(fills[i].timestamp, fills[i+1].timestamp)
+class _ExactFillReader:
+    def __init__(self, rows=None):
+        self.rows = list(rows or [])
+        self.storage_checked = False
 
+    def ensure_fill_ledger(self):
+        self.storage_checked = True
 
-class TestPositionLotBuilder(unittest.TestCase):
-    """Test position lot construction."""
-    
-    def setUp(self):
-        """Set up test infrastructure."""
-        self.db = PostgresDB(host="127.0.0.1", port=9876, database="postgres")
-        self._init_test_db_tables()
-        self.fill_repo = FillLedgerRepository(
-            DatabaseOrderPersistenceAdapter(self.db)
-        )
-        self.builder = PositionLotBuilder(self.fill_repo)
-    
-    def _init_test_db_tables(self):
-        """Initialize fill_ledger table on test database."""
-        create_table_query = """
-        CREATE TABLE IF NOT EXISTS fill_ledger (
-            id SERIAL PRIMARY KEY,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            derived_trade_key UUID UNIQUE NOT NULL,
-            instrument VARCHAR(32) NOT NULL,
-            side VARCHAR(10) NOT NULL CHECK (side IN ('BUY', 'SELL')),
-            quantity DECIMAL(16, 8) NOT NULL,
-            price DECIMAL(16, 2) NOT NULL,
-            timestamp TIMESTAMP NOT NULL,
-            fees DECIMAL(16, 8) DEFAULT 0,
-            commission_percentage DECIMAL(5, 4) DEFAULT 0,
-            client_order_id VARCHAR(40)
-        );
-        CREATE INDEX IF NOT EXISTS idx_fill_ledger_instrument ON fill_ledger(instrument);
-        CREATE INDEX IF NOT EXISTS idx_fill_ledger_timestamp ON fill_ledger(timestamp);
-        CREATE INDEX IF NOT EXISTS idx_fill_ledger_client_order_id ON fill_ledger(client_order_id);
-        """
-        try:
-            with self.db.get_cursor() as cursor:
-                cursor.execute(create_table_query)
-                cursor.execute("TRUNCATE TABLE fill_ledger RESTART IDENTITY")
-        except Exception:
-            pass
-    
-    def test_build_lots_fifo(self):
-        """Test FIFO lot construction."""
-        # Insert fills at different prices
-        fills_data = [
-            ("BTC-USDC", "BUY", 0.1, 50000.0, 3.0),
-            ("BTC-USDC", "BUY", 0.1, 50100.0, 3.0),
-            ("BTC-USDC", "BUY", 0.05, 50050.0, 1.5),
+    def list_fills_by_instrument(self, instrument, side=None):
+        return [
+            row
+            for row in self.rows
+            if row["instrument"] == instrument
+            and (side is None or row["side"] == side)
         ]
-        
-        for i, (instrument, side, qty, price, fees) in enumerate(fills_data):
-            fill = FillLedger(
-                derived_trade_key=str(uuid.uuid4()),
-                instrument=instrument,
-                side=side,
-                quantity=qty,
-                price=price,
-                timestamp=datetime.utcnow() + timedelta(hours=i),
-                fees=fees,
-                product_id=instrument
-            )
-            self.fill_repo.append_fill(fill)
-        
-        # Build position
-        position = self.builder.build_position_by_product("BTC-USDC")
-        
-        # Should have 3 lots (one per price)
-        self.assertEqual(len(position.lots), 3)
-        self.assertEqual(position.total_quantity, 0.25)
-        
-        # Verify lots are in FIFO order
-        for i, lot in enumerate(position.lots):
-            self.assertEqual(lot.side, OrderSide.BUY)
-    
-    def test_profit_threshold_computation(self):
-        """Test profit threshold calculation per lot."""
-        # Create position with buy lot
-        lot = PositionLot(
-            lot_id="test-lot",
-            instrument="BTC-USDC",
-            side=OrderSide.BUY,
-            quantity=0.1,
-            entry_price=50000.0,
-            entry_timestamp=datetime.utcnow(),
-            fees=3.0,
-            target_profit_percentage=0.5
+
+    def find_fill_by_exchange_entry_id(self, exchange_entry_id):
+        return next(
+            (
+                row
+                for row in self.rows
+                if row["exchange_entry_id"] == exchange_entry_id
+            ),
+            None,
         )
-        
-        # Verify profit threshold
-        # entry = 50000, fees/qty = 30, cost_per_unit = 50030
-        # profit_target = 50030 * 0.005 = 250.15
-        # min_exit = 50030 + 250.15 = 50280.15
-        self.assertAlmostEqual(lot.min_profitable_exit_price, 50280.15, places=2)
+
+    def list_fills_by_order(self, client_order_id):
+        return [
+            row for row in self.rows if row["client_order_id"] == client_order_id
+        ]
+
+    def list_fills_since(self, instrument, since):
+        return [
+            row
+            for row in self.rows
+            if row["instrument"] == instrument and row["trade_time"] >= since
+        ]
 
 
-class TestProfitThresholdEngine(unittest.TestCase):
-    """Test profit threshold engine."""
-    
-    def setUp(self):
-        """Set up engine."""
-        self.engine = ProfitThresholdEngine(profit_margin_pct=0.5)
-    
-    def test_execution_targets_fifo(self):
-        """Test execution target selection with FIFO strategy."""
-        # Create position with 3 lots
-        position = LotPosition(instrument="BTC-USDC")
-        
-        lots = [
+def _row(index, *, side="BUY", quantity="0.1", price="50000", fees="3"):
+    timestamp = datetime(2026, 11, 28, tzinfo=timezone.utc) + timedelta(
+        hours=index
+    )
+    return {
+        "exchange_entry_id": f"entry-{index}",
+        "exchange_trade_id": f"trade-{index}",
+        "exchange_order_id": f"exchange-{index}",
+        "client_order_id": f"client-{index}",
+        "root_client_order_id": "root-1",
+        "instrument": "BTC-USDC",
+        "side": side,
+        "quantity": Decimal(quantity),
+        "price": Decimal(price),
+        "fees": Decimal(fees),
+        "trade_time": timestamp,
+        "liquidity_indicator": "MAKER",
+        "size_in_quote": False,
+    }
+
+
+def test_exact_fill_repository_reads_entry_identity() -> None:
+    reader = _ExactFillReader([_row(1)])
+    repository = FillLedgerRepository(reader)
+
+    fill = repository.get_fill_by_entry_id("entry-1")
+
+    assert reader.storage_checked is True
+    assert fill is not None
+    assert fill.exchange_trade_id == "trade-1"
+    assert fill.quantity == Decimal("0.1")
+    assert fill.price == Decimal("50000")
+
+
+def test_get_fills_by_product_preserves_chronological_exact_rows() -> None:
+    reader = _ExactFillReader([_row(0), _row(1, side="SELL"), _row(2)])
+    repository = FillLedgerRepository(reader)
+
+    fills = repository.get_fills_by_product("BTC-USDC")
+    buys = repository.get_fills_by_product("BTC-USDC", side="BUY")
+
+    assert [fill.exchange_entry_id for fill in fills] == [
+        "entry-0",
+        "entry-1",
+        "entry-2",
+    ]
+    assert [fill.exchange_entry_id for fill in buys] == ["entry-0", "entry-2"]
+
+
+def test_position_lot_builder_uses_exact_entry_ids() -> None:
+    reader = _ExactFillReader(
+        [
+            _row(0, price="50000"),
+            _row(1, price="50100"),
+            _row(2, quantity="0.05", price="50050", fees="1.5"),
+        ]
+    )
+    position = PositionLotBuilder(
+        FillLedgerRepository(reader)
+    ).build_position_by_product("BTC-USDC")
+
+    assert len(position.lots) == 3
+    assert position.total_quantity == 0.25
+    assert [lot.source_fills for lot in position.lots] == [
+        ["entry-0"],
+        ["entry-1"],
+        ["entry-2"],
+    ]
+
+
+def test_profit_threshold_computation() -> None:
+    lot = PositionLot(
+        lot_id="test-lot",
+        instrument="BTC-USDC",
+        side=OrderSide.BUY,
+        quantity=0.1,
+        entry_price=50000.0,
+        entry_timestamp=datetime.now(timezone.utc),
+        fees=3.0,
+        target_profit_percentage=0.5,
+    )
+    assert round(lot.min_profitable_exit_price, 2) == 50280.15
+
+
+def test_profit_threshold_engine_selects_fifo_targets() -> None:
+    position = LotPosition(instrument="BTC-USDC")
+    for lot_id, price in (("lot-1", 50000.0), ("lot-2", 50100.0)):
+        position.add_lot(
             PositionLot(
-                lot_id="lot-1",
+                lot_id=lot_id,
                 instrument="BTC-USDC",
                 side=OrderSide.BUY,
                 quantity=0.1,
-                entry_price=50000.0,
-                entry_timestamp=datetime.utcnow(),
+                entry_price=price,
+                entry_timestamp=datetime.now(timezone.utc),
                 fees=3.0,
-                target_profit_percentage=0.5
-            ),
-            PositionLot(
-                lot_id="lot-2",
-                instrument="BTC-USDC",
-                side=OrderSide.BUY,
-                quantity=0.1,
-                entry_price=50100.0,
-                entry_timestamp=datetime.utcnow(),
-                fees=3.0,
-                target_profit_percentage=0.5
-            ),
-        ]
-        
-        for lot in lots:
-            position.add_lot(lot)
-        
-        # Request to exit 0.15 total
-        targets, meta = self.engine.compute_execution_targets(
-            position=position,
-            exit_quantity=0.15,
-            market_price=50500.0,
-            strategy='FIFO'
+                target_profit_percentage=0.5,
+            )
         )
-        
-        # Should have targets for both lots
-        self.assertEqual(len(targets), 2)
-        self.assertEqual(meta['total_quantity'], 0.15)
-        self.assertTrue(meta['all_profitable'])
 
+    targets, metadata = ProfitThresholdEngine(
+        profit_margin_pct=0.5
+    ).compute_execution_targets(
+        position=position,
+        exit_quantity=0.15,
+        market_price=50500.0,
+        strategy="FIFO",
+    )
 
-def run_integration_tests():
-    """Run all integration tests."""
-    loader = unittest.TestLoader()
-    suite = unittest.TestSuite()
-    
-    suite.addTests(loader.loadTestsFromTestCase(TestFillLedger))
-    suite.addTests(loader.loadTestsFromTestCase(TestPositionLotBuilder))
-    suite.addTests(loader.loadTestsFromTestCase(TestProfitThresholdEngine))
-    
-    runner = unittest.TextTestRunner(verbosity=2)
-    result = runner.run(suite)
-    
-    return result.wasSuccessful()
-
-
-if __name__ == '__main__':
-    success = run_integration_tests()
-    exit(0 if success else 1)
+    assert len(targets) == 2
+    assert metadata["total_quantity"] == 0.15
+    assert metadata["all_profitable"] is True

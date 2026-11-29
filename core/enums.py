@@ -68,6 +68,49 @@ class OrderPlacementOutcome(str, Enum):
     INDETERMINATE = "INDETERMINATE"
 
 
+class ExecutionObservationSource(str, Enum):
+    """Provenance of a durable exchange-order observation."""
+
+    WS_USER = "WS_USER"
+    WS_SNAPSHOT = "WS_SNAPSHOT"
+    PLACEMENT_RESPONSE = "PLACEMENT_RESPONSE"
+    REST_RECONCILIATION = "REST_RECONCILIATION"
+
+
+class ExecutionSyncStatus(str, Enum):
+    """Durable state of exact REST execution reconciliation."""
+
+    IDLE = "IDLE"
+    PENDING = "PENDING"
+    VERIFYING = "VERIFYING"
+    STABILIZING = "STABILIZING"
+    CONVERGED = "CONVERGED"
+    RETRY = "RETRY"
+    QUARANTINED = "QUARANTINED"
+
+
+class ExecutionEffectStatus(str, Enum):
+    """Delivery state for the strategy effect of a converged terminal order."""
+
+    NONE = "NONE"
+    PENDING = "PENDING"
+    APPLIED = "APPLIED"
+    QUARANTINED = "QUARANTINED"
+
+
+class ExecutionReconciliationReason(str, Enum):
+    """Why an order requires an authoritative REST refresh."""
+
+    CUMULATIVE_ADVANCE = "CUMULATIVE_ADVANCE"
+    TERMINAL_OBSERVATION = "TERMINAL_OBSERVATION"
+    SNAPSHOT_ADVANCE = "SNAPSHOT_ADVANCE"
+    STARTUP_CLOSED = "STARTUP_CLOSED"
+    OPEN_STATUS_CONTRADICTION = "OPEN_STATUS_CONTRADICTION"
+    PENDING_REARM = "PENDING_REARM"
+    PERIODIC_FILL = "PERIODIC_FILL"
+    ACCEPTED_PLACEMENT = "ACCEPTED_PLACEMENT"
+
+
 class ManualMoveCommitOutcome(str, Enum):
     """Durable persistence outcome for one manual cancelled-parent move."""
 
@@ -527,6 +570,7 @@ class EventSourceChannel(str, Enum):
     PLACEMENT_PRE_HOOK      = "placement_pre_hook"
     WS_USER                 = "ws_user"
     FILL_HOOK               = "fill_hook"
+    REST_FILL               = "rest_fill"
     REST_SUBMIT             = "rest_submit"
     PLACEMENT_POST_HOOK     = "placement_post_hook"
     STEALTH_LIFECYCLE_HOOK  = "stealth_lifecycle_hook"

@@ -17,8 +17,8 @@ and module summaries are in [TEST_FILES_INDEX.md](TEST_FILES_INDEX.md).
 | Operator JSON-RPC contracts | `regression/test_operator_protocol.py`, `regression/test_dashboard_startup_admission.py`, `regression/test_deployment_automation.py` |
 | Threshold offsets/composite edits | `regression/test_reveal_condition_price_tracking.py` |
 | Flat hierarchy/terminal replay/caps | `regression/test_flat_hierarchy_stealth_placement.py`, `regression/test_replacement_slot_atomic_claim.py`, `regression/test_terminal_follow_up_recovery.py` |
-| Factual cumulative-fill progress | `unit/test_order_progress_tracker.py`, `unit/test_order_progress_pipeline.py` |
-| Fills/ownership/reconciliation | `regression/test_cross_source_reconciliation.py`, `unit/test_fill_reconciler.py`, `unit/test_fill_ledger_append_derived.py` |
+| Provisional observations/exact execution | `regression/test_cross_source_reconciliation.py`, `regression/test_user_channel_patch_dispatch.py`, `regression/test_main_startup_gate.py` |
+| Exact fill consumers and accounting | `unit/test_fill_ledger_persistence_adapter.py`, `unit/test_order_event_stream.py`, `test_lot_tracking_integration.py`, `regression/test_hotpoint_engine_integration.py` |
 | Price/size/fee boundaries | `regression/test_price_normalization.py`, `regression/test_size_validation.py`, `regression/test_two_sided_fee_accounting.py`, `regression/test_filtered_fee_schedules.py` |
 | Product classification | `regression/test_product_type_resolution.py`, `unit/test_product_type_profitability_fix.py` |
 | UI visibility/span repricing | `regression/test_stealth_order_visibility_ui.py`, `regression/test_span_builder_anchor_repricing_ui.py` |

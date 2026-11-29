@@ -78,6 +78,18 @@ class InertStealthPersistence:
         del client_order_id, status
         return 1
 
+    def request_execution_reconciliation(
+        self,
+        client_order_id: str,
+        *,
+        reason: str,
+    ) -> bool:
+        del client_order_id, reason
+        return True
+
+    def record_accepted_execution(self, **_kwargs: Any) -> bool:
+        return True
+
     def update_order_parent_execution_statuses(
         self,
         placement_client_order_id: str,
