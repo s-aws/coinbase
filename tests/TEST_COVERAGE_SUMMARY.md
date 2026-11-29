@@ -9,6 +9,7 @@ and module summaries are in [TEST_FILES_INDEX.md](TEST_FILES_INDEX.md).
 | --- | --- |
 | Runtime readiness/admission/drain | `regression/test_runtime_controller.py`, `regression/test_main_startup_gate.py`, `regression/test_dashboard_startup_admission.py` |
 | Private stream sequencing/bootstrap/FIFO | `regression/test_user_channel_patch_dispatch.py`, `e2e/test_user_message_order_flow.py` |
+| WebSocket factory/retry/cleanup boundary | `unit/test_coinbase_websocket_factory.py`, `regression/test_main_startup_gate.py`, `regression/test_user_channel_patch_dispatch.py` |
 | Public ticker dedup/continuity | `regression/test_redundant_public_ticker_fanout.py`, `unit/test_order_engine_ticker_ingress.py` |
 | Conditions/deadlines/durability | `unit/test_stealth_continuous_hold_semantics.py`, `unit/test_stealth_order_bridge_scheduler_contract.py`, `regression/test_triggered_snapshot_commit.py` |
 | Reveal acceptance/pricing | `regression/test_stealth_placement_truth.py`, `regression/test_reveal_pricing_policy_post_only.py` |

@@ -1,4 +1,4 @@
-"""Coinbase REST resource construction and startup snapshot adapters."""
+"""Coinbase resource construction and startup snapshot adapters."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from coinbase.rest import RESTClient
 
 from core.exceptions import CoinbaseAPIError
 from external.coinbase_client import CoinbaseRestClient
+from external.coinbase_websocket import CoinbaseWebSocketClientFactory
 
 
 class StartupRestClient(Protocol):
@@ -31,6 +32,15 @@ def build_rest_client(
         rate_limit_headers=True,
     )
     return CoinbaseRestClient(sdk_client)
+
+
+def build_websocket_client_factory(
+    api_key: str | None,
+    api_secret: str | None,
+) -> CoinbaseWebSocketClientFactory:
+    """Build the authenticated WebSocket factory without opening a socket."""
+
+    return CoinbaseWebSocketClientFactory(api_key, api_secret)
 
 
 def fetch_products(

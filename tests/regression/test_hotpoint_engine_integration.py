@@ -86,9 +86,8 @@ def _build_engine():
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
         terminal_follow_up_persistence=Mock(),
+        websocket_client_factory=Mock(),
         subscription=subscription,
-        api_key="test_key",
-        api_secret="test_secret",
         order_post_only={"BUY": False, "SELL": False},
     )
     engine.stealth_order_bridge = None

@@ -54,7 +54,7 @@ contract therefore classifies modules, with exact overrides, into these zones:
 | domain | shared vocabulary and calculation/policy code | domain, logging |
 | logging | shared logging adapter | logging |
 
-Stages 5.1-5.4C.5 place `core.execution_core` and `core.execution_ports` in the
+Stages 5.1-5.5 place `core.execution_core` and `core.execution_ports` in the
 execution zone. The facade depends on
 domain enums/models, the runtime admission contract, and consumer-owned stealth
 command/query protocols; `main.py` supplies the shared runtime controller and
@@ -119,6 +119,14 @@ and execution identity, while strict adapter hydration distinguishes empty
 success from unavailable or malformed evidence. The decay worker retains the
 internal ID for correlation but sends only the exchange ID to Coinbase. Its
 typed cancellation client removes one broad capability record.
+Stage 5.5 adds consumer-owned `WebSocketClient` and `WebSocketClientFactory`
+protocols. `main.py` constructs one credential-configured concrete factory;
+each call returns a fresh Coinbase SDK client and wrapper. `OrderEngine` keeps
+connection lifecycle, channel selection, private generation/reconnect, and
+cleanup ownership but no longer imports the exchange package or stores raw
+credentials. Public SDK retry is explicitly enabled and private SDK retry is
+disabled in favor of the engine loop. This retires the last item-5 reverse
+import and two broad constructor capabilities.
 The separately approved terminal-follow-up checkpoint adds required
 `TerminalFollowUpPersistence` to `OrderEngine` and `StealthOrderManager`. The
 consumer-owned protocol and typed domain records stay in the execution/domain
@@ -128,7 +136,7 @@ transaction scope. The canonical helper owns the new atomic transaction, so no
 parallel repository or reverse import is introduced. Stage 5.4C.4 subsequently
 resolves the factual execution-progress boundary while retaining the same
 terminal-decision key.
-The frozen totals are nine reverse imports, zero runtime import cycles, 25 broad
+The frozen totals are eight reverse imports, zero runtime import cycles, 23 broad
 constructor capabilities, and six reflection signatures.
 
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It
@@ -145,7 +153,6 @@ empty group remains in the machine contract so regression is visible. The
 remaining edges are grouped by the later checklist item expected to retire
 them:
 
-- item 5: the remaining direct execution-to-exchange edge;
 - item 6: market-data persistence and direct venue ownership;
 - item 7: operator transport directly reading persistence;
 - item 8: reconciliation directly constructing persistence access.
@@ -204,4 +211,4 @@ When a boundary changes:
 
 ---
 
-Last reconciled with checkout: 2026-11-28
+Last reconciled with checkout: 2026-11-29

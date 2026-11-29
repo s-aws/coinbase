@@ -157,6 +157,17 @@ class PipelineOrderBook(CoreOrderBook):
     def product(self):
         return self._products
 
+
+class OfflineWebSocketClientFactory:
+    """Fail if this exchange-free harness ever attempts a socket."""
+
+    def create_public(self, **_kwargs):
+        raise RuntimeError("stress harness must not create a public WebSocket")
+
+    def create_private(self, **_kwargs):
+        raise RuntimeError("stress harness must not create a private WebSocket")
+
+
 def build_pipeline_engine(
     *,
     orderbook: PipelineOrderBook | None = None,
@@ -181,9 +192,8 @@ def build_pipeline_engine(
         event_stream_persistence=persistence,
         cancelled_move_persistence=persistence,
         terminal_follow_up_persistence=persistence,
+        websocket_client_factory=OfflineWebSocketClientFactory(),
         subscription=subscription,
-        api_key="offline",
-        api_secret="offline",
         order_post_only={"BUY": False, "SELL": False},
         websocket_thread_maximum=1,
         max_workers=max_workers,

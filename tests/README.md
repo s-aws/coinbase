@@ -48,7 +48,7 @@ fencing and database-backed process restart recovery.
 
 | Directory | Test files | Purpose |
 | --- | ---: | --- |
-| `unit/` | 38 | Component logic, concurrency primitives, graph contracts |
+| `unit/` | 39 | Component logic, concurrency primitives, graph contracts |
 | `integration/` | 7 | Cross-module workflows and bridge wiring |
 | `regression/` | 83 | Lifecycle, persistence, deployment, architecture, UI, ID, and race boundaries |
 | `e2e/` | 2 | In-process trading/user-message workflows |

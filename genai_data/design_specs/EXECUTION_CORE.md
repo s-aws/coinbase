@@ -3,14 +3,14 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stage 5.4C.5 approved 2026-11-29; stages 5.5-5.6 require separate approval |
+| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5 and 5.5 approved 2026-11-29; stage 5.6 requires separate approval |
 | Checklist or objective | Modular-monolith boundary checklist item 5 |
-| Last evidence review | 2026-11-29, Stage 5.4C.5 Hotpoint persistence and cancellation boundary reviewed against source, schema, tests, and Coinbase Advanced Trade cancel-response fields |
-| Implementation | Stages 5.1-5.4C.5 implemented; incomplete partial-fill strategy retired; durable terminal-follow-up checkpoint implemented separately; stages 5.5-5.6 not started |
+| Last evidence review | 2026-11-29, Stage 5.5 WebSocket construction, retry ownership, reconnect, cleanup, and SDK-exception boundary reviewed against source, tests, and installed Coinbase Advanced Trade SDK 1.8.4 behavior |
+| Implementation | Stages 5.1-5.5 implemented; incomplete partial-fill strategy retired; durable terminal-follow-up checkpoint implemented separately; stage 5.6 not started |
 
 > This spec records the accepted item-5 design. Current behavior is established
-> only by the implementation mapping and tests below. Approval through 5.4C.5
-> does not authorize stages 5.5-5.6. The separately approved durable
+> only by the implementation mapping and tests below. Approval through 5.5
+> does not authorize stage 5.6. The separately approved durable
 > follow-up-origination checkpoint is specified in
 > `TERMINAL_FOLLOW_UP_ORIGINATION.md`.
 
@@ -44,21 +44,21 @@ rules.
   5.4C.4 replaces cumulative-observation fill decomposition with authoritative
   REST execution convergence; the incomplete partial-fill strategy remains
   retired. Stage 5.4C.5 moves Hotpoint persistence behind its required port.
-  The external WebSocket implementation remains for a later stage.
+  Stage 5.5 removes the engine's exchange import and credential capabilities;
+  it consumes required public/private WebSocket factory and client ports.
 - `RuntimeController.track_admitted_inflight` provides the atomic
   admission-and-registration boundary. Stage 5.2 routes all six supported
   dashboard-originating strategy commands through it under one application
   command category; the unsupported raw-placement path remains removed.
 - `dashboard_server.py` currently handles 17 supported request types; six are
   classified locally as originating work.
-- `module_boundaries.toml` now assigns one exact reverse import to checklist
-  item 5. The repository-wide frozen totals are nine reverse imports, zero
-  cycles, 25 broad capabilities, and six reflection signatures.
+- `module_boundaries.toml` assigns no remaining reverse import to checklist
+  item 5. The repository-wide frozen totals are eight reverse imports, zero
+  cycles, 23 broad capabilities, and six reflection signatures.
 - Constructor changes are broad even when production wiring is small:
   `OrderEngine` has 15 executable construction sites and two documentation
-  examples; every executable site supplies the required Hotpoint port.
-  `StealthOrderManager` construction appears in 31 Python files and
-  `StealthOrderManager` construction appears in 31.
+  examples; every executable site now supplies the required WebSocket factory
+  in addition to its persistence ports.
 - Stage 5.4A removed the unused `ConditionalExecutionWrapper`, its wrapper-only
   `OrderInterceptionLayer`, their tests/manual demonstrations, and the exclusive
   `conditional_orders` schema. Managed stealth reveal conditions, fill-ledger
@@ -610,7 +610,8 @@ The stage adds no schema, migration, deployment, operator transport, UI, CLI,
 backup, recovered-fill replay, durable cancellation intent/outbox, detector
 threshold/refire change, or global Hotpoint switch. The executable dependency
 baseline is nine reverse imports, zero runtime cycles, 25 broad capabilities,
-and six reflection signatures. Stage 5.5 remains separately gated.
+and six reflection signatures. At that checkpoint, Stage 5.5 remained
+separately gated.
 
 Validation completed on 2026-11-29: the complete local non-external gate passed
 1,866 tests with 17 skipped and 11 external tests deselected. Changed-Python
@@ -620,11 +621,27 @@ parse findings, fatal errors, or mismatches.
 
 ### 5.5 WebSocket factory
 
-Inject the authenticated Coinbase WebSocket wrapper factory while leaving
-connection lifecycle ownership in `OrderEngine`.
+`core.execution_ports` defines required consumer-owned `WebSocketClient` and
+`WebSocketClientFactory` contracts. `main.py` builds one credential-configured
+`CoinbaseWebSocketClientFactory` and injects it into `OrderEngine`; the engine
+no longer stores raw credentials or imports Coinbase/external transport code.
 
-Primary blast radius: engine construction, reconnect tests, and the external
-reverse import.
+Every factory call creates a fresh wrapper and SDK client. Public clients set
+SDK retry explicitly to `True`; private clients set it to `False` because the
+engine owns the single private reconnect loop, generation transition, and
+backoff. The engine retains its pre-stop gate, role-specific channels,
+connect/subscribe/poll/disconnect sequence, and cleanup policy. The adapter
+translates Coinbase close exceptions raised during open, subscription, or
+polling to `WebSocketConnectionError` with the SDK exception preserved as the
+cause; unrelated failures keep propagating under the established policies.
+
+This stage changes no feed sequencing, snapshot semantics, cumulative
+observation or exact-execution behavior, schema, transaction, UI, operator
+protocol, deployment, or public reconnect design. Public recovery still
+depends on Coinbase SDK retry, `coinbase-advanced-py>=1.8,<2` remains the
+accepted release range, and the wrapper's advanced raw-SDK escape remains
+deferred. The resulting frozen boundary is eight reverse imports, zero runtime
+cycles, 23 broad capabilities, and six reflection signatures.
 
 ### 5.6 Compatibility and closeout
 
@@ -661,7 +678,7 @@ handler extraction remains item 7.
   cancellation never sends an internal ID to Coinbase.
 - All 15 item-5 reverse imports are retired from `module_boundaries.toml`
   without weakening the equality-based debt contract.
-- Required focused coverage and `./scripts/run_tests.sh` pass.
+- Required contract coverage and the complete `./scripts/run_tests.sh` gate pass.
 - Living docs, this spec, and curated/generated repository-graph artifacts are
   reconciled with the implemented checkout.
 
@@ -896,6 +913,27 @@ Repository-graph build/check reported 458 files, 8,737 symbols, 1,559 indexed
 tests, and 188 semantic records with no parse findings, fatal errors, or
 mismatches.
 
+Stage 5.5 adds:
+
+- required WebSocket client/factory protocols owned by the execution consumer;
+- one credential-configured concrete Coinbase factory at the composition root,
+  with a fresh wrapper and SDK client for each public/private worker;
+- explicit SDK retry ownership (`True` public, `False` private) without moving
+  the engine's private reconnect generation, backoff, or cleanup lifecycle;
+- adapter translation of Coinbase closed-connection exceptions into the
+  existing project exception while retaining exception causality; and
+- complete removal of raw WebSocket credentials and exchange imports from
+  `OrderEngine`, retiring the last item-5 reverse edge and two broad constructor
+  capabilities.
+
+Stage 5.5 validation: the complete local non-external gate passed 1,873 tests
+with 17 skipped and 11 external tests deselected. Changed-Python compilation,
+`git diff --check`, and the executable boundary contract passed at eight reverse
+imports, zero runtime cycles, 23 broad capabilities, and six reflection
+signatures. Repository-graph build/check reported 431 files, 8,798 symbols,
+1,530 indexed tests, and 201 semantic records with no parse findings, fatal
+errors, or mismatches.
+
 Relevant current navigation:
 
 - `genai_data/MODULE_DEPENDENCIES.md`
@@ -906,5 +944,7 @@ Relevant current navigation:
 - `core/stealth_order_manager.py::StealthOrderManager.create_stealth_order`
 - `bridges/stealth_order_bridge.py::StealthOrderBridge`
 - `core/order_engine.py::OrderEngine`
+- `core/execution_ports.py::WebSocketClientFactory`
+- `external/coinbase_websocket.py::CoinbaseWebSocketClientFactory`
 - `business/move_manager.py::MoveManager`
 - `dashboard_server.py::handle_client_message`

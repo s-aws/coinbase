@@ -14,6 +14,7 @@ from core.enums import (
     ExecutionReconciliationReason,
     UserFeedPhase,
 )
+from core.exceptions import WebSocketConnectionError
 from core.runtime_controller import RuntimeController
 
 
@@ -43,6 +44,7 @@ def _bare_order_engine() -> main.OrderEngine:
         (),
         {"channels": (), "product_ids": ()},
     )()
+    engine.websocket_client_factory = Mock(name="websocket_client_factory")
     engine.websocket_thread_maximum = 0
     return engine
 
@@ -1070,28 +1072,18 @@ def test_shutdown_after_fee_worker_commit_skips_initial_fee_rest(
     engine.connect_to_websocket.assert_not_called()
 
 
-def test_pre_stopped_websocket_worker_never_connects(monkeypatch) -> None:
+def test_pre_stopped_websocket_worker_never_connects() -> None:
     engine = _bare_order_engine()
     engine._shutdown_event.set()
-    sdk_factory = Mock(name="WSClient")
-    wrapper_factory = Mock(name="CoinbaseWebSocketClient")
-    monkeypatch.setattr(order_engine_module, "WSClient", sdk_factory)
-    monkeypatch.setattr(
-        order_engine_module,
-        "CoinbaseWebSocketClient",
-        wrapper_factory,
-    )
 
     engine.connect_to_websocket()
 
-    sdk_factory.assert_not_called()
-    wrapper_factory.assert_not_called()
+    engine.websocket_client_factory.create_public.assert_not_called()
+    engine.websocket_client_factory.create_private.assert_not_called()
 
 
 def _websocket_engine() -> main.OrderEngine:
     engine = _bare_order_engine()
-    engine.api_key = "test-key"
-    engine.api_secret = "test-secret"
     engine.on_open = Mock(name="on_open")
     engine.on_message = Mock(name="on_message")
     engine.subscription = type(
@@ -1104,18 +1096,11 @@ def _websocket_engine() -> main.OrderEngine:
     return engine
 
 
-def test_websocket_stop_after_connect_disconnects_without_subscribing(
-    monkeypatch,
-) -> None:
+def test_websocket_stop_after_connect_disconnects_without_subscribing() -> None:
     engine = _websocket_engine()
     wrapper = Mock(name="websocket_wrapper")
     wrapper.connect.side_effect = engine._shutdown_event.set
-    monkeypatch.setattr(order_engine_module, "WSClient", Mock())
-    monkeypatch.setattr(
-        order_engine_module,
-        "CoinbaseWebSocketClient",
-        Mock(return_value=wrapper),
-    )
+    engine.websocket_client_factory.create_public.return_value = wrapper
 
     engine.connect_to_websocket()
 
@@ -1124,18 +1109,11 @@ def test_websocket_stop_after_connect_disconnects_without_subscribing(
     wrapper.disconnect.assert_called_once_with()
 
 
-def test_websocket_normal_loop_exit_disconnects_owned_client(
-    monkeypatch,
-) -> None:
+def test_websocket_normal_loop_exit_disconnects_owned_client() -> None:
     engine = _websocket_engine()
     wrapper = Mock(name="websocket_wrapper")
     wrapper.sleep_with_exception_check.return_value = True
-    monkeypatch.setattr(order_engine_module, "WSClient", Mock())
-    monkeypatch.setattr(
-        order_engine_module,
-        "CoinbaseWebSocketClient",
-        Mock(return_value=wrapper),
-    )
+    engine.websocket_client_factory.create_public.return_value = wrapper
 
     engine.connect_to_websocket()
 
@@ -1147,24 +1125,31 @@ def test_websocket_normal_loop_exit_disconnects_owned_client(
     wrapper.disconnect.assert_called_once_with()
 
 
-def test_websocket_connect_failure_preserves_error_and_disconnects(
-    monkeypatch,
-) -> None:
+def test_websocket_connect_failure_preserves_error_and_disconnects() -> None:
     engine = _websocket_engine()
     wrapper = Mock(name="websocket_wrapper")
     wrapper.connect.side_effect = RuntimeError("SDK open failed")
-    monkeypatch.setattr(order_engine_module, "WSClient", Mock())
-    monkeypatch.setattr(
-        order_engine_module,
-        "CoinbaseWebSocketClient",
-        Mock(return_value=wrapper),
-    )
+    engine.websocket_client_factory.create_public.return_value = wrapper
 
     with pytest.raises(RuntimeError, match="SDK open failed"):
         engine.connect_to_websocket()
 
     wrapper.subscribe.assert_not_called()
     wrapper.disconnect.assert_called_once_with()
+
+
+def test_public_websocket_close_is_logged_and_disconnects() -> None:
+    engine = _websocket_engine()
+    wrapper = Mock(name="websocket_wrapper")
+    wrapper.sleep_with_exception_check.side_effect = (
+        WebSocketConnectionError("public socket closed")
+    )
+    engine.websocket_client_factory.create_public.return_value = wrapper
+
+    engine.connect_to_websocket()
+
+    wrapper.disconnect.assert_called_once_with()
+    engine.log_message.assert_any_call("connection", {})
 
 
 @pytest.mark.parametrize("value", ("1", "TRUE", "yes", "On"))

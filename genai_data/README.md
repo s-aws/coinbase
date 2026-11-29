@@ -87,7 +87,8 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
 ## Main Runtime Entry Points
 
 - `main.py` - sole process composition root; loads settings and explicitly
-  wires the REST adapter, shared orderbook, dashboard transport, stealth
+  wires the REST adapter, credential-configured WebSocket client factory,
+  shared orderbook, dashboard transport, stealth
   bridge/manager, Execution Core facade, order engine, runtime controller,
   hook registries, execution projection sink, and reconcilers.
 - `scripts/validate_release.sh` - clean-worktree full-suite, graph, and diff
@@ -105,9 +106,9 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
   transport; it receives runtime dependencies from `main.py` and is not a
   standalone process entrypoint.
 - `core/order_engine.py` - event ingestion, order lifecycle, follow-up logic.
-- `core/execution_ports.py` - narrow persistence, projection, and hook
-  capabilities injected by `main.py`, plus explicit hook/projection no-ops for
-  deliberately isolated use.
+- `core/execution_ports.py` - narrow persistence, projection, hook, and
+  WebSocket client/factory capabilities injected by `main.py`, plus explicit
+  hook/projection no-ops for deliberately isolated use.
 - `core/execution_core.py` - transport-neutral application shell. Its current
   stages expose typed runtime status/pause/resume, detached active stealth
   queries, and six atomic originating strategy commands used by the dashboard.

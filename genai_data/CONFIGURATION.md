@@ -1,6 +1,6 @@
 # Configuration Reference
 
-Reconciled with the `prod` checkout on 2026-11-26. Current source and tests
+Reconciled with the `prod` checkout on 2026-11-29. Current source and tests
 remain the evidence for runtime behavior.
 
 This document describes active configuration sources in the current codebase.
@@ -12,8 +12,10 @@ This document describes active configuration sources in the current codebase.
 - `COINBASE_API_SECRET`
 
 Read by `configuration.load_runtime_settings()` when `main()` starts. The
-composition root passes them to `external.runtime.build_rest_client()`; importing
-configuration does not read credentials or construct a client.
+composition root passes them to `external.runtime.build_rest_client()` and
+`build_websocket_client_factory()`. Factory construction opens no socket;
+`OrderEngine` receives the factory and does not retain raw credentials.
+Importing configuration does not read credentials or construct a client.
 
 ### Database connection (`database/database.py`)
 - `COINBASE_DB_HOST` (default `127.0.0.1`)
@@ -312,5 +314,5 @@ COINBASE_DB_PASSWORD=postgres ./.venv/bin/python3.14 -m database.schema
 
 ---
 
-Last reconciled with checkout: 2026-11-26
+Last reconciled with checkout: 2026-11-29
 Dashboard listener and client endpoint reference updated: 2026-11-04

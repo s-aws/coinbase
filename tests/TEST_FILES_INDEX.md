@@ -12,13 +12,14 @@ an explicit user request.
 | [test_exceptions.py](test_exceptions.py) | 33 | Comprehensive tests for custom exception system. |
 | [test_lot_tracking_integration.py](test_lot_tracking_integration.py) | 5 | Integration tests for exact-ledger lot-based profit-aware execution. |
 
-## tests/unit (38 files)
+## tests/unit (39 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
 | [test_codex_repo_graph_evidence.py](unit/test_codex_repo_graph_evidence.py) | 15 | See test names in source. |
 | [test_codex_repo_graph_lifecycle.py](unit/test_codex_repo_graph_lifecycle.py) | 3 | See test names in source. |
 | [test_coinbase_api.py](unit/test_coinbase_api.py) | 16 | Unit tests for Coinbase API integration. |
+| [test_coinbase_websocket_factory.py](unit/test_coinbase_websocket_factory.py) | 5 | Fresh Coinbase WebSocket clients, role retry policy, close translation, and no-I/O composition. |
 | [test_condition_evaluators.py](unit/test_condition_evaluators.py) | 22 | Unit tests for condition evaluators. |
 | [test_cross_venue_aggregator.py](unit/test_cross_venue_aggregator.py) | 14 | Unit tests for market_intel.cross_venue_aggregator. |
 | [test_cancelled_order_move_persistence.py](unit/test_cancelled_order_move_persistence.py) | 4 | Contract tests for cancelled-parent move persistence composition. |
@@ -103,7 +104,7 @@ an explicit user request.
 | [test_product_type_resolution.py](regression/test_product_type_resolution.py) | 5 | Canonical product-type resolution must not depend on month substrings. |
 | [test_list_fills_param_mapping.py](regression/test_list_fills_param_mapping.py) | 3 | Regression: 2026-04-30 list_fills parameter-name mismatch. |
 | [test_list_orders_param_mapping.py](regression/test_list_orders_param_mapping.py) | 3 | Regression coverage for paginated startup open-order reconciliation. |
-| [test_main_startup_gate.py](regression/test_main_startup_gate.py) | 40 | Fail-closed startup ordering for stealth decision and exact-execution activation. |
+| [test_main_startup_gate.py](regression/test_main_startup_gate.py) | 41 | Fail-closed startup ordering for stealth decision and exact-execution activation. |
 | [test_maker_taker_fee_selection.py](regression/test_maker_taker_fee_selection.py) | 5 | Regression: maker/taker selection is schedule-specific and post-only driven. |
 | [test_manual_stealth_rehide.py](regression/test_manual_stealth_rehide.py) | 16 | Manual Rehide reuses authenticated rearm without repricing or duplication. |
 | [test_market_metrics_tracker.py](regression/test_market_metrics_tracker.py) | 17 | Regression tests for business.market_metrics.MarketMetricsTracker. |
@@ -153,7 +154,7 @@ an explicit user request.
 | [test_terminal_follow_up_recovery.py](regression/test_terminal_follow_up_recovery.py) | 4 | Durable-claim disposal, post-commit hydration retry, and external terminal ownership-before-decision ordering. |
 | [test_triggered_snapshot_commit.py](regression/test_triggered_snapshot_commit.py) | 5 | Regression: TRIGGERED stealth orders must commit on the next bridge tick. |
 | [test_two_sided_fee_accounting.py](regression/test_two_sided_fee_accounting.py) | 6 | Regression: percentage fees must be charged on BOTH sides. |
-| [test_user_channel_patch_dispatch.py](regression/test_user_channel_patch_dispatch.py) | 56 | Regression contracts for Coinbase authenticated user-channel dispatch and provisional observation routing. |
+| [test_user_channel_patch_dispatch.py](regression/test_user_channel_patch_dispatch.py) | 57 | Regression contracts for Coinbase authenticated user-channel dispatch and provisional observation routing. |
 
 ## tests/e2e (2 files)
 

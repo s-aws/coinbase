@@ -26,8 +26,15 @@ Usage:
     ... )
 """
 
-from typing import Callable, List, Dict, Any, Optional
-from coinbase.websocket import WSClient, WSClientConnectionClosedException
+from typing import Any, Callable, Dict, List, Optional, Sequence
+
+from coinbase.websocket import (
+    WSClient,
+    WSClientConnectionClosedException,
+    WSUserClient,
+)
+
+from core.exceptions import WebSocketConnectionError
 
 
 class CoinbaseWebSocketClient:
@@ -72,7 +79,10 @@ class CoinbaseWebSocketClient:
             >>> client.subscribe(products=['BTC-USDC'], channels=['ticker'])
         """
         self._is_connected = True
-        self._client.open()
+        try:
+            self._client.open()
+        except WSClientConnectionClosedException as exc:
+            raise WebSocketConnectionError(str(exc)) from exc
     
     def disconnect(self) -> None:
         """Disconnect from WebSocket.
@@ -103,8 +113,8 @@ class CoinbaseWebSocketClient:
     
     def subscribe(
         self,
-        products: List[str],
-        channels: List[str],
+        products: Sequence[str],
+        channels: Sequence[str],
         on_message: Optional[Callable[[Dict[str, Any]], None]] = None,
         on_error: Optional[Callable[[str], None]] = None
     ) -> None:
@@ -137,26 +147,29 @@ class CoinbaseWebSocketClient:
         if not channels:
             raise ValueError("channels list cannot be empty")
         
-        # Register callbacks if provided
-        if on_message:
-            self.on_message(on_message)
-        if on_error:
-            self.on_error(on_error)
-        
-        # Configure subscription
-        for channel in channels:
-            if channel == "user":
-                # User channel requires authentication (default)
-                self._client.subscribe(
-                    product_ids=products,
-                    channels=[channel]
-                )
-            else:
-                # The selected SDK client role also owns private balance/heartbeat channels
-                self._client.subscribe(
-                    product_ids=products,
-                    channels=[channel]
-                )
+        try:
+            # Register callbacks if provided
+            if on_message:
+                self.on_message(on_message)
+            if on_error:
+                self.on_error(on_error)
+
+            # Configure subscription
+            for channel in channels:
+                if channel == "user":
+                    # User channel requires authentication (default)
+                    self._client.subscribe(
+                        product_ids=products,
+                        channels=[channel]
+                    )
+                else:
+                    # The selected SDK client role also owns private balance/heartbeat channels
+                    self._client.subscribe(
+                        product_ids=products,
+                        channels=[channel]
+                    )
+        except WSClientConnectionClosedException as exc:
+            raise WebSocketConnectionError(str(exc)) from exc
     
     def unsubscribe(
         self,
@@ -255,7 +268,10 @@ class CoinbaseWebSocketClient:
     # Utility Methods
     # ========================================================================
     
-    def sleep_with_exception_check(self, duration: float) -> bool:
+    def sleep_with_exception_check(
+        self,
+        duration: float,
+    ) -> Optional[bool]:
         """Sleep while checking for connection exceptions.
         
         Delegates to the underlying SDK client's sleep_with_exception_check method.
@@ -265,17 +281,20 @@ class CoinbaseWebSocketClient:
             duration: Duration to sleep in seconds
         
         Returns:
-            True if connection should close, False otherwise
+            The SDK close signal, which may be ``None`` during normal polling.
         
         Raises:
-            WSClientConnectionClosedException: If connection is lost
+            WebSocketConnectionError: If the Coinbase connection is lost.
         
         Examples:
             >>> while True:
             ...     if client.sleep_with_exception_check(1):
             ...         break
         """
-        return self._client.sleep_with_exception_check(duration)
+        try:
+            return self._client.sleep_with_exception_check(duration)
+        except WSClientConnectionClosedException as exc:
+            raise WebSocketConnectionError(str(exc)) from exc
     
     def get_sdk_client(self) -> Any:
         """Get the underlying SDK client (for advanced use only).
@@ -290,3 +309,60 @@ class CoinbaseWebSocketClient:
             >>> # Advanced operations...
         """
         return self._client
+
+
+class CoinbaseWebSocketClientFactory:
+    """Build fresh authenticated Coinbase wrappers for engine workers.
+
+    The factory is shared across worker threads but retains only immutable
+    credential references. Every call constructs a distinct SDK client and
+    wrapper; connection lifecycle remains with the caller.
+    """
+
+    __slots__ = ("_api_key", "_api_secret")
+
+    def __init__(
+        self,
+        api_key: Optional[str],
+        api_secret: Optional[str],
+    ) -> None:
+        self._api_key = api_key
+        self._api_secret = api_secret
+
+    def create_public(
+        self,
+        *,
+        on_open: Callable[[], None],
+        on_message: Callable[[str], None],
+    ) -> CoinbaseWebSocketClient:
+        """Create one public client with the retained SDK retry policy."""
+
+        return CoinbaseWebSocketClient(
+            WSClient(
+                verbose=True,
+                api_key=self._api_key,
+                api_secret=self._api_secret,
+                on_open=on_open,
+                on_message=on_message,
+                retry=True,
+            )
+        )
+
+    def create_private(
+        self,
+        *,
+        on_open: Callable[[], None],
+        on_message: Callable[[str], None],
+    ) -> CoinbaseWebSocketClient:
+        """Create one private client for the engine-owned reconnect loop."""
+
+        return CoinbaseWebSocketClient(
+            WSUserClient(
+                verbose=True,
+                api_key=self._api_key,
+                api_secret=self._api_secret,
+                on_open=on_open,
+                on_message=on_message,
+                retry=False,
+            )
+        )

@@ -46,6 +46,7 @@ from database import order as order_db
 from database.execution_persistence import DatabaseOrderPersistenceAdapter
 from external.runtime import (
     build_rest_client,
+    build_websocket_client_factory,
     fetch_futures_positions,
     fetch_products,
 )
@@ -207,6 +208,10 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     """Construct and wire every live application resource explicitly."""
 
     rest_client = build_rest_client(settings.api_key, settings.api_secret)
+    websocket_client_factory = build_websocket_client_factory(
+        settings.api_key,
+        settings.api_secret,
+    )
     execution_persistence = DatabaseOrderPersistenceAdapter(order_db.DB_CLIENT)
     products = _load_startup_products(rest_client, settings.products)
     positions = _load_startup_positions(rest_client)
@@ -250,9 +255,8 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         event_stream_persistence=execution_persistence,
         cancelled_move_persistence=execution_persistence,
         terminal_follow_up_persistence=execution_persistence,
+        websocket_client_factory=websocket_client_factory,
         subscription=Subscription.from_products(settings.products),
-        api_key=settings.api_key,
-        api_secret=settings.api_secret,
         order_post_only=settings.order_post_only,
         stealth_order_bridge=stealth_bridge,
         websocket_hooks=websocket_hooks,

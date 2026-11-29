@@ -38,6 +38,11 @@ errors support extra keyword context.
 | `AnchorRepricingError` | `StealthOrderError` | Anchor repricing operation failed. |
 | `AnchorRepricingGuardrailError` | `AnchorRepricingError` | Repricing guardrails prevented order placement. |
 
+`external.coinbase_websocket.CoinbaseWebSocketClient` translates Coinbase SDK
+closed-connection exceptions raised during open, subscription, or polling into
+`WebSocketConnectionError` and preserves the SDK exception as `__cause__`.
+Unrelated adapter errors continue to propagate unchanged.
+
 ## Handling rules
 
 Raise the narrow domain exception at an existing boundary and preserve the

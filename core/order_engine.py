@@ -31,9 +31,8 @@ Example: initialize and run
     ...     hotpoint_persistence=HOTPOINT_PERSISTENCE,
     ...     event_stream_persistence=EVENT_STREAM_PERSISTENCE,
     ...     cancelled_move_persistence=CANCELLED_MOVE_PERSISTENCE,
+    ...     websocket_client_factory=WEBSOCKET_CLIENT_FACTORY,
     ...     subscription=Subscription,
-    ...     api_key=API_KEY,
-    ...     api_secret=API_SECRET,
     ...     order_post_only=ORDER_POST_ONLY,
     ...     websocket_thread_maximum=2,
     ...     max_workers=8,
@@ -68,13 +67,6 @@ from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 from weakref import WeakValueDictionary
-from coinbase.websocket import (
-    WSClient,
-    WSClientConnectionClosedException,
-    WSUserClient,
-)
-
-from external import CoinbaseWebSocketClient
 
 from calculation.order_movement import (
     calculate_new_order_move_from_snapshot,
@@ -107,6 +99,7 @@ from core.exceptions import (
     OrderCalculationError,
     OrderCreationError,
     FollowUpOrderError,
+    WebSocketConnectionError,
     WebSocketMessageError,
     CoinbaseAPIError,
 )
@@ -140,6 +133,8 @@ from core.execution_ports import (
     OrderPlacementHooks,
     StealthLifecycleHooks,
     TerminalFollowUpPersistence,
+    WebSocketClient,
+    WebSocketClientFactory,
     WebSocketHooks,
 )
 from core.models import (
@@ -219,8 +214,8 @@ class OrderEngine:
         orderbook: OrderBook instance (source-of-truth for orders/positions).
         parent_persistence: Parent-row and flat-lineage persistence capability.
         subscription: Subscription config (products, channels).
-        api_key: Coinbase API key for websocket authentication.
-        api_secret: Coinbase API secret for websocket authentication.
+        websocket_client_factory: Fresh public/private WebSocket connection
+            capability configured by the composition root.
         order_post_only: Dict mapping side ('BUY'/'SELL') to post_only flag.
         websocket_thread_maximum: Number of websocket connection threads.
         max_workers: Thread pool size for event processing.
@@ -247,9 +242,8 @@ class OrderEngine:
         ...     hotpoint_persistence=HOTPOINT_PERSISTENCE,
         ...     event_stream_persistence=EVENT_STREAM_PERSISTENCE,
         ...     cancelled_move_persistence=CANCELLED_MOVE_PERSISTENCE,
+        ...     websocket_client_factory=WEBSOCKET_CLIENT_FACTORY,
         ...     subscription=Subscription,
-        ...     api_key=API_KEY,
-        ...     api_secret=API_SECRET,
         ...     order_post_only=ORDER_POST_ONLY,
         ...     websocket_thread_maximum=2,
         ...     max_workers=8
@@ -281,9 +275,8 @@ class OrderEngine:
         event_stream_persistence: OrderEventStreamPersistence,
         cancelled_move_persistence: CancelledOrderMovePersistence,
         terminal_follow_up_persistence: TerminalFollowUpPersistence,
+        websocket_client_factory: WebSocketClientFactory,
         subscription,
-        api_key,
-        api_secret,
         order_post_only,
         websocket_thread_maximum=3,
         max_workers=16,
@@ -312,9 +305,9 @@ class OrderEngine:
             cancelled_move_persistence: Required cancelled-parent move persistence.
             terminal_follow_up_persistence: Durable terminal-decision and
                 atomic child-origination capability.
+            websocket_client_factory: Required credential-configured factory
+                for fresh public/private WebSocket connections.
             subscription: Subscription config object.
-            api_key: Coinbase API key.
-            api_secret: Coinbase API secret.
             order_post_only: Dict mapping order side to post_only flag.
             websocket_thread_maximum: Number of parallel websocket threads (default 3).
             max_workers: Thread pool size (default 16).
@@ -342,9 +335,10 @@ class OrderEngine:
         self.hotpoint_persistence = hotpoint_persistence
         self.cancelled_move_persistence = cancelled_move_persistence
         self.terminal_follow_up_persistence = terminal_follow_up_persistence
+        if websocket_client_factory is None:
+            raise ValueError("OrderEngine requires a WebSocket client factory")
+        self.websocket_client_factory = websocket_client_factory
         self.subscription = subscription
-        self.api_key = api_key
-        self.api_secret = api_secret
         self.order_post_only = order_post_only
         self.stealth_order_bridge = stealth_order_bridge
         self.rest_client = rest_client
@@ -5459,15 +5453,14 @@ class OrderEngine:
     def _run_websocket_connection(
         self,
         *,
-        sdk_client_factory: Callable[..., Any],
+        client_factory: Callable[..., WebSocketClient],
         channels: Tuple[str, ...],
         on_open: Callable[[], None],
         on_message: Callable[[str], None],
         reconnect_event: Optional[threading.Event] = None,
-        retry: Optional[bool] = None,
         reconnect_on_close: bool = False,
     ) -> bool:
-        """Own one SDK client lifecycle for either public or private data."""
+        """Own one exchange client lifecycle for either public or private data."""
 
         # A worker committed immediately before stop may not have entered its
         # target yet. Refuse connection setup once the shared stop intent is
@@ -5475,18 +5468,10 @@ class OrderEngine:
         if self._shutdown_event.is_set() or not channels:
             return False
 
-        # Create SDK client and wrap with our abstraction
-        sdk_kwargs = dict(
-            verbose=True,
-            api_key=self.api_key,
-            api_secret=self.api_secret,
+        ws_client = client_factory(
             on_open=on_open,
             on_message=on_message,
         )
-        if retry is not None:
-            sdk_kwargs["retry"] = retry
-        sdk_client = sdk_client_factory(**sdk_kwargs)
-        ws_client = CoinbaseWebSocketClient(sdk_client)
 
         connection_attempted = False
         should_reconnect = False
@@ -5510,7 +5495,7 @@ class OrderEngine:
                     break
                 if ws_client.sleep_with_exception_check(1):
                     break
-        except WSClientConnectionClosedException as e:
+        except WebSocketConnectionError as e:
             should_reconnect = reconnect_on_close
             self.log_message(
                 "connection",
@@ -5543,7 +5528,7 @@ class OrderEngine:
         """Own one redundant public market-data websocket connection."""
 
         self._run_websocket_connection(
-            sdk_client_factory=WSClient,
+            client_factory=self.websocket_client_factory.create_public,
             channels=self._configured_public_channels(),
             on_open=self.on_open,
             on_message=self.on_message,
@@ -5574,12 +5559,11 @@ class OrderEngine:
 
             try:
                 should_reconnect = self._run_websocket_connection(
-                    sdk_client_factory=WSUserClient,
+                    client_factory=self.websocket_client_factory.create_private,
                     channels=channels,
                     on_open=user_on_open,
                     on_message=user_on_message,
                     reconnect_event=reconnect_event,
-                    retry=False,
                     reconnect_on_close=True,
                 )
             except Exception as exc:

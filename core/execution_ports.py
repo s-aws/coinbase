@@ -41,6 +41,46 @@ LifecycleCallback = Callable[
     [str, StealthLifecycleEvent, Dict[str, Any]],
     None,
 ]
+WebSocketOpenCallback = Callable[[], None]
+WebSocketMessageCallback = Callable[[str], None]
+
+
+class WebSocketClient(Protocol):
+    """One engine-owned exchange WebSocket connection."""
+
+    def connect(self) -> None: ...
+
+    def disconnect(self) -> None: ...
+
+    def subscribe(
+        self,
+        *,
+        products: Sequence[str],
+        channels: Sequence[str],
+    ) -> None: ...
+
+    def sleep_with_exception_check(
+        self,
+        duration: float,
+    ) -> Optional[bool]: ...
+
+
+class WebSocketClientFactory(Protocol):
+    """Credential-configured factory for fresh public/private connections."""
+
+    def create_public(
+        self,
+        *,
+        on_open: WebSocketOpenCallback,
+        on_message: WebSocketMessageCallback,
+    ) -> WebSocketClient: ...
+
+    def create_private(
+        self,
+        *,
+        on_open: WebSocketOpenCallback,
+        on_message: WebSocketMessageCallback,
+    ) -> WebSocketClient: ...
 
 
 class SpanParentOrderReader(Protocol):

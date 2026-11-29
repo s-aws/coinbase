@@ -1,6 +1,6 @@
 # Testing Strategy
 
-Reconciled with the `prod` checkout on 2026-11-28. Current source and tests
+Reconciled with the `prod` checkout on 2026-11-29. Current source and tests
 remain the evidence for runtime behavior.
 
 This project uses pytest with one simple default gate: the complete local
@@ -24,9 +24,9 @@ Run the complete non-external suite sequentially. Tests frequently monkeypatch
 process globals and several tests touch shared files or the test database. This
 repository does not provide a parallel test runner.
 
-## Current Inventory (2026-11-28)
+## Current Inventory (2026-11-29)
 
-- `tests/unit/`: 37 test files
+- `tests/unit/`: 39 test files
 - `tests/integration/`: 7 test files
 - `tests/regression/`: 83 test files
 - `tests/e2e/`: 2 test files
@@ -45,6 +45,7 @@ Examples:
 - fee/profit/size calculations
 - exact fill-ledger reads and event-stream projection
 - strict typed Hotpoint persistence mapping and malformed-row rejection
+- WebSocket factory freshness, retry ownership, and SDK-close translation
 - stealth policy normalization
 - bridge cleanup retry after bounded scheduler joins or stop exceptions
 
@@ -79,7 +80,8 @@ Examples include:
   dashboard projection delegation, and preserved default-fill/event-stream
   callback order
 - stop races across fee refresh legs, sampled dashboard status publication,
-  websocket ownership, and retryable engine cleanup
+  websocket factory composition, per-attempt client freshness, disconnect
+  ownership, closed-connection translation, and retryable engine cleanup
 - authenticated user-channel topology, connection-generation sequence fencing,
   PATCH/UPDATE pagination and live dispatch, fail-closed malformed/overflow
   handling at both queue boundaries, whole-envelope atomic admission, initial

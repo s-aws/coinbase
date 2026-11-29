@@ -22,6 +22,8 @@ Use it to find the single canonical behavior path before editing.
 - Dashboard request handlers/state broadcast: `dashboard_server.py`
 - Execution persistence, projection, and hook capability contracts:
   `core/execution_ports.py`
+- Coinbase WebSocket factory and close-exception adapter:
+  `external/coinbase_websocket.py`, composed by `external/runtime.py`
 - Concrete execution persistence adapter: `database/execution_persistence.py`
 - Authoritative REST execution reconciliation and exact fill reads:
   `business/execution_reconciliation.py`, `business/fill_ledger.py`
@@ -56,7 +58,8 @@ See `MODULE_DEPENDENCIES.md` for the zone matrix and limits.
 
 ### `main.py`
 Bootstraps:
-- one immutable settings snapshot and authenticated REST adapter
+- one immutable settings snapshot, authenticated REST adapter, and
+  credential-configured WebSocket client factory
 - one shared `core.orderbook.OrderBook` product/position/runtime-state owner
 - explicit REST, metadata, product-resolution, and position readers for
   execution, dashboard, and reconciliation consumers
@@ -122,8 +125,9 @@ the immutable `RuntimeSettings`, `ProductConfiguration`, and `Subscription`
 snapshots plus atomic product-cache serialization.
 
 ### `external/runtime.py`
-Composition adapters for constructing the Coinbase REST wrapper and fetching
-startup product/position snapshots. It owns exchange response validation but
+Composition adapters for constructing the Coinbase REST wrapper and WebSocket
+client factory and fetching startup product/position snapshots. Factory
+construction opens no socket. The module owns exchange response validation but
 does not retain process-global runtime state.
 
 ## `core/` (Engine and Domain State)
@@ -131,9 +135,9 @@ does not retain process-global runtime state.
 ### `core/order_engine.py`
 Primary runtime engine.
 Responsibilities:
-- separate public `WSClient` fan-out and single-owner private `WSUserClient`
-  topology; authenticated payloads are delegated to `UserFeedProcessor` and
-  remain isolated from public payload deduplication
+- separate public fan-out and single-owner private WebSocket topology through
+  an injected factory; authenticated payloads are delegated to
+  `UserFeedProcessor` and remain isolated from public payload deduplication
 - bounded ticker-ingress recovery with newest-envelope retention, inherited
   per-product continuity-loss counts, and Coinbase envelope-time forwarding
 - one-query flat parent/child hydration with disjoint root/child maps, direct-root
@@ -158,14 +162,18 @@ Responsibilities:
 - startup-conditional early drain quiesce, preserving fully started fill/event
   workers until stealth bridge shutdown precedes full engine cleanup
 
-The engine receives WebSocket, fill, placement, and stealth-lifecycle hook
-capabilities explicitly. A deliberately isolated constructor gets stateless
-no-ops; the supported `main.py` runtime injects the existing shared registries.
-The engine no longer imports the dashboard or integration registry modules.
+The engine requires a WebSocket client factory and receives fill, placement,
+and stealth-lifecycle hook capabilities explicitly. It owns connection
+lifecycle but receives a fresh client for each worker/reconnect and stores no
+exchange credentials. A deliberately isolated constructor gets stateless
+hook/projection no-ops; the supported `main.py` runtime injects the existing
+shared registries. The engine no longer imports dashboard, integration
+registry, external adapter, or Coinbase SDK modules.
 
 ### `core/execution_ports.py`
 Consumer-owned structural protocols for execution persistence, the projection
-sink, and four hook capabilities. `EngineParentPersistence`,
+sink, four hook capabilities, and WebSocket client construction.
+`WebSocketClientFactory`, `EngineParentPersistence`,
 `ExecutionReconciliationPersistence`, `HotpointPersistence`, and
 `TerminalFollowUpPersistence` are required engine dependencies.
 `StealthOrderPersistence`, `StealthParentPersistence`, and
@@ -476,7 +484,9 @@ Correlated `v1.runtime.status` poller used by deployment. A healthy result requi
   `get_transaction_summary(product_type, contract_expiry_type, product_venue)`
   maps canonical enums to the real
   `/api/v3/brokerage/transaction_summary` query parameters.
-- `external/coinbase_websocket.py`: Coinbase websocket wrapper.
+- `external/coinbase_websocket.py`: Coinbase WebSocket wrapper and factory.
+  It creates a fresh SDK client per call, owns public/private SDK retry policy,
+  and translates SDK close exceptions to `WebSocketConnectionError`.
 - `external/binance_perp_ws.py`, `external/bybit_perp_ws.py`, `external/okx_swap_ws.py`: external venue feed clients.
 
 ## `genai_tools/` (Reviewed Operator Diagnostics)

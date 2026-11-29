@@ -260,6 +260,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
         name="DatabaseOrderPersistenceAdapter",
         return_value=execution_persistence,
     )
+    websocket_client_factory = object()
+    websocket_factory_builder = Mock(
+        name="build_websocket_client_factory",
+        return_value=websocket_client_factory,
+    )
     futures_positions = object()
     fetch_futures_positions = Mock(
         name="fetch_futures_positions",
@@ -285,6 +290,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
     )
 
     monkeypatch.setattr(main, "build_rest_client", Mock(return_value=rest_client))
+    monkeypatch.setattr(
+        main,
+        "build_websocket_client_factory",
+        websocket_factory_builder,
+    )
     monkeypatch.setattr(main, "order_db", SimpleNamespace(DB_CLIENT=db_client))
     monkeypatch.setattr(
         main,
@@ -348,6 +358,10 @@ def test_main_composes_one_execution_core_from_existing_owners(
 
     projection_sink_factory.assert_called_once_with()
     persistence_factory.assert_called_once_with(db_client)
+    websocket_factory_builder.assert_called_once_with(
+        "test-key",
+        "test-secret",
+    )
     manager_factory.assert_called_once_with(
         stealth_order_persistence=execution_persistence,
         stealth_parent_persistence=execution_persistence,
@@ -377,9 +391,8 @@ def test_main_composes_one_execution_core_from_existing_owners(
         "event_stream_persistence": execution_persistence,
         "cancelled_move_persistence": execution_persistence,
         "terminal_follow_up_persistence": execution_persistence,
+        "websocket_client_factory": websocket_client_factory,
         "subscription": subscription,
-        "api_key": "test-key",
-        "api_secret": "test-secret",
         "order_post_only": True,
         "stealth_order_bridge": bridge,
         "websocket_hooks": websocket_hooks,

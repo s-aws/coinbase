@@ -18,6 +18,7 @@ import pytest
 
 import core.order_engine as order_engine_module
 from core.enums import ChannelType, ExecutionObservationSource, UserFeedPhase
+from core.exceptions import WebSocketConnectionError
 from core.models import OrderObservationMetadata
 from core.order_engine import OrderEngine, UserStreamEnvelope
 from core.user_feed_processor import UserFeedProcessor
@@ -1513,41 +1514,26 @@ def _websocket_connection_engine() -> OrderEngine:
     }
     engine.websocket_thread_maximum = 3
     engine._shutdown_event = threading.Event()
-    engine.api_key = "test-key"
-    engine.api_secret = "test-secret"
+    engine.websocket_client_factory = Mock(name="websocket_client_factory")
     engine.on_open = Mock(name="on_open")
     engine.on_message = Mock(name="on_message")
     engine._ensure_user_stream_state()
     return engine
 
 
-def test_public_connection_uses_wsclient_and_only_public_channels(monkeypatch):
+def test_public_connection_uses_factory_and_only_public_channels():
     engine = _websocket_connection_engine()
-    sdk_token = object()
-    public_factory = Mock(name="WSClient", return_value=sdk_token)
-    private_factory = Mock(name="WSUserClient")
     wrapper = Mock(name="public_wrapper")
     wrapper.sleep_with_exception_check.return_value = True
-    wrapper_factory = Mock(
-        name="CoinbaseWebSocketClient", return_value=wrapper
-    )
-    monkeypatch.setattr(order_engine_module, "WSClient", public_factory)
-    monkeypatch.setattr(order_engine_module, "WSUserClient", private_factory)
-    monkeypatch.setattr(
-        order_engine_module, "CoinbaseWebSocketClient", wrapper_factory
-    )
+    engine.websocket_client_factory.create_public.return_value = wrapper
 
     engine.connect_to_websocket()
 
-    public_factory.assert_called_once_with(
-        verbose=True,
-        api_key="test-key",
-        api_secret="test-secret",
+    engine.websocket_client_factory.create_public.assert_called_once_with(
         on_open=engine.on_open,
         on_message=engine.on_message,
     )
-    private_factory.assert_not_called()
-    wrapper_factory.assert_called_once_with(sdk_token)
+    engine.websocket_client_factory.create_private.assert_not_called()
     wrapper.connect.assert_called_once_with()
     wrapper.subscribe.assert_called_once_with(
         products=("BTC-USDC",),
@@ -1556,20 +1542,18 @@ def test_public_connection_uses_wsclient_and_only_public_channels(monkeypatch):
     wrapper.disconnect.assert_called_once_with()
 
 
-def test_private_connection_uses_one_wsuserclient_and_preserves_envelope(
-    monkeypatch,
-):
+def test_private_connection_uses_factory_and_preserves_envelope():
     engine = _websocket_connection_engine()
     captured_callbacks = {}
-    sdk_token = object()
-
-    def build_private_sdk(**kwargs):
-        captured_callbacks.update(kwargs)
-        return sdk_token
-
-    private_factory = Mock(name="WSUserClient", side_effect=build_private_sdk)
-    public_factory = Mock(name="WSClient")
     wrapper = Mock(name="private_wrapper")
+
+    def build_private_client(**kwargs):
+        captured_callbacks.update(kwargs)
+        return wrapper
+
+    engine.websocket_client_factory.create_private.side_effect = (
+        build_private_client
+    )
 
     def connect():
         captured_callbacks["on_open"]()
@@ -1584,29 +1568,14 @@ def test_private_connection_uses_one_wsuserclient_and_preserves_envelope(
 
     wrapper.connect.side_effect = connect
     wrapper.sleep_with_exception_check.side_effect = receive_then_exit
-    wrapper_factory = Mock(
-        name="CoinbaseWebSocketClient", return_value=wrapper
-    )
-    monkeypatch.setattr(order_engine_module, "WSClient", public_factory)
-    monkeypatch.setattr(order_engine_module, "WSUserClient", private_factory)
-    monkeypatch.setattr(
-        order_engine_module, "CoinbaseWebSocketClient", wrapper_factory
-    )
 
     engine.connect_to_user_websocket()
 
-    private_factory.assert_called_once()
-    private_kwargs = private_factory.call_args.kwargs
-    assert private_kwargs == {
-        "verbose": True,
-        "api_key": "test-key",
-        "api_secret": "test-secret",
-        "on_open": captured_callbacks["on_open"],
-        "on_message": captured_callbacks["on_message"],
-        "retry": False,
-    }
-    public_factory.assert_not_called()
-    wrapper_factory.assert_called_once_with(sdk_token)
+    engine.websocket_client_factory.create_private.assert_called_once_with(
+        on_open=captured_callbacks["on_open"],
+        on_message=captured_callbacks["on_message"],
+    )
+    engine.websocket_client_factory.create_public.assert_not_called()
     wrapper.subscribe.assert_called_once_with(
         products=("BTC-USDC",),
         channels=(
@@ -1621,6 +1590,37 @@ def test_private_connection_uses_one_wsuserclient_and_preserves_envelope(
     queued = engine.event_queue[ChannelType.USER.value].get_nowait()
     assert isinstance(queued, UserStreamEnvelope)
     assert (queued.generation, queued.sequence_num) == (1, 100)
+
+
+def test_private_connection_close_builds_a_fresh_client_and_generation():
+    engine = _websocket_connection_engine()
+    first_wrapper = Mock(name="first_private_wrapper")
+    second_wrapper = Mock(name="second_private_wrapper")
+    wrappers = iter((first_wrapper, second_wrapper))
+
+    def build_private_client(*, on_open, on_message):
+        wrapper = next(wrappers)
+        wrapper.connect.side_effect = on_open
+        return wrapper
+
+    engine.websocket_client_factory.create_private.side_effect = (
+        build_private_client
+    )
+    first_wrapper.sleep_with_exception_check.side_effect = (
+        WebSocketConnectionError("private socket closed")
+    )
+    second_wrapper.sleep_with_exception_check.return_value = True
+
+    engine.connect_to_user_websocket()
+
+    assert engine.websocket_client_factory.create_private.call_count == 2
+    assert engine._user_stream_generation == 2
+    first_wrapper.disconnect.assert_called_once_with()
+    second_wrapper.disconnect.assert_called_once_with()
+    assert any(
+        call_item.args[1].get("event") == "websocket_connection_closed"
+        for call_item in engine.log_message.call_args_list
+    )
 
 
 def test_startup_launches_configured_public_fanout_and_one_private_owner(

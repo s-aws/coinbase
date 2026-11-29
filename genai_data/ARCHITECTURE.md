@@ -136,8 +136,8 @@ modules, new reverse-zone imports, new import cycles, new broad/untyped
 constructor capability surfaces, and new reflection mechanisms that can hide
 those surfaces.
 
-The contract records nine reverse-zone import edges, no strongly connected
-runtime import component, 25 broad constructor capability surfaces, and six
+The contract records eight reverse-zone import edges, no strongly connected
+runtime import component, 23 broad constructor capability surfaces, and six
 reflection/namespace escape signatures. Item 4 retired the configuration edges
 and former import cycle; the supported operator-surface cleanup retired six
 more import-debt edges and one reflection signature. Execution Core stage 5.3
@@ -179,6 +179,13 @@ atomic accepted-root-plus-execution-identity commit. `OrderEngine` no longer
 imports database helpers for Hotpoint. Unsafe hydration disables that optional
 feature without blocking ordinary startup, and decay cancellation sends only
 the accepted exchange ID through its narrow cancellation client.
+Stage 5.5 adds required consumer-owned WebSocket client/factory ports.
+`main.py` owns credential configuration and constructs one shared concrete
+factory; each factory call creates a fresh public or private SDK client and
+wrapper. `OrderEngine` retains role-channel selection, connection lifecycle,
+private generation/reconnect/backoff, and cleanup, but no longer imports the
+Coinbase transport or stores credentials. The adapter translates SDK
+closed-connection exceptions into the project connection exception.
 The separately approved terminal-origination checkpoint adds required
 `TerminalFollowUpPersistence` without authorizing factual-progress or hotpoint
 work. Ordinary terminal events use `(source placement client_order_id,
@@ -215,9 +222,11 @@ adapters must not add blocking network or database work at these call sites.
 ## Threading Model
 
 `OrderEngine.start_background_threads()` starts:
-- `websocket_thread_maximum` redundant public `WSClient` connections for
-  configured public channels and exactly one `WSUserClient` connection when
-  private payload channels are configured
+- `websocket_thread_maximum` redundant public connections for configured
+  public channels and exactly one private connection when private payload
+  channels are configured; every worker receives a fresh adapter-created SDK
+  client, with SDK retry enabled publicly and disabled for the engine-owned
+  private reconnect loop
 - one worker per subscribed channel (user, ticker, heartbeats, futures_balance_summary)
 - periodic parent/child reconciliation loop
 - dedup bucket rotation loop

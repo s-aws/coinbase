@@ -105,49 +105,48 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: implement Execution Core stage 5.4C.5 by moving Hotpoint
-  persistence behind one required consumer-owned capability while correcting
-  the identifier, restart-hydration, cancellation-result, and local-transaction
-  faults that directly determine that capability's safe contract.
-- Approval: on 2026-11-29 the operator approved the recommended combined
-  correctness-and-port implementation boundary, including atomic accepted-
-  placement finalization, fail-closed Hotpoint hydration, exchange-ID decay
-  cancellation, typed persistence and cancellation capabilities, tests,
-  living documentation, repository-graph reconciliation, tracked-file staging,
-  and the task-ending commit.
-- Approved behavior: accepted Hotpoint parent and execution-identity state
-  commit atomically after proven exchange acceptance; failed local finalization
-  still consumes the rate-limit slot and requests a runtime pause; restart
-  hydration distinguishes a successful empty result from unavailable or
-  malformed history and disables only Hotpoint origination on unsafe evidence;
-  decay cancellation retains `client_order_id` internally, sends only the
-  accepted exchange `order_id`, distinguishes requested/rejected/indeterminate
-  responses, and leaves terminal truth to exact reconciliation.
-- Scope: typed Hotpoint domain records, persistence and cancellation ports,
-  explicit-client adapter methods, canonical atomic SQL, engine composition and
-  construction sites, startup hydration, decay worker behavior, exact affected
-  tests, dependency boundary, living documentation, and code graph.
-- Explicit non-goals: no detector threshold/refire policy change, durable
-  Hotpoint cancel intent or outbox, recovered-fill Hotpoint replay, global kill
-  switch, UI/API/CLI/backup change, schema migration, deployment, database
-  mutation, exchange activity, Git push, Stage 5.5 WebSocket-factory work, or
-  unrelated lifecycle cleanup.
-- Accepted risks and defaults: the exchange side effect necessarily precedes
-  the local transaction; confirmed acceptance followed by local failure remains
-  a pause-and-operator-recovery condition and is never resubmitted. Ordinary
-  engine startup remains available when optional Hotpoint hydration fails, but
-  Hotpoint origination stays disabled for that process.
+- Completed objective: Execution Core stage 5.5 moves authenticated
+  Coinbase WebSocket construction behind one required consumer-owned factory
+  while leaving connection, subscription, shutdown, cleanup, generation, and
+  reconnect lifecycle ownership in `OrderEngine`.
+- Approval: on 2026-11-29 the operator approved the reviewed Stage 5.5
+  implementation boundary, including the narrow connection/factory protocols,
+  credential-owning concrete adapter, vendor-exception translation, all engine
+  construction sites, tests, living documentation, repository-graph
+  reconciliation, tracked-file staging, and the task-ending commit.
+- Approved behavior: `main.py` constructs one credential-configured factory;
+  every concurrent worker call returns a fresh wrapper; public clients retain
+  explicit SDK retry while the single private client retains `retry=False` and
+  the engine-owned generation/reconnect loop. The engine keeps its current
+  pre-stop gate, role-channel selection, connect/subscribe/poll/disconnect
+  sequence, private backoff, and cleanup policy. SDK close exceptions translate
+  to the existing project WebSocket connection exception without changing
+  reconnect decisions.
+- Scope: WebSocket connection and factory protocols, the concrete Coinbase
+  factory/wrapper, runtime composition, `OrderEngine` constructor and connection
+  path, every executable construction site and example, exact reconnect and
+  cleanup coverage, dependency debt, living documentation, and code graph.
+- Explicit non-goals: no public-reconnect redesign, user-feed snapshot/sequence
+  or cumulative-observation change, exact-execution change, SDK version pin,
+  wrapper advanced-SDK escape cleanup, database/schema/data/transaction change,
+  UI/API/CLI/backup/protocol change, deployment, exchange activity, Git push,
+  Stage 5.6 compatibility work, or unrelated lifecycle cleanup.
+- Accepted risks and defaults: public recovery continues to rely on the
+  Coinbase SDK's internal retry behavior, while private recovery remains
+  engine-owned. The existing `coinbase-advanced-py>=1.8,<2` release range and
+  exchange-internal broad wrapper capability remain separately deferred.
 - Baseline: branch `prod` matches `origin/prod` at
-  `0bf77cb90e113c66cae8e5a9e55f7741c5a604fa`; the worktree was clean before
+  `ac1153327eb74a5fbb8d2597b5ad85733d352ea9`; the worktree was clean before
   this workflow-state update and the repository-graph check passed.
-- Validation: changed-Python compilation and `git diff --check` passed; the
-  complete local non-external gate passed 1,866 tests with 17 skipped and 11
-  external tests deselected; repository-graph build/check reports 430 files,
-  8,774 symbols, 1,523 indexed tests, and 200 semantic records with no parse
+- Validated boundary: eight reverse imports, zero runtime cycles, 23 broad
+  capabilities, and six reflection signatures.
+- Validation: the complete local non-external gate passed 1,873 tests with 17
+  skipped and 11 external tests deselected. Changed-Python compilation and
+  `git diff --check` passed. Repository-graph build/check reported 431 files,
+  8,798 symbols, 1,530 indexed tests, and 201 semantic records with no parse
   findings, fatal errors, or mismatches.
-- Next gate: Stage 5.5, the WebSocket-factory boundary, requires its own focused
-  review, blast-radius evaluation, recommendation, and operator approval. No
-  additional source implementation is authorized by this completed stage.
+- Next gate: Stage 5.6 compatibility and closeout remains separately gated and
+  requires its own focused review and operator approval before source changes.
 
 ## Completed Automation Checklist
 
@@ -175,11 +174,10 @@
 
 ## Modular Monolith Boundary Checklist
 
-Items 1 through 4 are complete. Item 5 stages 5.1-5.4C.5 and the durable
+Items 1 through 4 are complete. Item 5 stages 5.1-5.5 and the durable
 terminal-follow-up-origination checkpoint are implemented and validated. The
 incomplete partial-fill strategy and synthetic execution-progress model are
-retired. Stage 5.5 and later stages each require separate operator approval
-before code changes.
+retired. Stage 5.6 requires separate operator approval before code changes.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
    complete and validated; canonical product-type coverage is retained.
@@ -207,8 +205,10 @@ before code changes.
    capabilities and reduces the frozen totals to 10/26/6. Stage 5.4C.5 moves
    Hotpoint persistence behind one required typed port, removes the engine's
    reverse database import, narrows the decay cancellation client, and reduces
-   the frozen totals to 9/25/6. The contract explicitly does not claim to prove
-   arbitrary runtime aliases or dynamic dispatch.
+   the frozen totals to 9/25/6. Stage 5.5 removes the engine's exchange import
+   and raw credential capabilities through a required typed WebSocket factory,
+   reducing the frozen totals to 8/23/6. The contract explicitly does not claim
+   to prove arbitrary runtime aliases or dynamic dispatch.
 5. Add an Execution Core command/query facade while retaining lifecycle and
    transactional writes under one owner. The reviewed proposal and staged blast
    radius are recorded in `design_specs/EXECUTION_CORE.md`; its status is
@@ -263,7 +263,14 @@ before code changes.
    disposable process claims. Stage 5.4C.5 adds atomic Hotpoint acceptance,
    fail-closed restart hydration, distinct internal/exchange cancellation
    identity, and non-terminal cancel-response classification behind one typed
-   persistence port. The WebSocket-factory stage remains separately gated.
+   persistence port. Stage 5.5 adds required WebSocket client/factory
+   protocols, one credential-configured factory composed by `main.py`, fresh
+   clients per worker/reconnect, explicit public SDK retry and private
+   engine-owned retry,
+   and project-exception translation. `OrderEngine` retains connection,
+   channel, generation, reconnect, backoff, and cleanup ownership without raw
+   credentials or Coinbase/external imports. Stage 5.6 remains separately
+   gated.
 6. Extract public market-data ownership into an in-process component.
 7. Separate operator WebSocket transport from application commands and read
    projections. The approved console Stage 1 framing and Stage 2A complete
@@ -336,6 +343,16 @@ approval; completed items record their separately approved repairs:
 
 ## Validation and Maintenance
 
+- Execution Core stage 5.5 moves Coinbase WebSocket construction behind one
+  required consumer-owned factory. Public workers and private reconnects get
+  fresh clients; public SDK retry remains enabled, private SDK retry is disabled
+  for the engine-owned generation loop, and SDK close exceptions translate to
+  the project connection error without changing cleanup. The complete local
+  non-external gate passed 1,873 tests with 17 skipped and 11 external tests
+  deselected. Changed-Python compilation and `git diff --check` passed.
+  Repository-graph build/check reported 431 files, 8,798 symbols, 1,530 indexed
+  tests, and 201 semantic records with no parse findings, fatal errors, or
+  mismatches. The executable boundary passed at 8/0/23/6.
 - Execution Core stage 5.4C.5 atomically commits accepted Hotpoint roots and
   execution identities, retains accepted rate slots and pauses on local
   finalization failure, fails closed on unsafe restart history, uses Unix epoch

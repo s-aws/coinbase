@@ -34,7 +34,7 @@ stage.
 
 | Spec | Status | Scope | Read when |
 |---|---|---|---|
-| [Execution Core](EXECUTION_CORE.md) | `ACCEPTED` | Modular-monolith checklist item 5; stages 5.1-5.4C.5 implemented; stages 5.5-5.6 remain separately gated | Reviewing commands, queries, execution ownership, exact fill authority, dependency inversion, or future dashboard/CLI command paths |
+| [Execution Core](EXECUTION_CORE.md) | `ACCEPTED` | Modular-monolith checklist item 5; stages 5.1-5.5 implemented; stage 5.6 remains separately gated | Reviewing commands, queries, execution ownership, exact fill authority, dependency inversion, or future dashboard/CLI command paths |
 | [Terminal Follow-Up Origination](TERMINAL_FOLLOW_UP_ORIGINATION.md) | `IMPLEMENTED` | Restart-idempotent terminal decisions plus atomic managed-child, flat-lineage, and cancellation-budget commit | Reviewing filled/cancelled follow-up identity, replay, cap concurrency, or recovery |
 | [Operator Console](OPERATOR_CONSOLE.md) | `ACCEPTED` | Stage 1 JSON-RPC and Stage 2A complete bidirectional schema implemented; no remaining stage is active | Reviewing operator UI, protocol, frontend tooling, static delivery, or deployment prerequisites |
 | [Operator Protocol](OPERATOR_PROTOCOL.md) | `IMPLEMENTED` | Stage 1 framing plus Stage 2A method-result/notification contracts and producer validation | Reviewing operator wire framing, method dispatch, identifiers, errors, results, notifications, or backup versions |

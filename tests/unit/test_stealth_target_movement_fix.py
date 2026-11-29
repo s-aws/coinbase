@@ -45,9 +45,8 @@ def test_stealth_revealed_order_preserves_target_movement():
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
         terminal_follow_up_persistence=Mock(),
+        websocket_client_factory=Mock(),
         subscription=subscription,
-        api_key="test_key",
-        api_secret="test_secret",
         order_post_only={"BUY": False, "SELL": False},
     )
     
@@ -175,9 +174,8 @@ def test_process_user_order_backfills_stealth_exchange_order_id_before_hold_retu
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
         terminal_follow_up_persistence=Mock(),
+        websocket_client_factory=Mock(),
         subscription=subscription,
-        api_key="test_key",
-        api_secret="test_secret",
         order_post_only={"BUY": False, "SELL": False},
     )
 
@@ -235,9 +233,8 @@ def test_seed_parent_order_cache_from_db_hydrates_existing_stealth_parent():
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
         terminal_follow_up_persistence=Mock(),
+        websocket_client_factory=Mock(),
         subscription=subscription,
-        api_key="test_key",
-        api_secret="test_secret",
         order_post_only={"BUY": False, "SELL": False},
     )
 

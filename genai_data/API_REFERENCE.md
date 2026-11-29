@@ -1,6 +1,6 @@
 # API Reference
 
-Reconciled with the `prod` checkout on 2026-10-09. Current surfaces are the
+Reconciled with the `prod` checkout on 2026-11-29. Current surfaces are the
 Coinbase wrappers and the local dashboard WebSocket server. This checkout has
 no enterprise HTTP Admin API, Spot sweep/campaign CLI, account-condition guard,
 cancel/re-entry distance policy, or same-side hidden-order retreat subsystem.
@@ -153,10 +153,23 @@ Utility:
 - `sleep_with_exception_check(duration)`
 - `get_sdk_client()`
 
-The wrapper accepts either Coinbase SDK `WSClient` or `WSUserClient`. Runtime
-connection ownership stays in `OrderEngine`: redundant `WSClient` instances
-subscribe only to public channels, while exactly one `WSUserClient` subscribes
-to user order data, futures balance summary, and its heartbeat. The
+Factory:
+- `CoinbaseWebSocketClientFactory(api_key, api_secret)`
+- `create_public(on_open=..., on_message=...)`
+- `create_private(on_open=..., on_message=...)`
+
+The wrapper accepts either Coinbase SDK `WSClient` or `WSUserClient`. `main.py`
+constructs one credential-configured factory and injects it into `OrderEngine`;
+each factory call returns a fresh wrapper and SDK client without opening a
+socket during composition. Public construction explicitly enables SDK retry.
+Private construction disables SDK retry because the engine owns the private
+generation/reconnect/backoff loop.
+
+Runtime connection ownership stays in `OrderEngine`: redundant public clients
+subscribe only to public channels, while exactly one private client subscribes
+to user order data, futures balance summary, and its heartbeat. Coinbase
+closed-connection exceptions from open, subscribe, or poll are translated to
+`WebSocketConnectionError` with their cause retained. The
 instance-owned `UserFeedProcessor` retains authenticated envelopes, owns their
 connection-generation sequence watermark, and reduces them through one ordered
 queue; they do not use the public payload-hash dedup path. Public ingress
