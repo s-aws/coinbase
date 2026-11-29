@@ -186,6 +186,12 @@ wrapper. `OrderEngine` retains role-channel selection, connection lifecycle,
 private generation/reconnect/backoff, and cleanup, but no longer imports the
 Coinbase transport or stores credentials. The adapter translates SDK
 closed-connection exceptions into the project connection exception.
+Stage 5.6 moves the retained `order.py` compatibility functions behind the
+same composed `ExecutionCore` as the dashboard. `main.py` also supplies a
+narrow detached product-metadata reader for optional legacy price camouflage;
+the adapter retains no bridge or manager capability. Direct span requests now
+cross the shared atomic application-command admission boundary, while legacy
+request translation and response shaping remain in the operator adapter.
 The separately approved terminal-origination checkpoint adds required
 `TerminalFollowUpPersistence` without authorizing factual-progress or hotpoint
 work. Ordinary terminal events use `(source placement client_order_id,
@@ -678,8 +684,9 @@ daemon thread inside the canonical process. `main()` reads
 `DASHBOARD_SERVER_HOST` (falling back to `HOSTNAME`, then `localhost`) and
 integer `DASHBOARD_SERVER_PORT` (default `8765`) and passes both explicitly to
 `start_dashboard_server()`. The transport imports passively and receives the
-shared `OrderBook`, state-publish interval, `ExecutionCore`, and stealth bridge from the
-composition root; direct script execution exits with `python -m main`
+shared `OrderBook`, state-publish interval, `ExecutionCore`, and retained
+handler bridge from the composition root; it no longer configures `order.py`
+as a side effect. Direct script execution exits with `python -m main`
 guidance. Browser clients choose their own endpoints; changing the listener
 does not reconfigure clients or serve HTML. See
 `CONFIGURATION.md` for the endpoint matrix and local-only binding guidance.

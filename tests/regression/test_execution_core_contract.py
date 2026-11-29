@@ -421,6 +421,39 @@ def test_main_composes_one_execution_core_from_existing_owners(
     )
 
 
+def test_main_configures_dashboard_and_order_adapters(monkeypatch) -> None:
+    orderbook = Mock(name="orderbook")
+    execution_core = Mock(name="execution_core")
+    configure_dashboard = Mock(name="configure_dashboard")
+    configure_order = Mock(name="configure_order")
+    monkeypatch.setattr(
+        main,
+        "configure_dashboard_runtime_dependencies",
+        configure_dashboard,
+    )
+    monkeypatch.setattr(
+        main,
+        "configure_order_runtime_dependencies",
+        configure_order,
+    )
+
+    main.configure_runtime_dependencies(
+        orderbook=orderbook,
+        execution_core=execution_core,
+        state_publish_interval_seconds=0.5,
+    )
+
+    configure_dashboard.assert_called_once_with(
+        orderbook=orderbook,
+        execution_core=execution_core,
+        state_publish_interval_seconds=0.5,
+    )
+    configure_order.assert_called_once_with(
+        execution_core=execution_core,
+        product_metadata_reader=orderbook.get_product_metadata,
+    )
+
+
 def test_dashboard_projection_adapter_uses_existing_publishers(
     monkeypatch,
 ) -> None:

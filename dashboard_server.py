@@ -2581,7 +2581,7 @@ def start_dashboard_server(host: str = DASHBOARD_SERVER_HOST, port: int = DASHBO
 
 
 def set_stealth_order_bridge(bridge):
-    """Set the stealth order bridge reference for WebSocket handlers and order placement.
+    """Set the stealth order bridge reference for retained WebSocket handlers.
 
     The :mod:`main` composition root calls this after constructing the fully
     wired bridge.  ``dashboard_server.py`` is not a supported standalone
@@ -2590,14 +2590,6 @@ def set_stealth_order_bridge(bridge):
     global stealth_order_bridge
     stealth_order_bridge = bridge
     logger.info("Stealth order bridge registered with dashboard server")
-    
-    # Also register with order.py so create_limit_order_span can use it
-    try:
-        from order import set_stealth_order_bridge as order_set_stealth_bridge
-        order_set_stealth_bridge(bridge)
-        logger.info("Stealth order bridge registered with order.py")
-    except ImportError:
-        logger.warning("Could not register stealth bridge with order.py")
 
 
 if __name__ == "__main__":

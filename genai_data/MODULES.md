@@ -20,6 +20,7 @@ Use it to find the single canonical behavior path before editing.
   `scripts/bootstrap_runtime_database.sh`
 - Runtime schema/fresh-state/reset orchestration: `database/schema.py`
 - Dashboard request handlers/state broadcast: `dashboard_server.py`
+- Legacy Python order compatibility adapter: `order.py`, composed by `main.py`
 - Execution persistence, projection, and hook capability contracts:
   `core/execution_ports.py`
 - Coinbase WebSocket factory and close-exception adapter:
@@ -80,6 +81,15 @@ deployment enters through `scripts/deploy_runtime.sh`, which validates the
 release, bootstraps a fresh trading database, launches this module paused, and
 verifies dashboard health while remaining attached to the process.
 
+### `order.py`
+Retained Python compatibility adapter for declarative spans and the legacy
+`create_limit_order_span()` response shape. `main.py` installs the same
+`ExecutionCore` used by the dashboard plus a narrow detached product-metadata
+reader used only for optional price camouflage. All originating work therefore
+crosses the shared atomic `application_command` admission boundary exactly
+once. The module retains no bridge, manager, persistence, or exchange
+capability and is not a standalone process entrypoint.
+
 ### `dashboard_server.py`
 WebSocket adapter for correlated operator JSON-RPC commands and named state
 notifications. It owns explicit method dispatch for the two supported browser
@@ -94,8 +104,9 @@ New connections remain outside all notification fanout until their bootstrap
 success is on the wire, then receive targeted runtime and stealth catch-up
 projections. Correlated administrative reads remain available while barred.
 It is an embedded transport, not a process composition root: `main.py`
-installs the shared `OrderBook`, publish interval, `ExecutionCore`, and stealth
-bridge. Six originating methods are parsed into typed facade commands;
+installs the shared `OrderBook`, publish interval, `ExecutionCore`, and retained
+handler bridge. It no longer propagates that bridge into `order.py`. Six
+originating methods are parsed into typed facade commands;
 the transport does not perform its former check-then-act admission precheck.
 `DashboardExecutionProjectionSink` also adapts the six established order,
 position, engine-status, log, ticker, and spread publishers to the narrow

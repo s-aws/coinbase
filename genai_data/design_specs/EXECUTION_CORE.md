@@ -2,15 +2,15 @@
 
 | Field | Value |
 |---|---|
-| Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5 and 5.5 approved 2026-11-29; stage 5.6 requires separate approval |
+| Status | `IMPLEMENTED` |
+| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5, 5.5, and 5.6 approved 2026-11-29 |
 | Checklist or objective | Modular-monolith boundary checklist item 5 |
-| Last evidence review | 2026-11-29, Stage 5.5 WebSocket construction, retry ownership, reconnect, cleanup, and SDK-exception boundary reviewed against source, tests, and installed Coinbase Advanced Trade SDK 1.8.4 behavior |
-| Implementation | Stages 5.1-5.5 implemented; incomplete partial-fill strategy retired; durable terminal-follow-up checkpoint implemented separately; stage 5.6 not started |
+| Last evidence review | 2026-11-29, Stage 5.6 compatibility routing, composition, admission behavior, retained request/response shaping, dependency boundary, and stale manual consumers reviewed against source and tests |
+| Implementation | Stages 5.1-5.6 implemented; incomplete partial-fill strategy retired; durable terminal-follow-up checkpoint implemented separately; checklist item 5 complete |
 
-> This spec records the accepted item-5 design. Current behavior is established
-> only by the implementation mapping and tests below. Approval through 5.5
-> does not authorize stage 5.6. The separately approved durable
+> This spec records the implemented item-5 design. Current behavior is
+> established only by the implementation mapping and tests below. The
+> separately approved durable
 > follow-up-origination checkpoint is specified in
 > `TERMINAL_FOLLOW_UP_ORIGINATION.md`.
 
@@ -645,6 +645,8 @@ cycles, 23 broad capabilities, and six reflection signatures.
 
 ### 5.6 Compatibility and closeout
 
+Status: implemented and validated 2026-11-29.
+
 Move the `order.py` compatibility path behind the accepted facade without
 creating a second implementation. Remove retired debt entries and reconcile
 tests, living documentation, design status, and graph evidence.
@@ -934,6 +936,35 @@ signatures. Repository-graph build/check reported 431 files, 8,798 symbols,
 1,530 indexed tests, and 201 semantic records with no parse findings, fatal
 errors, or mismatches.
 
+Stage 5.6 adds:
+
+- direct `main.py` composition of the retained `order.py` compatibility API
+  with the same `ExecutionCore` instance used by the dashboard;
+- typed `CreateStealthOrderSpanRequest` delegation and explicit rejection
+  handling, so direct Python span origination crosses the shared atomic
+  application-command admission boundary exactly once;
+- one narrow detached product-metadata reader for optional price camouflage,
+  replacing the adapter's reach-through to `bridge.stealth_manager`;
+- removal of the dashboard's hidden compatibility-registration side effect
+  while retaining its separately reviewed handler bridge for item 7;
+- preservation of legacy request translation, span normalization, deprecation
+  warnings, success/error response shaping, and fail-soft camouflage; and
+- removal of two obsolete `genai_tools` diagnostics that either attempted live
+  creation without composing a runtime or regex-inspected source already
+  covered by regression tests.
+
+The empty item-5 debt group remains in the executable contract as a regression
+sentinel. No lifecycle owner, database/schema/transaction boundary, exchange
+behavior, operator protocol, UI, deployment path, or item-6/item-7 ownership is
+changed. The frozen boundary remains eight reverse imports, zero runtime
+cycles, 23 broad capabilities, and six reflection signatures.
+
+Stage 5.6 validation: the complete local non-external gate passed 1,881 tests
+with 17 skipped and 11 external tests deselected. Changed-Python compilation
+and `git diff --check` passed. Repository-graph build/check reported 429 files,
+8,812 symbols, 1,536 indexed tests, and 201 semantic records with no parse
+findings, fatal errors, or mismatches.
+
 Relevant current navigation:
 
 - `genai_data/MODULE_DEPENDENCIES.md`
@@ -946,5 +977,7 @@ Relevant current navigation:
 - `core/order_engine.py::OrderEngine`
 - `core/execution_ports.py::WebSocketClientFactory`
 - `external/coinbase_websocket.py::CoinbaseWebSocketClientFactory`
+- `order.py::create_stealth_order_span`
+- `order.py::create_limit_order_span`
 - `business/move_manager.py::MoveManager`
 - `dashboard_server.py::handle_client_message`

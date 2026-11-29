@@ -534,7 +534,13 @@ The Python `order.create_stealth_order_span()` function exposes the same
 contract. Legacy `order.create_limit_order_span()` is a compatibility adapter
 that now creates `max_order_count` independent equal-sized roots through this
 path. Its `delay_in_secs` and `post_only` arguments remain accepted but are
-deprecated; server-coordinated creation does not sleep between rungs.
+deprecated; server-coordinated creation does not sleep between rungs. The
+supported `python -m main` composition installs the same `ExecutionCore` used
+by the dashboard plus a detached product-metadata reader for optional legacy
+price camouflage. The compatibility module retains no bridge or manager
+capability. A direct span call raises `RuntimeError` when the runtime is not
+admitting; `create_limit_order_span()` preserves its legacy per-order error
+response shape for that rejection.
 
 ## 4) Internal Runtime Control API
 

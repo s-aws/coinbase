@@ -38,7 +38,7 @@ from core.stealth_order_manager import StealthOrderManager
 from dashboard_server import (
     DashboardExecutionProjectionSink,
     add_log_entry,
-    configure_runtime_dependencies,
+    configure_runtime_dependencies as configure_dashboard_runtime_dependencies,
     set_stealth_order_bridge,
     start_dashboard_server,
 )
@@ -61,6 +61,9 @@ from integration.stealth_lifecycle_hooks import (
 )
 from integration.websocket_hooks import get_global_hook_registry
 from logging_service import set_backend
+from order import (
+    configure_runtime_dependencies as configure_order_runtime_dependencies,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -87,6 +90,25 @@ class ApplicationRuntime:
     execution_core: ExecutionCore
     engine: OrderEngine
     controller: RuntimeController
+
+
+def configure_runtime_dependencies(
+    *,
+    orderbook: OrderBook,
+    execution_core: ExecutionCore,
+    state_publish_interval_seconds: float,
+) -> None:
+    """Install composed dependencies in retained operator adapters."""
+
+    configure_dashboard_runtime_dependencies(
+        orderbook=orderbook,
+        execution_core=execution_core,
+        state_publish_interval_seconds=state_publish_interval_seconds,
+    )
+    configure_order_runtime_dependencies(
+        execution_core=execution_core,
+        product_metadata_reader=orderbook.get_product_metadata,
+    )
 
 
 def _read_strict_boolean_env(

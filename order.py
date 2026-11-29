@@ -3,7 +3,8 @@
 Entry point for order creation with automated reveal conditions.
 
 UNIFIED ARCHITECTURE:
-All orders are created through the unified system via StealthOrderManager:
+All compatibility requests enter through the shared ExecutionCore facade and
+the authoritative StealthOrderManager lifecycle:
 - Orders have a reveal_condition that controls when they appear on the exchange
 - Immediate reveals (delay_seconds=0) behave like traditional orders
 - Time-delayed reveals hide orders for N seconds
@@ -55,8 +56,11 @@ Examples:
     ...     }
     ... )
 """
+from __future__ import annotations
+
 import uuid
 from random import uniform as random
+from typing import Any, Callable, Mapping, Optional
 import warnings
 
 from core.constants import DEFAULT_MAX_ORDER_REPLACEMENT
@@ -70,48 +74,75 @@ from core.enums import (
     StealthSpanSizeDistribution,
     TargetMovementType,
 )
+from core.execution_core import (
+    CreateStealthOrderSpanRequest,
+    ExecutionCore,
+)
 
-# Global stealth bridge reference (set by dashboard_server)
-_stealth_order_bridge = None
+ProductMetadataReader = Callable[[str], Mapping[str, Any]]
 
-def set_stealth_order_bridge(bridge):
-    """Set the global stealth order bridge reference.
-    
-    Called by dashboard_server during initialization to enable stealth order
-    support in create_limit_order_span().
-    
-    Args:
-        bridge: StealthOrderBridge instance
-    """
-    global _stealth_order_bridge
-    _stealth_order_bridge = bridge
+# The module-level functions are a retained compatibility API, so they require
+# one process-level adapter reference. ``main.py`` installs these dependencies
+# before exposing any operator transport. No bridge, manager, database, or
+# exchange capability is retained here.
+_EXECUTION_CORE: Optional[ExecutionCore] = None
+_PRODUCT_METADATA_READER: Optional[ProductMetadataReader] = None
 
-def get_stealth_order_bridge():
-    """Get the global stealth order bridge reference.
-    
-    Returns:
-        StealthOrderBridge instance if available, None otherwise
-    """
-    return _stealth_order_bridge
+
+def configure_runtime_dependencies(
+    *,
+    execution_core: ExecutionCore,
+    product_metadata_reader: ProductMetadataReader,
+) -> None:
+    """Install dependencies constructed by the supported composition root."""
+
+    if execution_core is None:
+        raise ValueError("execution_core is required")
+    if product_metadata_reader is None:
+        raise ValueError("product_metadata_reader is required")
+
+    global _EXECUTION_CORE
+    global _PRODUCT_METADATA_READER
+    _EXECUTION_CORE = execution_core
+    _PRODUCT_METADATA_READER = product_metadata_reader
+
+
+def _require_execution_core() -> ExecutionCore:
+    """Return the composed application facade or fail closed."""
+
+    if _EXECUTION_CORE is None:
+        raise RuntimeError(
+            "Order system not initialized. "
+            "Start the supported runtime with: python -m main"
+        )
+    return _EXECUTION_CORE
 
 
 def create_stealth_order_span(span_request: dict) -> dict:
-    """Create one declarative span through the canonical bridge coordinator.
+    """Create one declarative span through the application facade.
 
     ``span_request`` must include a UUID ``span_id``. Retrying the same request
     is resumable: deterministic per-rung ``client_order_id`` values allow the
-    bridge to return matching rungs as existing and create only missing rungs.
+    coordinator to return matching rungs as existing and create only missing
+    rungs.
     The returned aggregate status is ``success``, ``partial``, or ``error``;
     span creation is deliberately not represented as an atomic transaction.
     """
 
-    order_bridge = get_stealth_order_bridge()
-    if not order_bridge:
+    outcome = _require_execution_core().create_stealth_order_span(
+        CreateStealthOrderSpanRequest(span=span_request)
+    )
+    rejection = outcome.rejection
+    if rejection is not None:
         raise RuntimeError(
-            "Order system not initialized. "
-            "Ensure dashboard_server has been started."
+            "Order system is not accepting new orders: engine is "
+            f"{rejection.state.value} "
+            f"({rejection.category})"
         )
-    return order_bridge.create_stealth_order_span(span_request)
+    if outcome.value is None:
+        raise RuntimeError("Order creation completed without a result")
+    return outcome.value
+
 
 def get_immediate_reveal_condition() -> dict:
     """Create a reveal condition for immediate order placement (Time Delay 0).
@@ -140,6 +171,7 @@ def get_immediate_reveal_condition() -> dict:
         "jitter_seconds": 0
     }
 
+
 def generate_float(start: float, stop: float = None) -> float:
     """Generate a random float between two floats.
     
@@ -165,6 +197,7 @@ def generate_float(start: float, stop: float = None) -> float:
     """
     result = random(start, stop) if stop is not None else start
     return result
+
 
 def create_limit_order_span(
         order_base_size_range: dict = None,
@@ -302,10 +335,10 @@ def create_limit_order_span(
     if camouflage_round_numbers:
         try:
             from calculation.price_camouflage import camouflage_round_price
-            order_bridge = get_stealth_order_bridge()
+            metadata_reader = _PRODUCT_METADATA_READER
             product_meta = (
-                order_bridge.stealth_manager.get_product_metadata(product_id)
-                if order_bridge is not None
+                dict(metadata_reader(product_id) or {})
+                if metadata_reader is not None
                 else {}
             )
             price_increment = product_meta.get("price_increment")
@@ -374,11 +407,7 @@ def create_limit_order_span(
 
     # Preserve the public RuntimeError contract before entering the legacy
     # response-shaping exception boundary used for actual creation failures.
-    if get_stealth_order_bridge() is None:
-        raise RuntimeError(
-            "Order system not initialized. "
-            "Ensure dashboard_server has been started."
-        )
+    _require_execution_core()
 
     try:
         from datetime import datetime as dt

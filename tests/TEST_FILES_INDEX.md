@@ -78,7 +78,7 @@ an explicit user request.
 | [test_cancel_followup_stealth_id_passthrough.py](regression/test_cancel_followup_stealth_id_passthrough.py) | 8 | Regression: 2026-05-04 phantom-child / stranded-exposure incident plus exact cancellation evidence. |
 | [test_configuration_cloudflare_fallback.py](regression/test_configuration_cloudflare_fallback.py) | 3 | Regression coverage for transient malformed Coinbase gateway responses. |
 | [test_core_functionality.py](regression/test_core_functionality.py) | 10 | Regression tests - Critical path tests that must always pass before deployment. |
-| [test_create_limit_order_span_smoke.py](regression/test_create_limit_order_span_smoke.py) | 8 | Smoke tests for order.create_limit_order_span. |
+| [test_create_limit_order_span_smoke.py](regression/test_create_limit_order_span_smoke.py) | 13 | Compatibility-adapter routing, admission rejection, and legacy response coverage. |
 | [test_cross_source_reconciliation.py](regression/test_cross_source_reconciliation.py) | 16 | Authoritative REST execution convergence, exact-fill persistence, atomic Hotpoint acceptance, retry, quarantine, and drift-routing contracts. |
 | [test_dashboard_move_revealed_handler.py](regression/test_dashboard_move_revealed_handler.py) | 6 | Regression tests for the move_revealed_stealth_order dashboard |
 | [test_dashboard_rehide.py](regression/test_dashboard_rehide.py) | 6 | Manual Rehide uses the bridge and reports intent, never inferred exchange truth. |
@@ -86,7 +86,7 @@ an explicit user request.
 | [test_database_schema_bootstrap.py](regression/test_database_schema_bootstrap.py) | 9 | Complete schema provisioning plus guarded fresh-runtime deployment validation. |
 | [test_db_cursor_thread_safety.py](regression/test_db_cursor_thread_safety.py) | 2 | Regression: PostgresDB.get_cursor() must serialize cursor access across threads. |
 | [test_deployment_automation.py](regression/test_deployment_automation.py) | 6 | Release/deployment composition, exclusions, and stable paused-health contracts. |
-| [test_execution_core_contract.py](regression/test_execution_core_contract.py) | 11 | Contract coverage for the transport-neutral execution boundary. |
+| [test_execution_core_contract.py](regression/test_execution_core_contract.py) | 12 | Contract and composition coverage for the transport-neutral execution boundary. |
 | [test_exception_kwargs_signature.py](regression/test_exception_kwargs_signature.py) | 11 | Regression: every exception class accepts the kwargs that real call sites use. |
 | [test_fee_manager_lifecycle.py](regression/test_fee_manager_lifecycle.py) | 5 | Fee refresh publication remains stop-dominant during engine startup. |
 | [test_fee_multiplier_by_product_type.py](regression/test_fee_multiplier_by_product_type.py) | 6 | Regression: fee schedule and cushion must both be product-type aware. |

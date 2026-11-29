@@ -54,7 +54,7 @@ contract therefore classifies modules, with exact overrides, into these zones:
 | domain | shared vocabulary and calculation/policy code | domain, logging |
 | logging | shared logging adapter | logging |
 
-Stages 5.1-5.5 place `core.execution_core` and `core.execution_ports` in the
+Stages 5.1-5.6 place `core.execution_core` and `core.execution_ports` in the
 execution zone. The facade depends on
 domain enums/models, the runtime admission contract, and consumer-owned stealth
 command/query protocols; `main.py` supplies the shared runtime controller and
@@ -127,6 +127,14 @@ cleanup ownership but no longer imports the exchange package or stores raw
 credentials. Public SDK retry is explicitly enabled and private SDK retry is
 disabled in favor of the engine loop. This retires the last item-5 reverse
 import and two broad constructor capabilities.
+Stage 5.6 configures the retained `order.py` compatibility API directly from
+`main.py` with the shared `ExecutionCore` and a narrow detached
+product-metadata reader. Span origination now uses the typed facade request and
+atomic application-command admission instead of a process-global bridge;
+optional price camouflage no longer reaches through the bridge to its manager.
+The dashboard retains its reviewed handler bridge pending item 7 but no longer
+propagates that capability into `order.py`. The item-5 debt group remains empty
+and the frozen totals do not change.
 The separately approved terminal-follow-up checkpoint adds required
 `TerminalFollowUpPersistence` to `OrderEngine` and `StealthOrderManager`. The
 consumer-owned protocol and typed domain records stay in the execution/domain
@@ -147,11 +155,10 @@ validation selects a schema using the already-decoded enum method and adds no
 reverse dependency into execution owners.
 
 These directions describe the target modular monolith. Existing reverse edges
-are exact debt entries rather than broad package exemptions. Item 4 retired
-every forbidden configuration edge and the former runtime import cycle; its
-empty group remains in the machine contract so regression is visible. The
-remaining edges are grouped by the later checklist item expected to retire
-them:
+are exact debt entries rather than broad package exemptions. Items 4 and 5
+retired their forbidden edges and retain empty groups in the machine contract
+so regression is visible. The remaining edges are grouped by the later
+checklist item expected to retire them:
 
 - item 6: market-data persistence and direct venue ownership;
 - item 7: operator transport directly reading persistence;

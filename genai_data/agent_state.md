@@ -3,6 +3,12 @@
 ## Status
 
 - Last updated (ET): 2026-11-29.
+- Completed implementation objective: Execution Core stage 5.6. The retained
+  `order.py` compatibility API is composed by `main.py` with the shared
+  `ExecutionCore` and a narrow detached product-metadata reader. Span
+  origination now uses the same atomic application-command admission boundary
+  as the dashboard; no bridge or manager capability remains in the adapter,
+  and checklist item 5 is complete.
 - Completed implementation objective: Execution Core stage 5.4C.5. Hotpoint
   placement, restart hydration, and decay selection now consume one required
   typed persistence capability; accepted roots and exchange identities commit
@@ -105,48 +111,41 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: Execution Core stage 5.5 moves authenticated
-  Coinbase WebSocket construction behind one required consumer-owned factory
-  while leaving connection, subscription, shutdown, cleanup, generation, and
-  reconnect lifecycle ownership in `OrderEngine`.
-- Approval: on 2026-11-29 the operator approved the reviewed Stage 5.5
-  implementation boundary, including the narrow connection/factory protocols,
-  credential-owning concrete adapter, vendor-exception translation, all engine
-  construction sites, tests, living documentation, repository-graph
-  reconciliation, tracked-file staging, and the task-ending commit.
-- Approved behavior: `main.py` constructs one credential-configured factory;
-  every concurrent worker call returns a fresh wrapper; public clients retain
-  explicit SDK retry while the single private client retains `retry=False` and
-  the engine-owned generation/reconnect loop. The engine keeps its current
-  pre-stop gate, role-channel selection, connect/subscribe/poll/disconnect
-  sequence, private backoff, and cleanup policy. SDK close exceptions translate
-  to the existing project WebSocket connection exception without changing
-  reconnect decisions.
-- Scope: WebSocket connection and factory protocols, the concrete Coinbase
-  factory/wrapper, runtime composition, `OrderEngine` constructor and connection
-  path, every executable construction site and example, exact reconnect and
-  cleanup coverage, dependency debt, living documentation, and code graph.
-- Explicit non-goals: no public-reconnect redesign, user-feed snapshot/sequence
-  or cumulative-observation change, exact-execution change, SDK version pin,
-  wrapper advanced-SDK escape cleanup, database/schema/data/transaction change,
-  UI/API/CLI/backup/protocol change, deployment, exchange activity, Git push,
-  Stage 5.6 compatibility work, or unrelated lifecycle cleanup.
-- Accepted risks and defaults: public recovery continues to rely on the
-  Coinbase SDK's internal retry behavior, while private recovery remains
-  engine-owned. The existing `coinbase-advanced-py>=1.8,<2` release range and
-  exchange-internal broad wrapper capability remain separately deferred.
-- Baseline: branch `prod` matches `origin/prod` at
-  `ac1153327eb74a5fbb8d2597b5ad85733d352ea9`; the worktree was clean before
-  this workflow-state update and the repository-graph check passed.
+- Completed objective: Execution Core stage 5.6 moves the retained `order.py`
+  compatibility functions behind the accepted facade and closes modular-
+  monolith checklist item 5.
+- Approval: on 2026-11-29 the operator approved the reviewed Stage 5.6 plan,
+  including direct composition, typed span delegation, narrow metadata access,
+  admission rejection behavior, stale diagnostic removal, complete validation,
+  documentation/graph reconciliation, and the task-ending commit.
+- Implemented behavior: `main.py` installs the same `ExecutionCore` in the
+  dashboard and compatibility adapter. `order.create_stealth_order_span()`
+  delegates a `CreateStealthOrderSpanRequest`; admitted calls preserve the span
+  aggregate and rejected calls raise a state-bearing `RuntimeError`.
+  `create_limit_order_span()` retains its legacy per-order success/error shape,
+  defaults, midpoint sizing, deprecations, and optional fail-soft camouflage.
+  Camouflage reads detached metadata through one narrow callable rather than
+  reaching through the bridge to its manager.
+- Scope: `order.py`, canonical composition, removal of the dashboard's hidden
+  compatibility-registration side effect, compatibility and composition tests,
+  two obsolete `genai_tools` diagnostics, living documentation, boundary
+  evidence, and repository graph.
+- Explicit non-goals: no facade method expansion, lifecycle/database/schema/
+  transaction/exchange change, dashboard-handler extraction, market-data
+  extraction, UI/protocol/CLI/deployment change, exchange activity, Git push,
+  or unrelated cleanup.
+- Baseline: branch `prod` and `origin/prod` matched at `32c96392`; the worktree
+  was clean and the repository-graph check passed before implementation.
 - Validated boundary: eight reverse imports, zero runtime cycles, 23 broad
   capabilities, and six reflection signatures.
-- Validation: the complete local non-external gate passed 1,873 tests with 17
+- Validation: the complete local non-external gate passed 1,881 tests with 17
   skipped and 11 external tests deselected. Changed-Python compilation and
-  `git diff --check` passed. Repository-graph build/check reported 431 files,
-  8,798 symbols, 1,530 indexed tests, and 201 semantic records with no parse
+  `git diff --check` passed. Repository-graph build/check reported 429 files,
+  8,812 symbols, 1,536 indexed tests, and 201 semantic records with no parse
   findings, fatal errors, or mismatches.
-- Next gate: Stage 5.6 compatibility and closeout remains separately gated and
-  requires its own focused review and operator approval before source changes.
+- Next gate: modular-monolith checklist item 6, public market-data ownership,
+  requires its own focused investigation, blast-radius review, and operator
+  approval before source changes.
 
 ## Completed Automation Checklist
 
@@ -174,10 +173,9 @@
 
 ## Modular Monolith Boundary Checklist
 
-Items 1 through 4 are complete. Item 5 stages 5.1-5.5 and the durable
-terminal-follow-up-origination checkpoint are implemented and validated. The
-incomplete partial-fill strategy and synthetic execution-progress model are
-retired. Stage 5.6 requires separate operator approval before code changes.
+Items 1 through 5 are complete. The incomplete partial-fill strategy and
+synthetic execution-progress model are retired. Item 6 requires a separate
+focused review and operator approval before code changes.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
    complete and validated; canonical product-type coverage is retained.
@@ -269,8 +267,12 @@ retired. Stage 5.6 requires separate operator approval before code changes.
    engine-owned retry,
    and project-exception translation. `OrderEngine` retains connection,
    channel, generation, reconnect, backoff, and cleanup ownership without raw
-   credentials or Coinbase/external imports. Stage 5.6 remains separately
-   gated.
+   credentials or Coinbase/external imports. Stage 5.6 composes the retained
+   `order.py` compatibility adapter with that same facade and a narrow detached
+   metadata reader, removes its bridge/manager reach-through and the
+   dashboard's hidden registration side effect, and preserves legacy request
+   and response shaping. Item 5 is complete; its empty debt group remains as a
+   regression sentinel.
 6. Extract public market-data ownership into an in-process component.
 7. Separate operator WebSocket transport from application commands and read
    projections. The approved console Stage 1 framing and Stage 2A complete

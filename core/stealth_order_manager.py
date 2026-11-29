@@ -362,8 +362,8 @@ class StealthOrderManager:
             return {}
         return dict(self._product_metadata_reader(product_id) or {})
 
-    # Compatibility delegate for the internal call sites that predate the
-    # public reader used by the bridge and legacy order adapter.
+    # Compatibility delegate for internal call sites that predate the public
+    # detached metadata reader.
     def _get_product_metadata(self, product_id: str) -> dict[str, Any]:
         return self.get_product_metadata(product_id)
 
