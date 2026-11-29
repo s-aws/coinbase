@@ -1,6 +1,7 @@
 """Fail-closed startup ordering for stealth decision activation."""
 
 import threading
+from queue import Queue
 
 from unittest.mock import Mock, call, patch
 
@@ -8,6 +9,7 @@ import pytest
 
 import main
 import core.order_engine as order_engine_module
+from business.public_market_data import PublicMarketDataComponent
 from core import startup_reconciler
 from core.enums import (
     EngineState,
@@ -16,6 +18,7 @@ from core.enums import (
 )
 from core.exceptions import WebSocketConnectionError
 from core.runtime_controller import RuntimeController
+from external.websocket_connection import run_websocket_connection
 
 
 pytestmark = pytest.mark.regression
@@ -33,21 +36,20 @@ def _bare_order_engine() -> main.OrderEngine:
     engine._background_threads_started = False
     engine._stop_cleanup_lock = threading.Lock()
     engine._shutdown_event = threading.Event()
-    engine._market_tick_recorder = None
-    engine._market_metrics_tracker = None
-    engine._market_metrics_warm_loader = None
+    engine._worker_queue_poll_seconds = 0.01
     engine._hotpoint_decay_sweeper = None
     engine.execution_reconciler = Mock(name="execution_reconciler")
     engine.event_executor = Mock(name="event_executor")
     engine.fee_manager = None
     engine.projection_sink = Mock(name="projection_sink")
-    engine.subscription = type(
-        "Subscription",
-        (),
-        {"channels": (), "product_ids": ()},
-    )()
-    engine.websocket_client_factory = Mock(name="websocket_client_factory")
-    engine.websocket_thread_maximum = 0
+    engine.product_ids = ()
+    engine.private_channels = ()
+    engine._private_websocket_client_builder = Mock(
+        name="private_websocket_client_builder"
+    )
+    engine._websocket_connection_runner = Mock(
+        name="websocket_connection_runner"
+    )
     return engine
 
 
@@ -61,7 +63,8 @@ def _actors():
         lambda _name, start, _stop: (start(), True)[1]
     )
     engine = Mock(name="engine")
-    return bridge, controller, engine
+    public_market_data = Mock(name="public_market_data")
+    return bridge, controller, engine, public_market_data
 
 
 def _reconciliation_report():
@@ -71,7 +74,7 @@ def _reconciliation_report():
 def test_unavailable_reconciliation_result_blocks_activation_and_engine(
     monkeypatch,
 ) -> None:
-    bridge, controller, engine = _actors()
+    bridge, controller, engine, public_market_data = _actors()
     periodic_factory = Mock(name="PeriodicReconciler")
     monkeypatch.setattr(main, "run_startup_reconciliation", Mock(return_value=None))
     monkeypatch.setattr(main, "PeriodicReconciler", periodic_factory)
@@ -81,6 +84,7 @@ def test_unavailable_reconciliation_result_blocks_activation_and_engine(
             stealth_bridge=bridge,
             controller=controller,
             engine=engine,
+            public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
         )
 
@@ -91,7 +95,7 @@ def test_unavailable_reconciliation_result_blocks_activation_and_engine(
 
 
 def test_reconciliation_exception_blocks_activation_and_engine(monkeypatch) -> None:
-    bridge, controller, engine = _actors()
+    bridge, controller, engine, public_market_data = _actors()
     reconcile = Mock(side_effect=RuntimeError("REST unavailable"))
     periodic_factory = Mock(name="PeriodicReconciler")
     monkeypatch.setattr(main, "run_startup_reconciliation", reconcile)
@@ -102,6 +106,7 @@ def test_reconciliation_exception_blocks_activation_and_engine(monkeypatch) -> N
             stealth_bridge=bridge,
             controller=controller,
             engine=engine,
+            public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
         )
 
@@ -112,7 +117,7 @@ def test_reconciliation_exception_blocks_activation_and_engine(monkeypatch) -> N
 
 
 def test_activation_failure_blocks_periodic_reconciler_and_engine(monkeypatch) -> None:
-    bridge, controller, engine = _actors()
+    bridge, controller, engine, public_market_data = _actors()
     bridge.activate_decisions.side_effect = RuntimeError("scheduler failed")
     periodic_factory = Mock(name="PeriodicReconciler")
     monkeypatch.setattr(
@@ -127,6 +132,7 @@ def test_activation_failure_blocks_periodic_reconciler_and_engine(monkeypatch) -
             stealth_bridge=bridge,
             controller=controller,
             engine=engine,
+            public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
         )
 
@@ -137,7 +143,7 @@ def test_activation_failure_blocks_periodic_reconciler_and_engine(monkeypatch) -
 
 def test_successful_startup_crosses_each_gate_in_order(monkeypatch) -> None:
     events = []
-    bridge, controller, engine = _actors()
+    bridge, controller, engine, public_market_data = _actors()
     periodic_reconciler = Mock(name="periodic_reconciler")
     periodic_factory = Mock(
         name="PeriodicReconciler",
@@ -167,6 +173,9 @@ def test_successful_startup_crosses_each_gate_in_order(monkeypatch) -> None:
     controller.complete_startup.side_effect = (
         lambda: events.append("complete_startup") or True
     )
+    public_market_data.start.side_effect = (
+        lambda: events.append("public_market_data_started")
+    )
 
     def run_forever(*, on_background_threads_started):
         events.append("background_threads_started")
@@ -179,6 +188,7 @@ def test_successful_startup_crosses_each_gate_in_order(monkeypatch) -> None:
         stealth_bridge=bridge,
         controller=controller,
         engine=engine,
+        public_market_data=public_market_data,
         rest_client=TEST_REST_CLIENT,
     )
 
@@ -189,6 +199,7 @@ def test_successful_startup_crosses_each_gate_in_order(monkeypatch) -> None:
         "register_periodic_stop",
         "periodic_start",
         "background_threads_started",
+        "public_market_data_started",
         "complete_startup",
         "engine_wait",
     ]
@@ -238,6 +249,7 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
     controller = RuntimeController()
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
+    public_market_data = Mock(name="public_market_data")
     periodic = Mock(name="periodic")
 
     bridge.start.side_effect = lambda: events.append("bridge_hydrated")
@@ -277,12 +289,16 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
     engine.reconcile_authoritative_execution_startup.side_effect = (
         lambda _open_ids: events.append("authoritative_execution")
     )
+    public_market_data.start.side_effect = (
+        lambda: events.append("public_market_data_started")
+    )
 
     main._run_application(
         start_paused=start_paused,
         stealth_bridge=bridge,
         controller=controller,
         engine=engine,
+        public_market_data=public_market_data,
         rest_client=TEST_REST_CLIENT,
     )
 
@@ -296,6 +312,7 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
         "decisions_active",
         "periodic_started",
         "background_threads_started",
+        "public_market_data_started",
         f"ready_{expected_state.value}",
     ]
     assert controller.state is expected_state
@@ -332,6 +349,7 @@ def test_admin_pause_during_reconciliation_survives_readiness(monkeypatch) -> No
     controller = RuntimeController()
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
+    public_market_data = Mock(name="public_market_data")
 
     monkeypatch.setattr(main, "set_stealth_order_bridge", Mock())
     monkeypatch.setattr(main, "start_dashboard_server", Mock())
@@ -353,6 +371,7 @@ def test_admin_pause_during_reconciliation_survives_readiness(monkeypatch) -> No
         stealth_bridge=bridge,
         controller=controller,
         engine=engine,
+        public_market_data=public_market_data,
         rest_client=TEST_REST_CLIENT,
     )
 
@@ -364,6 +383,16 @@ def test_startup_failure_drains_every_started_component(monkeypatch) -> None:
     controller = RuntimeController()
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
+    public_market_data = Mock(name="public_market_data")
+    stop_order = []
+    engine.prepare_for_global_drain.side_effect = (
+        lambda: stop_order.append("engine_quiesce")
+    )
+    public_market_data.stop.side_effect = (
+        lambda: stop_order.append("public_market_data")
+    )
+    bridge.stop.side_effect = lambda: stop_order.append("stealth_bridge")
+    engine.stop.side_effect = lambda: stop_order.append("order_engine")
 
     monkeypatch.setattr(main, "set_stealth_order_bridge", Mock())
     monkeypatch.setattr(main, "start_dashboard_server", Mock())
@@ -380,12 +409,20 @@ def test_startup_failure_drains_every_started_component(monkeypatch) -> None:
             stealth_bridge=bridge,
             controller=controller,
             engine=engine,
+            public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
         )
 
     assert controller.state is EngineState.STOPPED
+    public_market_data.stop.assert_called_once_with()
     bridge.stop.assert_called_once_with()
     engine.stop.assert_called_once_with()
+    assert stop_order == [
+        "engine_quiesce",
+        "public_market_data",
+        "stealth_bridge",
+        "order_engine",
+    ]
     bridge.activate_decisions.assert_not_called()
     engine.run_forever.assert_not_called()
 
@@ -396,6 +433,7 @@ def test_hydration_failure_never_exposes_dashboard_or_later_stages(
     controller = RuntimeController()
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
+    public_market_data = Mock(name="public_market_data")
     bridge.start.side_effect = RuntimeError("hydration failed")
     dashboard = Mock(name="start_dashboard_server")
     reconcile = Mock(name="run_startup_reconciliation")
@@ -413,6 +451,7 @@ def test_hydration_failure_never_exposes_dashboard_or_later_stages(
             stealth_bridge=bridge,
             controller=controller,
             engine=engine,
+            public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
         )
 
@@ -422,6 +461,7 @@ def test_hydration_failure_never_exposes_dashboard_or_later_stages(
     bridge.activate_decisions.assert_not_called()
     periodic_factory.assert_not_called()
     engine.run_forever.assert_not_called()
+    public_market_data.stop.assert_called_once_with()
     bridge.stop.assert_called_once_with()
     engine.stop.assert_called_once_with()
 
@@ -432,6 +472,7 @@ def test_background_thread_start_failure_never_publishes_readiness(
     controller = RuntimeController()
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
+    public_market_data = Mock(name="public_market_data")
     periodic = Mock(name="periodic")
 
     monkeypatch.setattr(main, "set_stealth_order_bridge", Mock())
@@ -451,10 +492,12 @@ def test_background_thread_start_failure_never_publishes_readiness(
             stealth_bridge=bridge,
             controller=controller,
             engine=engine,
+            public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
         )
 
     assert controller.state is EngineState.STOPPED
+    public_market_data.stop.assert_called_once_with()
     bridge.stop.assert_called_once_with()
     engine.stop.assert_called_once_with()
     periodic.stop.assert_called_once_with()
@@ -466,6 +509,7 @@ def test_shutdown_before_worker_readiness_cannot_reopen_admission(
     controller = RuntimeController()
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
+    public_market_data = Mock(name="public_market_data")
     monkeypatch.setattr(
         main,
         "run_startup_reconciliation",
@@ -488,6 +532,7 @@ def test_shutdown_before_worker_readiness_cannot_reopen_admission(
             stealth_bridge=bridge,
             controller=controller,
             engine=engine,
+            public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
         )
 
@@ -502,6 +547,7 @@ def test_startup_exception_finishes_drain_even_if_state_is_already_draining(
     controller = RuntimeController()
     bridge = Mock(name="bridge")
     engine = Mock(name="engine")
+    public_market_data = Mock(name="public_market_data")
 
     monkeypatch.setattr(main, "set_stealth_order_bridge", Mock())
     monkeypatch.setattr(main, "start_dashboard_server", Mock())
@@ -526,10 +572,12 @@ def test_startup_exception_finishes_drain_even_if_state_is_already_draining(
             stealth_bridge=bridge,
             controller=controller,
             engine=engine,
+            public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
         )
 
     assert controller.state is EngineState.STOPPED
+    public_market_data.stop.assert_called_once_with()
     bridge.stop.assert_called_once_with()
     engine.stop.assert_called_once_with()
 
@@ -786,6 +834,19 @@ def test_order_engine_readiness_commit_precedes_concurrent_stop() -> None:
     assert engine._shutdown_event.is_set()
 
 
+def test_engine_status_counts_only_engine_owned_private_workers() -> None:
+    engine = _bare_order_engine()
+    engine.private_channels = ("heartbeats", "user")
+    engine.get_user_feed_metrics = Mock(return_value={})
+
+    payload = engine._build_engine_status_payload(event_queue_depth=3)
+
+    # Two engine housekeeping workers, two private channel consumers, and
+    # the sole private WebSocket. Public market workers have their own health.
+    assert payload["threads_active"] == 5
+    assert payload["event_queue_depth"] == 3
+
+
 def test_engine_status_is_non_running_until_runtime_readiness(
     monkeypatch,
 ) -> None:
@@ -941,12 +1002,9 @@ def test_stop_cannot_be_overwritten_by_stale_monitor_status(
     assert all(payload["running"] is False for payload in published)
 
 
-def test_order_engine_stop_retries_component_cleanup(monkeypatch) -> None:
+def test_order_engine_stop_retries_owned_component_cleanup(monkeypatch) -> None:
     controller = RuntimeController()
     engine = _bare_order_engine()
-    recorder = Mock(name="market_tick_recorder")
-    recorder.stop.side_effect = [RuntimeError("first stop failed"), None]
-    engine._market_tick_recorder = recorder
     fee_manager = Mock(name="fee_manager")
     fee_manager.stop.side_effect = [RuntimeError("first stop failed"), None]
     engine.fee_manager = fee_manager
@@ -959,12 +1017,11 @@ def test_order_engine_stop_retries_component_cleanup(monkeypatch) -> None:
     engine.stop()
 
     assert engine._shutdown_event.is_set()
-    assert recorder.stop.call_count == 2
     assert fee_manager.stop.call_count == 2
     assert engine.event_executor.shutdown.call_count == 2
 
 
-def test_order_engine_stop_during_fee_refresh_prevents_websocket_start(
+def test_order_engine_stop_during_fee_refresh_prevents_private_websocket_start(
     monkeypatch,
 ) -> None:
     engine = _bare_order_engine()
@@ -973,10 +1030,11 @@ def test_order_engine_stop_during_fee_refresh_prevents_websocket_start(
     engine._start_hotpoint_background = Mock()
     engine.reconcile_parent_child_order_ids_periodically = lambda **_kwargs: None
     engine._monitor_engine_status = lambda: None
-    engine.rotate_seen_events_buckets = lambda: None
-    engine.subscription = type("Subscription", (), {"channels": ()})()
-    engine.websocket_thread_maximum = 2
-    engine.connect_to_websocket = Mock(name="connect_to_websocket")
+    engine.private_channels = ("heartbeats",)
+    engine.event_queue = {"heartbeats": Queue()}
+    engine.connect_to_user_websocket = Mock(
+        name="connect_to_user_websocket"
+    )
 
     refresh_entered = threading.Event()
     release_refresh = threading.Event()
@@ -1015,7 +1073,7 @@ def test_order_engine_stop_during_fee_refresh_prevents_websocket_start(
     runner = threading.Thread(target=run)
     runner.start()
     assert refresh_entered.wait(timeout=1.0)
-    assert all(not name.startswith("websocket_thread_") for name in started_names)
+    assert "user_websocket_thread" not in started_names
 
     stopper = threading.Thread(target=engine.stop)
     stopper.start()
@@ -1029,8 +1087,8 @@ def test_order_engine_stop_during_fee_refresh_prevents_websocket_start(
     assert not runner.is_alive()
     assert len(startup_errors) == 1
     assert "initial fee refresh" in str(startup_errors[0])
-    assert all(not name.startswith("websocket_thread_") for name in started_names)
-    engine.connect_to_websocket.assert_not_called()
+    assert "user_websocket_thread" not in started_names
+    engine.connect_to_user_websocket.assert_not_called()
 
 
 def test_shutdown_after_fee_worker_commit_skips_initial_fee_rest(
@@ -1043,10 +1101,11 @@ def test_shutdown_after_fee_worker_commit_skips_initial_fee_rest(
     engine._start_hotpoint_background = Mock()
     engine.reconcile_parent_child_order_ids_periodically = lambda **_kwargs: None
     engine._monitor_engine_status = lambda: None
-    engine.rotate_seen_events_buckets = lambda: None
-    engine.connect_to_websocket = Mock(name="connect_to_websocket")
-    engine.subscription = type("Subscription", (), {"channels": ()})()
-    engine.websocket_thread_maximum = 2
+    engine.connect_to_user_websocket = Mock(
+        name="connect_to_user_websocket"
+    )
+    engine.private_channels = ("heartbeats",)
+    engine.event_queue = {"heartbeats": Queue()}
 
     fee_manager = Mock(name="fee_manager")
 
@@ -1067,40 +1126,41 @@ def test_shutdown_after_fee_worker_commit_skips_initial_fee_rest(
 
     fee_manager.start_periodic_refresh.assert_called_once_with()
     fee_manager.refresh_now.assert_not_called()
-    engine.connect_to_websocket.assert_not_called()
+    engine.connect_to_user_websocket.assert_not_called()
+
+
+def _websocket_component() -> PublicMarketDataComponent:
+    component = object.__new__(PublicMarketDataComponent)
+    component._shutdown_event = threading.Event()
+    component.product_ids = ("BTC-USDC",)
+    component.public_channels = ("ticker",)
+    component._websocket_client_builder = Mock(
+        name="public_websocket_client_builder"
+    )
+    component._websocket_connection_runner = run_websocket_connection
+    component.on_open = Mock(name="on_open")
+    component.on_message = Mock(name="on_message")
+    component.log_message = Mock(name="log_message")
+    component.build_event_log_payload = Mock(return_value={})
+    return component
 
 
 def test_pre_stopped_websocket_worker_never_connects() -> None:
-    engine = _bare_order_engine()
-    engine._shutdown_event.set()
+    component = _websocket_component()
+    component._shutdown_event.set()
 
-    engine.connect_to_websocket()
+    component.connect_to_websocket()
 
-    engine.websocket_client_factory.create_public.assert_not_called()
-    engine.websocket_client_factory.create_private.assert_not_called()
-
-
-def _websocket_engine() -> main.OrderEngine:
-    engine = _bare_order_engine()
-    engine.on_open = Mock(name="on_open")
-    engine.on_message = Mock(name="on_message")
-    engine.subscription = type(
-        "Subscription",
-        (),
-        {"channels": ("ticker",), "product_ids": ("BTC-USDC",)},
-    )()
-    engine.log_message = Mock(name="log_message")
-    engine.build_event_log_payload = Mock(return_value={})
-    return engine
+    component._websocket_client_builder.assert_not_called()
 
 
 def test_websocket_stop_after_connect_disconnects_without_subscribing() -> None:
-    engine = _websocket_engine()
+    component = _websocket_component()
     wrapper = Mock(name="websocket_wrapper")
-    wrapper.connect.side_effect = engine._shutdown_event.set
-    engine.websocket_client_factory.create_public.return_value = wrapper
+    wrapper.connect.side_effect = component._shutdown_event.set
+    component._websocket_client_builder.return_value = wrapper
 
-    engine.connect_to_websocket()
+    component.connect_to_websocket()
 
     wrapper.connect.assert_called_once_with()
     wrapper.subscribe.assert_not_called()
@@ -1108,12 +1168,12 @@ def test_websocket_stop_after_connect_disconnects_without_subscribing() -> None:
 
 
 def test_websocket_normal_loop_exit_disconnects_owned_client() -> None:
-    engine = _websocket_engine()
+    component = _websocket_component()
     wrapper = Mock(name="websocket_wrapper")
     wrapper.sleep_with_exception_check.return_value = True
-    engine.websocket_client_factory.create_public.return_value = wrapper
+    component._websocket_client_builder.return_value = wrapper
 
-    engine.connect_to_websocket()
+    component.connect_to_websocket()
 
     wrapper.connect.assert_called_once_with()
     wrapper.subscribe.assert_called_once_with(
@@ -1124,30 +1184,30 @@ def test_websocket_normal_loop_exit_disconnects_owned_client() -> None:
 
 
 def test_websocket_connect_failure_preserves_error_and_disconnects() -> None:
-    engine = _websocket_engine()
+    component = _websocket_component()
     wrapper = Mock(name="websocket_wrapper")
     wrapper.connect.side_effect = RuntimeError("SDK open failed")
-    engine.websocket_client_factory.create_public.return_value = wrapper
+    component._websocket_client_builder.return_value = wrapper
 
     with pytest.raises(RuntimeError, match="SDK open failed"):
-        engine.connect_to_websocket()
+        component.connect_to_websocket()
 
     wrapper.subscribe.assert_not_called()
     wrapper.disconnect.assert_called_once_with()
 
 
 def test_public_websocket_close_is_logged_and_disconnects() -> None:
-    engine = _websocket_engine()
+    component = _websocket_component()
     wrapper = Mock(name="websocket_wrapper")
     wrapper.sleep_with_exception_check.side_effect = (
         WebSocketConnectionError("public socket closed")
     )
-    engine.websocket_client_factory.create_public.return_value = wrapper
+    component._websocket_client_builder.return_value = wrapper
 
-    engine.connect_to_websocket()
+    component.connect_to_websocket()
 
     wrapper.disconnect.assert_called_once_with()
-    engine.log_message.assert_any_call("connection", {})
+    component.log_message.assert_any_call("connection", {})
 
 
 @pytest.mark.parametrize("value", ("1", "TRUE", "yes", "On"))

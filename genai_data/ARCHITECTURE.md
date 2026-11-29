@@ -7,6 +7,9 @@ remain the evidence for runtime behavior.
 
 The runtime is centered on a single `OrderEngine` instance (`core/order_engine.py`) with supporting subsystems:
 
+- `business/public_market_data.py`: redundant public-feed lifecycle, parsing,
+  deduplication, bounded ingress, ordered ticker effects, market telemetry, and
+  public-feed health.
 - `core/user_feed_processor.py`: authenticated connection-generation state,
   ordered envelope reduction, bounded keyed dispatch, and feed metrics.
 - `dashboard_server.py` + `operator_api/`: versioned operator JSON-RPC
@@ -23,8 +26,9 @@ The runtime is centered on a single `OrderEngine` instance (`core/order_engine.p
 
 `main.py` is the sole process composition root. `main()` loads the environment
 and product-file settings; `build_application_runtime()` constructs one REST
-adapter, one shared `OrderBook`, the manager/bridge/engine graph, and the
-Execution Core, dashboard, persistence, and reconciliation adapters. It
+adapter, one shared `OrderBook`, the public-market component, the
+manager/bridge/engine graph, and the Execution Core, dashboard, persistence,
+and reconciliation adapters. It
 resolves the four
 existing hook registries once and injects the same placement and lifecycle
 instances wherever they are consumed. It also installs one synchronous
@@ -51,8 +55,11 @@ persistence mutations remain owned by the bridge, manager, and engine.
 
 `core/execution_ports.py` owns the structural contracts for fill-ledger,
 event-stream, cancelled-move, span-parent, stealth-state, and stealth-parent
-persistence; order/position/status/log/ticker/spread projections; and
-WebSocket, fill, placement, and stealth-lifecycle hooks. `OrderEngine` and
+persistence; order/position/status/log projections; private WebSocket
+construction; and fill, placement, and stealth-lifecycle hooks.
+`business/market_data_ports.py` owns public WebSocket construction,
+market-strategy/ticker/spread projection, and tick-persistence contracts.
+`OrderEngine` and
 `StealthOrderManager` default to explicit stateless no-ops only for projection
 and hook capabilities when constructed outside the canonical runtime.
 Persistence capabilities are required explicitly. `main.py` supplies one
@@ -66,9 +73,10 @@ existing registries, including best-effort stealth lifecycle auditing.
 
 1. **Ingress Layer**
 - Public Coinbase ticker/heartbeat envelopes flow through
-  `OrderEngine.on_message`; authenticated user/futures-balance/heartbeat
-  envelopes enter through `OrderEngine.on_user_message` on a separate
-  `WSUserClient` connection and are owned by its `UserFeedProcessor`.
+  `PublicMarketDataComponent.on_message`; authenticated
+  user/futures-balance/heartbeat envelopes enter through
+  `OrderEngine.on_user_message` on a separate `WSUserClient` connection and are
+  owned by its `UserFeedProcessor`.
 - Operator JSON-RPC requests flow through `operator_api.protocol` validation
   into the explicit `dashboard_server.handle_client_message` dispatcher.
 - A newly registered operator socket is excluded from notification fanout until
@@ -139,8 +147,8 @@ modules, new reverse-zone imports, new import cycles, new broad/untyped
 constructor capability surfaces, and new reflection mechanisms that can hide
 those surfaces.
 
-The contract records five reverse-zone import edges, no strongly connected
-runtime import component, 23 broad constructor capability surfaces, and six
+The contract records three reverse-zone import edges, no strongly connected
+runtime import component, 19 broad constructor capability surfaces, and five
 reflection/namespace escape signatures. Item 4 retired the configuration edges
 and former import cycle; the supported operator-surface cleanup retired six
 more import-debt edges and one reflection signature. Execution Core stage 5.3
@@ -202,8 +210,18 @@ process singletons. Recorder submission under `ticker_lock` is bounded and
 non-blocking; DDL and INSERT work runs on the recorder worker through
 `DatabaseMarketDataPersistenceAdapter`. The dashboard receives only a metrics
 snapshot callable, and asynchronous history replay cannot replace a newer live
-latest-price marker. Actual public-feed ownership extraction remains Stage 6.2
-and requires separate approval.
+latest-price marker. At that checkpoint, actual public-feed ownership
+extraction remained separately gated as Stage 6.2.
+Stage 6.2 adds one instance-owned `PublicMarketDataComponent` and moves public
+connection fan-out, parsing, cross-replica deduplication, bounded ingress and
+recovery, latest-ticker state, ordered ticker effects, telemetry, metrics, and
+health out of `OrderEngine`. The engine now owns only the authenticated private
+feed and execution lifecycle. Both owners call one external mechanical
+connect/subscribe/poll/disconnect runner, while public SDK retry and private
+engine generation/reconnect/backoff retain their prior owners. Item 6 has no
+remaining reverse imports. The ownership extraction reduces the boundary to
+3/0/19/5 without changing public continuity semantics; that behavioral review
+remains separately gated as Stage 6.3.
 The separately approved terminal-origination checkpoint adds required
 `TerminalFollowUpPersistence` without authorizing factual-progress or hotpoint
 work. Ordinary terminal events use `(source placement client_order_id,
@@ -233,23 +251,28 @@ maintenance procedure.
 
 Projection dispatch remains synchronous. Order, position, and lifecycle status
 publication can occur inside existing engine critical sections, and ticker and
-spread publication occurs under `ticker_lock`. The dashboard sink therefore
+spread publication occurs under the public component's `ticker_lock`. The
+dashboard sink therefore
 delegates only to bounded in-memory mutation or event-loop scheduling; future
 adapters must not add blocking network or database work at these call sites.
 
 ## Threading Model
 
 `OrderEngine.start_background_threads()` starts:
-- `websocket_thread_maximum` redundant public connections for configured
-  public channels and exactly one private connection when private payload
-  channels are configured; every worker receives a fresh adapter-created SDK
-  client, with SDK retry enabled publicly and disabled for the engine-owned
-  private reconnect loop
-- one worker per subscribed channel (user, ticker, heartbeats, futures_balance_summary)
+- exactly one private connection when private channels are configured; every
+  reconnect receives a fresh adapter-created SDK client, with SDK retry disabled
+  for the engine-owned private generation/reconnect loop
+- one worker for the single private ordered reducer queue
 - periodic parent/child reconciliation loop
-- dedup bucket rotation loop
 - dashboard status monitor loop
 - fee manager refresh loop (hourly)
+
+`PublicMarketDataComponent.start()` then starts, before readiness:
+
+- `websocket_thread_maximum` redundant public connections for configured public
+  channels, each with a fresh adapter-created client and public SDK retry
+- one worker per public channel (ticker and heartbeat in the canonical runtime)
+- dedup bucket rotation loop
 - bounded market tick persistence worker and retention sweeper (when the
   explicit recorder is configured)
 - asynchronous market-metrics history replay (when its reader is configured)
@@ -277,8 +300,9 @@ one event/deadline worker. An incomplete hydration, unresolved exact execution,
 quarantine, pending terminal/rearm effect, or failed schedule build blocks
 engine startup. Reconciliation has no environment bypass. Periodic drift and
 durable exact-work recovery start next, followed by
-`OrderEngine.start_background_threads()`. Only after that method returns does
-the `run_forever()` readiness callback call `RuntimeController.complete_startup()`
+`OrderEngine.start_background_threads()`. Its readiness callback starts
+`PublicMarketDataComponent`; only after required public worker activation
+returns does the callback call `RuntimeController.complete_startup()`
 and publish `PAUSED` by default, or `RUNNING` when startup pause was explicitly
 disabled. This boundary proves that every required, non-fail-soft
 `Thread.start()` call and
@@ -337,14 +361,15 @@ deadlines are dispatched before queued market events, and the worker handles
 at most one market event before checking the heap again, so a hot ticker
 backlog cannot starve time/admission/anchor wakes.
 
-`OrderEngine` also treats its upstream bounded ticker queue as an explicit
+`PublicMarketDataComponent` treats its bounded ticker queue as an explicit
 continuity boundary. On overflow it serializes producers, retains the newest
 envelope, carries forward any earlier recovery counts, and records exact loss
-counts per product. The ticker worker publishes those reset markers before the
+counts per product. Its ticker worker publishes those reset markers before the
 retained snapshot reaches the stealth scheduler. Coinbase's top-level message
 timestamp travels with that envelope; it is not expected on each ticker row.
-The local monotonic receipt time is sampled at `on_message` entry, attached only
-after deduplication, and retained with the selected overflow envelope.
+The local monotonic receipt time is sampled at public `on_message` entry,
+attached only after deduplication, and retained with the selected overflow
+envelope.
 
 `PeriodicReconciler.start()` starts:
 - deep exchange-vs-local audit loop (`15m` default)
@@ -357,7 +382,7 @@ Primary lock boundaries:
   guarded status projection, and delta processing per COID.
 - `PostgresDB._cursor_lock`: serializes cursor/commit/rollback on shared connection.
 - `RuntimeController` state lock + inflight lock: lifecycle state and drain accounting.
-- `OrderEngine._ticker_ingress_lock`: serialized ticker enqueue and explicit
+- `PublicMarketDataComponent._ticker_ingress_lock`: serialized ticker enqueue and explicit
   full-queue recovery across concurrent websocket producers.
 - `MarketTickRecorder` throttle, health, and lifecycle locks plus its bounded
   queue: at most one submitted sample per product/interval, explicit
@@ -394,7 +419,8 @@ and included under dashboard `engine_status.user_feed`.
   execution updates for one logical stealth order.
 
 Concurrency safety mechanisms:
-- Dedup buckets via `EventBridge`.
+- Public cross-replica dedup buckets via the component-owned `EventProcessor`;
+  `EventBridge` remains only as a compatibility wrapper.
 - Follow-up claim ledgers (filled/cancelled namespaces) to prevent duplicate child creation.
 - Replacement-slot claim accounting to enforce `max_order_replacement` under race.
 - Stealth mutation claims (`move`, `reprice`, `rehide`) prevent conflicting concurrent mutation.
@@ -421,7 +447,8 @@ re-entering a lifecycle transition on the interrupted main thread.
 
 Dashboard `engine_status.engine_state` samples RuntimeController at each engine
 status publication. Its `running` field is true only after OrderEngine worker
-launch has completed and the controller is admitting; STARTING, PAUSED,
+launch, public-component worker launch, and readiness publication have
+completed and the controller is admitting; STARTING, PAUSED,
 DRAINING, and STOPPED would each have `running=false` when sampled. Monitor and
 stop publications share the engine's short lifecycle commit boundary, so a
 status snapshot prepared before stop cannot overwrite the stop hook's false
@@ -432,12 +459,17 @@ bootstrap/runtime-status result to render the exact
 authoritative state and enables its confirmed Resume control only in PAUSED.
 Other consumers may still collapse `running=false` into a stopped label.
 
+`engine_status.threads_active` counts only engine-private connections and
+workers; public component threads are not folded into that existing operator
+field.
+
 Admission is enforced at dashboard and engine-originated entry points. The
 main-owned shutdown order first runs OrderEngine's startup-quiesce/status hook.
 That hook sets the local stop event only while background startup is incomplete;
 for a fully started engine it publishes `DRAINING/running=false` while preserving
-fill/event workers. The bridge stops next, then full OrderEngine cleanup sets
-the local stop event; the periodic reconciler hook is registered later during
+fill/event workers. Public market production stops next, then the stealth bridge
+drains, and only then does full OrderEngine cleanup stop the authenticated feed
+and remaining workers. The periodic reconciler hook is registered later during
 startup. Inflight critical sections (`track_inflight`) are allowed to finish
 within the drain timeout.
 Scheduler-owned reveal and anchor actions use `track_admitted_inflight` so the
@@ -504,8 +536,8 @@ time.
    persists root order and in-memory state, emits `CREATED`, and publishes the
    schedule before a ticker can evaluate that SID. The same ownership covers
    follow-up post-create metadata persistence.
-3. The ticker worker publishes a defensive normalized snapshot to the bridge
-   before dashboard/metrics work. The scheduler preserves websocket arrival
+3. The public component's ticker worker publishes a defensive normalized
+   snapshot to the bridge before dashboard/metrics work. The scheduler preserves websocket arrival
    order and evaluates only active orders for that product. Coinbase's ticker
    event time is preserved (UTC-normalized; host UTC is only the fallback), so
    an engine queue delay does not silently lengthen a configured hold. A

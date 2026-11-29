@@ -14,7 +14,8 @@ This document describes active configuration sources in the current codebase.
 Read by `configuration.load_runtime_settings()` when `main()` starts. The
 composition root passes them to `external.runtime.build_rest_client()` and
 `build_websocket_client_factory()`. Factory construction opens no socket;
-`OrderEngine` receives the factory and does not retain raw credentials.
+`main.py` passes its public builder to `PublicMarketDataComponent` and its
+private builder to `OrderEngine`. Neither owner retains raw credentials.
 Importing configuration does not read credentials or construct a client.
 
 ### Database connection (`database/database.py`)
@@ -187,14 +188,13 @@ Defined in `configuration.py::Subscription` and built from the immutable
 - `product_ids = derivatives_product_ids + spot_product_ids`
 - `public_channels = [heartbeats, ticker]`
 - `private_channels = [heartbeats, user, futures_balance_summary]`
-- `channels`: deduplicated union derived from the two role lists for local
-  queue/worker ownership
+- `channels`: compatibility/read-only deduplicated union of the two role lists
 
 The role lists are authoritative for production transport ownership:
-`websocket_thread_maximum` applies only to public connections, while all
-private channels share exactly one `WSUserClient` and one ordered reducer
-queue. Legacy/custom subscription objects exposing only `channels` are
-partitioned by `OrderEngine` for backward compatibility.
+`websocket_thread_maximum` applies only to the public component, while all
+private channels share exactly one engine-owned `WSUserClient` and one ordered
+reducer queue. Production composition passes each role explicitly; the engine
+does not infer roles from the union.
 
 ## 4) Core Constants and Defaults
 

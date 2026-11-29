@@ -2,16 +2,18 @@
 
 import json
 from queue import Queue
+import threading
 
 from business.event_processor import EventProcessor
+from business.public_market_data import PublicMarketDataComponent
 from core.enums import ChannelType
-from core.order_engine import OrderEngine
 
 
 def test_replica_timestamps_do_not_defeat_payload_dedup() -> None:
-    engine = OrderEngine.__new__(OrderEngine)
+    engine = PublicMarketDataComponent.__new__(PublicMarketDataComponent)
     engine.event_queue = {ChannelType.TICKER.value: Queue(maxsize=3)}
-    engine.evt_bridge = EventProcessor()
+    engine._ticker_ingress_lock = threading.Lock()
+    engine._deduplicator = EventProcessor()
     engine.log_message = lambda *_args, **_kwargs: None
     engine.build_event_log_payload = (
         lambda event, **details: {"event": event, **details}

@@ -312,7 +312,7 @@ class CoinbaseWebSocketClient:
 
 
 class CoinbaseWebSocketClientFactory:
-    """Build fresh authenticated Coinbase wrappers for engine workers.
+    """Build fresh Coinbase wrappers for their owning runtime components.
 
     The factory is shared across worker threads but retains only immutable
     credential references. Every call constructs a distinct SDK client and

@@ -17,11 +17,13 @@ from unittest.mock import ANY, Mock, call
 import pytest
 
 import core.order_engine as order_engine_module
+from business.public_market_data import PublicMarketDataComponent
 from core.enums import ChannelType, ExecutionObservationSource, UserFeedPhase
 from core.exceptions import WebSocketConnectionError
 from core.models import OrderObservationMetadata
 from core.order_engine import OrderEngine, UserStreamEnvelope
 from core.user_feed_processor import UserFeedProcessor
+from external.websocket_connection import run_websocket_connection
 
 
 pytestmark = pytest.mark.regression
@@ -87,25 +89,17 @@ def _metadata(generation: int = 1) -> OrderObservationMetadata:
 
 def _private_ingress_engine(*, queue_size: int = 8):
     engine = _bare_user_engine()
-    engine.subscription = type(
-        "Subscription",
-        (),
-        {
-            "channels": (
-                ChannelType.HEARTBEATS.value,
-                ChannelType.USER.value,
-                ChannelType.TICKER.value,
-                ChannelType.FUTURES_BALANCE_SUMMARY.value,
-            ),
-            "product_ids": ("BTC-USDC",),
-        },
-    )()
+    engine.product_ids = ("BTC-USDC",)
+    engine.private_channels = (
+        ChannelType.HEARTBEATS.value,
+        ChannelType.USER.value,
+        ChannelType.FUTURES_BALANCE_SUMMARY.value,
+    )
     engine.event_queue = {
         channel: Queue(maxsize=queue_size)
-        for channel in engine.subscription.channels
+        for channel in engine.private_channels
     }
     engine._shutdown_event = threading.Event()
-    engine.websocket_thread_maximum = 3
     engine._ensure_user_stream_state()
     reconnect_event = threading.Event()
     generation = engine._begin_user_stream_generation(reconnect_event)
@@ -1006,7 +1000,7 @@ def test_public_channel_on_private_connection_fails_closed():
     assert engine._user_feed_phase is UserFeedPhase.DESYNCHRONIZED
     assert reconnect_event.is_set()
     assert engine._user_last_sequence_num is None
-    assert engine.event_queue[ChannelType.TICKER.value].empty()
+    assert ChannelType.TICKER.value not in engine.event_queue
     assert any(
         args.args[1].get("reason") == "unexpected_private_channel"
         for args in engine.log_message.call_args_list
@@ -1028,13 +1022,26 @@ def test_private_channel_on_public_ingress_is_rejected(
     private_channel,
     events,
 ):
-    engine, _, _ = _private_ingress_engine()
+    component = PublicMarketDataComponent.__new__(
+        PublicMarketDataComponent
+    )
+    component.event_queue = {
+        ChannelType.HEARTBEATS.value: Queue(),
+        ChannelType.TICKER.value: Queue(),
+    }
+    component._deduplicator = Mock()
+    component.log_message = Mock()
+    component.build_event_log_payload = (
+        lambda event, **details: {"event": event, **details}
+    )
+    component.include_debug_fields = lambda **fields: fields
 
-    engine.on_message(
+    component.on_message(
         _wire_user_message(1, events, channel=private_channel)
     )
 
-    assert engine.event_queue[private_channel].empty()
+    assert all(queue.empty() for queue in component.event_queue.values())
+    component._deduplicator.claim_event.assert_not_called()
 
 
 def test_private_queue_overflow_desynchronizes_instead_of_dropping_silently():
@@ -1439,104 +1446,85 @@ def test_generation_change_waits_for_inflight_private_envelope_reduction():
 
 
 @pytest.mark.parametrize(
-    ("channels", "expected_public", "expected_private", "expected_count"),
+    ("private_channels", "expected_count"),
     (
-        (
-            ("heartbeats", "user", "ticker", "futures_balance_summary"),
-            ("heartbeats", "ticker"),
-            ("heartbeats", "user", "futures_balance_summary"),
-            4,
-        ),
-        (("user",), (), ("user",), 1),
-        (("ticker",), ("ticker",), (), 3),
-        ((), (), (), 0),
+        (("heartbeats", "user", "futures_balance_summary"), 1),
+        (("user",), 1),
+        ((), 0),
     ),
 )
-def test_channel_partition_has_one_private_owner_and_configured_public_fanout(
-    channels,
-    expected_public,
-    expected_private,
+def test_engine_has_one_private_owner_for_explicit_private_channels(
+    private_channels,
     expected_count,
 ):
     engine = _bare_user_engine()
-    engine.subscription = type(
-        "Subscription", (), {"channels": channels}
-    )()
-    engine.websocket_thread_maximum = 3
+    engine.private_channels = private_channels
 
-    assert engine._configured_public_channels() == expected_public
-    assert engine._configured_private_channels() == expected_private
+    assert engine._configured_private_channels() == private_channels
+    assert engine._configured_event_channels() == private_channels
     assert engine._configured_websocket_connection_count() == expected_count
 
 
-def test_explicit_channel_roles_are_authoritative_and_worker_union_is_derived():
+def test_engine_private_channels_are_explicit_and_authoritative():
     engine = _bare_user_engine()
-    engine.subscription = type(
-        "Subscription",
-        (),
-        {
-            "public_channels": ("heartbeats", "ticker"),
-            "private_channels": ("heartbeats", "user"),
-            "channels": ("stale-legacy-value",),
-        },
-    )()
+    engine.private_channels = ("heartbeats", "user")
 
-    assert engine._configured_public_channels() == ("heartbeats", "ticker")
     assert engine._configured_private_channels() == ("heartbeats", "user")
-    assert engine._configured_event_channels() == (
-        "heartbeats",
-        "ticker",
-        "user",
-    )
+    assert engine._configured_event_channels() == ("heartbeats", "user")
 
-    engine.subscription.public_channels = []
-    engine.subscription.private_channels = []
+    engine.private_channels = ()
     assert engine._configured_event_channels() == ()
 
 
 def _websocket_connection_engine() -> OrderEngine:
     engine = _bare_user_engine()
-    engine.subscription = type(
-        "Subscription",
-        (),
-        {
-            "channels": (
-                ChannelType.HEARTBEATS.value,
-                ChannelType.USER.value,
-                ChannelType.TICKER.value,
-                ChannelType.FUTURES_BALANCE_SUMMARY.value,
-            ),
-            "product_ids": ("BTC-USDC",),
-        },
-    )()
+    engine.product_ids = ("BTC-USDC",)
+    engine.private_channels = (
+        ChannelType.HEARTBEATS.value,
+        ChannelType.USER.value,
+        ChannelType.FUTURES_BALANCE_SUMMARY.value,
+    )
     engine.event_queue = {
-        channel: Queue(maxsize=8) for channel in engine.subscription.channels
+        channel: Queue(maxsize=8) for channel in engine.private_channels
     }
-    engine.websocket_thread_maximum = 3
     engine._shutdown_event = threading.Event()
-    engine._market_tick_recorder = None
-    engine._market_metrics_tracker = None
-    engine._market_metrics_warm_loader = None
-    engine.websocket_client_factory = Mock(name="websocket_client_factory")
+    engine._private_websocket_client_builder = Mock(
+        name="private_websocket_client_builder"
+    )
+    engine._websocket_connection_runner = run_websocket_connection
     engine.on_open = Mock(name="on_open")
-    engine.on_message = Mock(name="on_message")
     engine._ensure_user_stream_state()
     return engine
 
 
 def test_public_connection_uses_factory_and_only_public_channels():
-    engine = _websocket_connection_engine()
+    component = PublicMarketDataComponent.__new__(
+        PublicMarketDataComponent
+    )
+    component.product_ids = ("BTC-USDC",)
+    component.public_channels = (
+        ChannelType.HEARTBEATS.value,
+        ChannelType.TICKER.value,
+    )
+    component._shutdown_event = threading.Event()
+    component._websocket_client_builder = Mock(
+        name="public_websocket_client_builder"
+    )
+    component._websocket_connection_runner = run_websocket_connection
+    component.on_open = Mock(name="on_open")
+    component.on_message = Mock(name="on_message")
+    component._on_connection_closed = Mock(name="on_connection_closed")
+    component._on_disconnect_failed = Mock(name="on_disconnect_failed")
     wrapper = Mock(name="public_wrapper")
     wrapper.sleep_with_exception_check.return_value = True
-    engine.websocket_client_factory.create_public.return_value = wrapper
+    component._websocket_client_builder.return_value = wrapper
 
-    engine.connect_to_websocket()
+    component.connect_to_websocket()
 
-    engine.websocket_client_factory.create_public.assert_called_once_with(
-        on_open=engine.on_open,
-        on_message=engine.on_message,
+    component._websocket_client_builder.assert_called_once_with(
+        on_open=component.on_open,
+        on_message=component.on_message,
     )
-    engine.websocket_client_factory.create_private.assert_not_called()
     wrapper.connect.assert_called_once_with()
     wrapper.subscribe.assert_called_once_with(
         products=("BTC-USDC",),
@@ -1554,9 +1542,7 @@ def test_private_connection_uses_factory_and_preserves_envelope():
         captured_callbacks.update(kwargs)
         return wrapper
 
-    engine.websocket_client_factory.create_private.side_effect = (
-        build_private_client
-    )
+    engine._private_websocket_client_builder.side_effect = build_private_client
 
     def connect():
         captured_callbacks["on_open"]()
@@ -1574,11 +1560,10 @@ def test_private_connection_uses_factory_and_preserves_envelope():
 
     engine.connect_to_user_websocket()
 
-    engine.websocket_client_factory.create_private.assert_called_once_with(
+    engine._private_websocket_client_builder.assert_called_once_with(
         on_open=captured_callbacks["on_open"],
         on_message=captured_callbacks["on_message"],
     )
-    engine.websocket_client_factory.create_public.assert_not_called()
     wrapper.subscribe.assert_called_once_with(
         products=("BTC-USDC",),
         channels=(
@@ -1606,9 +1591,7 @@ def test_private_connection_close_builds_a_fresh_client_and_generation():
         wrapper.connect.side_effect = on_open
         return wrapper
 
-    engine.websocket_client_factory.create_private.side_effect = (
-        build_private_client
-    )
+    engine._private_websocket_client_builder.side_effect = build_private_client
     first_wrapper.sleep_with_exception_check.side_effect = (
         WebSocketConnectionError("private socket closed")
     )
@@ -1616,7 +1599,7 @@ def test_private_connection_close_builds_a_fresh_client_and_generation():
 
     engine.connect_to_user_websocket()
 
-    assert engine.websocket_client_factory.create_private.call_count == 2
+    assert engine._private_websocket_client_builder.call_count == 2
     assert engine._user_stream_generation == 2
     first_wrapper.disconnect.assert_called_once_with()
     second_wrapper.disconnect.assert_called_once_with()
@@ -1626,17 +1609,13 @@ def test_private_connection_close_builds_a_fresh_client_and_generation():
     )
 
 
-def test_startup_launches_configured_public_fanout_and_one_private_owner():
+def test_engine_startup_launches_only_one_private_connection_owner():
     engine = _websocket_connection_engine()
     engine.load_parent_child_order_ids = Mock(return_value=True)
     engine._raise_if_background_startup_stopped = Mock()
     engine._publish_engine_status = Mock()
     engine._start_hotpoint_background = Mock()
     engine._commit_startup_activation = Mock(return_value=True)
-    recorder = Mock(name="market_tick_recorder")
-    warm_loader = Mock(name="market_metrics_warm_loader", return_value=3)
-    engine._market_tick_recorder = recorder
-    engine._market_metrics_warm_loader = warm_loader
     engine.fee_manager = Mock(name="fee_manager")
     started = []
     engine._start_owned_thread = Mock(
@@ -1644,32 +1623,12 @@ def test_startup_launches_configured_public_fanout_and_one_private_owner():
     )
     engine._start_background_threads_unlocked()
 
-    assert any(
-        item.args == ("market-tick-recorder", recorder.start)
-        for item in engine._commit_startup_activation.call_args_list
-    )
-    warm_load_start = next(
-        item for item in started if item["name"] == "market-metrics-warmload"
-    )
-    warm_load_start["target"]()
-    warm_loader.assert_called_once_with()
-
     websocket_launches = {
         item["name"]: item["target"]
         for item in started
-        if item["name"].startswith("websocket_thread_")
-        or item["name"] == "user_websocket_thread"
+        if item["name"] == "user_websocket_thread"
     }
-    assert set(websocket_launches) == {
-        "websocket_thread_0",
-        "websocket_thread_1",
-        "websocket_thread_2",
-        "user_websocket_thread",
-    }
-    for index in range(3):
-        target = websocket_launches[f"websocket_thread_{index}"]
-        assert target.__self__ is engine
-        assert target.__func__ is OrderEngine.connect_to_websocket
+    assert set(websocket_launches) == {"user_websocket_thread"}
     private_target = websocket_launches["user_websocket_thread"]
     assert private_target.__self__ is engine
     assert private_target.__func__ is OrderEngine.connect_to_user_websocket

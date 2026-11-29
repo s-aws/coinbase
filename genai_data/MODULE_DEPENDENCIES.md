@@ -144,8 +144,8 @@ transaction scope. The canonical helper owns the new atomic transaction, so no
 parallel repository or reverse import is introduced. Stage 5.4C.4 subsequently
 resolves the factual execution-progress boundary while retaining the same
 terminal-decision key.
-The frozen totals are five reverse imports, zero runtime import cycles, 23 broad
-constructor capabilities, and six reflection signatures.
+The frozen totals are three reverse imports, zero runtime import cycles, 19
+broad constructor capabilities, and five reflection signatures.
 
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It
 owns JSON-RPC framing plus committed inbound param, method-correlated outbound
@@ -160,8 +160,19 @@ modules. `main.py` composes their explicit instances with
 `database.market_data_persistence.DatabaseMarketDataPersistenceAdapter`.
 Business modules contain no database import or SQL; the bounded recorder worker
 crosses the persistence interface outside the engine ticker critical section.
-The two remaining item-6 reverse edges are the deliberate temporary
-`OrderEngine` imports needed until Stage 6.2 moves public-feed ownership.
+At that checkpoint, the two remaining item-6 reverse edges were the deliberate
+temporary `OrderEngine` imports retained for Stage 6.2.
+
+Stage 6.2 classifies `business.public_market_data` as market data and
+`business.event_processor` as domain. `PublicMarketDataComponent` now owns
+public connection fan-out, parsing, cross-replica deduplication, bounded
+ingress/recovery, latest-ticker state, ordered ticker effects, metrics,
+telemetry, and health. `OrderEngine` retains only private authenticated-feed
+and execution-lifecycle ownership. Both consumers receive the same mechanical
+`external.websocket_connection.run_websocket_connection` path from `main.py`;
+the runner owns no channel, retry, generation, message, or strategy policy.
+This empties item 6 and reduces the frozen totals from 5/0/23/6 to 3/0/19/5.
+Stage 6.3 continuity and aggregate-gap semantics remain separately gated.
 
 These directions describe the target modular monolith. Existing reverse edges
 are exact debt entries rather than broad package exemptions. Items 4 and 5
@@ -169,8 +180,8 @@ retired their forbidden edges and retain empty groups in the machine contract
 so regression is visible. The remaining edges are grouped by the later
 checklist item expected to retire them:
 
-- item 6: direct public-venue ownership remains after Stage 6.1 retired the
-  market-data persistence edges;
+- item 6: empty after Stage 6.2 extracted public-feed ownership; retained as a
+  regression sentinel;
 - item 7: operator transport directly reading persistence;
 - item 8: reconciliation directly constructing persistence access.
 

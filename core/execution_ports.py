@@ -10,6 +10,7 @@ construction; the canonical runtime always installs the real adapters.
 from __future__ import annotations
 
 from datetime import datetime
+from threading import Event
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence
 
 from core.enums import (
@@ -65,22 +66,34 @@ class WebSocketClient(Protocol):
     ) -> Optional[bool]: ...
 
 
-class WebSocketClientFactory(Protocol):
-    """Credential-configured factory for fresh public/private connections."""
+class WebSocketClientBuilder(Protocol):
+    """Build one fresh authenticated client for the private-feed owner."""
 
-    def create_public(
+    def __call__(
         self,
         *,
         on_open: WebSocketOpenCallback,
         on_message: WebSocketMessageCallback,
     ) -> WebSocketClient: ...
 
-    def create_private(
+
+class WebSocketConnectionRunner(Protocol):
+    """Run the shared mechanical lifecycle for one WebSocket connection."""
+
+    def __call__(
         self,
         *,
+        client_builder: WebSocketClientBuilder,
+        products: Sequence[str],
+        channels: Sequence[str],
         on_open: WebSocketOpenCallback,
         on_message: WebSocketMessageCallback,
-    ) -> WebSocketClient: ...
+        shutdown_event: Event,
+        reconnect_event: Optional[Event] = None,
+        reconnect_on_close: bool = False,
+        on_connection_closed: Optional[Callable[[Exception], None]] = None,
+        on_disconnect_failed: Optional[Callable[[Exception], None]] = None,
+    ) -> bool: ...
 
 
 class SpanParentOrderReader(Protocol):
@@ -630,21 +643,6 @@ class ExecutionProjectionSink(Protocol):
         context: Optional[Dict[str, Any]] = None,
     ) -> None: ...
 
-    def publish_ticker(
-        self,
-        product_id: str,
-        price: float,
-        price_24h: Optional[float] = None,
-        cb_time: Any = None,
-    ) -> None: ...
-
-    def record_spread(
-        self,
-        product_id: str,
-        bid: float,
-        ask: float,
-    ) -> None: ...
-
 
 class WebSocketHooks(Protocol):
     """Ordered WebSocket normalization and status-observer capability."""
@@ -747,23 +745,6 @@ class NoOpExecutionProjectionSink:
         context: Optional[Dict[str, Any]] = None,
     ) -> None:
         del level, message, context
-
-    def publish_ticker(
-        self,
-        product_id: str,
-        price: float,
-        price_24h: Optional[float] = None,
-        cb_time: Any = None,
-    ) -> None:
-        del product_id, price, price_24h, cb_time
-
-    def record_spread(
-        self,
-        product_id: str,
-        bid: float,
-        ask: float,
-    ) -> None:
-        del product_id, bid, ask
 
 
 class NoOpWebSocketHooks:

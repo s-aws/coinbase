@@ -31,7 +31,7 @@ an explicit user request.
 | [test_hotpoint_persistence_adapter.py](unit/test_hotpoint_persistence_adapter.py) | 6 | Strict typed Hotpoint history/decay mapping and atomic-finalization delegation. |
 | [test_models.py](unit/test_models.py) | 19 | Unit tests for data models and state management. |
 | [test_order_calculator.py](unit/test_order_calculator.py) | 19 | Unit tests for OrderCalculator business logic. |
-| [test_order_engine_ticker_ingress.py](unit/test_order_engine_ticker_ingress.py) | 8 | Focused contracts for OrderEngine's bounded ticker-ingress lane. |
+| [test_order_engine_ticker_ingress.py](unit/test_order_engine_ticker_ingress.py) | 8 | Focused contracts for the public component's bounded ticker-ingress lane. |
 | [test_order_event_stream.py](unit/test_order_event_stream.py) | 11 | Focused tests for exact-fill and stealth lifecycle event-stream auditing. |
 | [test_order_event_stream_persistence_adapter.py](unit/test_order_event_stream_persistence_adapter.py) | 4 | Contracts for event-stream operations on the execution persistence adapter. |
 | [test_order_helpers.py](unit/test_order_helpers.py) | 21 | Test the resolve_order_size and resolve_order_side helper functions. |
@@ -68,7 +68,7 @@ an explicit user request.
 | [test_order_processing.py](integration/test_order_processing.py) | 13 | Integration tests for complete order processing workflows. |
 | [test_stealth_order_workflow.py](integration/test_stealth_order_workflow.py) | 6 | Integration tests for stealth order workflows. |
 
-## tests/regression (83 files)
+## tests/regression (84 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -104,7 +104,7 @@ an explicit user request.
 | [test_product_type_resolution.py](regression/test_product_type_resolution.py) | 5 | Canonical product-type resolution must not depend on month substrings. |
 | [test_list_fills_param_mapping.py](regression/test_list_fills_param_mapping.py) | 3 | Regression: 2026-04-30 list_fills parameter-name mismatch. |
 | [test_list_orders_param_mapping.py](regression/test_list_orders_param_mapping.py) | 3 | Regression coverage for paginated startup open-order reconciliation. |
-| [test_main_startup_gate.py](regression/test_main_startup_gate.py) | 41 | Fail-closed startup ordering for stealth decision and exact-execution activation. |
+| [test_main_startup_gate.py](regression/test_main_startup_gate.py) | 42 | Fail-closed startup ordering for stealth decision, exact-execution, and public-market activation. |
 | [test_maker_taker_fee_selection.py](regression/test_maker_taker_fee_selection.py) | 5 | Regression: maker/taker selection is schedule-specific and post-only driven. |
 | [test_manual_stealth_rehide.py](regression/test_manual_stealth_rehide.py) | 16 | Manual Rehide reuses authenticated rearm without repricing or duplication. |
 | [test_market_metrics_tracker.py](regression/test_market_metrics_tracker.py) | 17 | Instance-owned market buckets, presets, injected replay, and monotonic latest-price regression coverage. |
@@ -131,6 +131,7 @@ an explicit user request.
 | [test_process_user_order_per_coid_lock.py](regression/test_process_user_order_per_coid_lock.py) | 5 | Regression: per-COID serialisation in process_user_order. |
 | [test_profitability_failure_throttling.py](regression/test_profitability_failure_throttling.py) | 16 | Regression: profitability-validation failures must be log-throttled |
 | [test_profitability_fee_quote_consistency.py](regression/test_profitability_fee_quote_consistency.py) | 2 | Regression coverage for atomic profitability fee sampling. |
+| [test_public_market_data_component.py](regression/test_public_market_data_component.py) | 6 | Public component worker, recorder, sticky-stop, partial-start cleanup, and health ownership contracts. |
 | [test_quantize_to_increment.py](regression/test_quantize_to_increment.py) | 11 | Regression tests for the canonical quantize_to_increment. |
 | [test_reconciler_schema.py](regression/test_reconciler_schema.py) | 6 | Schema smoke test for runtime-reconciler SQL. |
 | [test_redundant_public_ticker_fanout.py](regression/test_redundant_public_ticker_fanout.py) | 1 | Regression guard for redundant public websocket ticker fan-out. |

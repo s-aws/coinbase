@@ -3,6 +3,13 @@
 ## Status
 
 - Last updated (ET): 2026-11-29.
+- Completed implementation objective: public market-data Stage 6.2. One
+  instance-owned `PublicMarketDataComponent` now owns public connection fan-out,
+  parsing, cross-replica deduplication, bounded ticker ingress/recovery, ordered
+  ticker effects, latest state, telemetry, metrics, and health. `OrderEngine`
+  retains the authenticated private feed and execution lifecycle. Both owners
+  use one shared mechanical WebSocket runner; checklist item 6 is complete and
+  Stage 6.3 continuity semantics remain separately gated.
 - Completed implementation objective: public market-data Stage 6.1. The
   canonical runtime now composes one metrics tracker, one bounded telemetry
   recorder, and one database adapter; dashboard reads and history hydration
@@ -117,25 +124,27 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Active objective: none. Public market-data Stage 6.1 created the
-  instance-owned state and persistence foundation. It did not move public-feed
-  ownership or complete modular-monolith checklist item 6.
-- Approval: on 2026-11-29 the operator approved the reviewed Stage 6.1 plan:
-  explicit metrics/recorder instances, a database adapter, bounded telemetry
-  writes, timestamp-monotonic replay, dashboard reader injection, complete
-  validation, documentation/graph reconciliation, and a task-ending commit.
-- Scope: `main.py` composition, market metrics and recorder state, `market_tick`
-  persistence, temporary `OrderEngine` injection/start/stop, dashboard metrics
-  reads, focused regression coverage, living documentation, boundary evidence,
-  and repository graph.
-- Explicit non-goals: no public socket/parser/dedup/ticker-worker ownership
-  move, continuity or reconnect change, order/strategy/schema/UI/CLI/deployment/
-  bootstrap/reset change, candle-backfill change, process split, exchange
+- Active objective: none. Public market-data Stage 6.2 extracted the complete
+  public-feed lifecycle into its in-process component and completed
+  modular-monolith checklist item 6.
+- Approval: on 2026-11-29 the operator approved the reviewed Stage 6.2 plan,
+  including explicit public/private ownership, one mechanical connection path,
+  preserved ticker/continuity behavior, readiness and shutdown ordering,
+  engine-private status counts, complete validation, documentation/graph
+  reconciliation, and a task-ending commit.
+- Scope: public component and ports, private engine boundary, mechanical
+  WebSocket runner, `main.py` composition/readiness/shutdown, focused regression
+  coverage, living documentation, executable boundary evidence, and repository
+  graph.
+- Explicit non-goals: no continuity/dedup/reconnect behavior redesign,
+  order/strategy/schema/operator-wire/UI/CLI/deployment/bootstrap/reset change,
+  candle-backfill change, process split, production database or exchange
   activity, Git push, or unrelated cleanup.
-- Baseline: branch `prod` and `origin/prod` matched at `614f97da`; the worktree
+- Baseline: branch `prod` and `origin/prod` matched at `05a6dede`; the worktree
   was clean and the repository-graph check passed before implementation.
-- Next gate after this stage: Stage 6.2 requires a refreshed focused search,
-  blast-radius review, and separate operator approval.
+- Next gate after this stage: Stage 6.3 public continuity and aggregate-gap
+  semantics require a refreshed focused search, blast-radius review, and
+  separate operator approval.
 
 ## Completed Automation Checklist
 
@@ -163,9 +172,9 @@
 
 ## Modular Monolith Boundary Checklist
 
-Items 1 through 5 are complete. The incomplete partial-fill strategy and
-synthetic execution-progress model are retired. Item 6 is staged; its approved
-Stage 6.1 foundation is complete and no later stage is active.
+Items 1 through 6 are complete. The incomplete partial-fill strategy and
+synthetic execution-progress model are retired. Public-feed continuity Stage
+6.3 is a separately gated behavioral review, not unfinished ownership work.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
    complete and validated; canonical product-type coverage is retained.
@@ -198,7 +207,9 @@ Stage 6.1 foundation is complete and no later stage is active.
    reducing the frozen totals to 8/23/6. The contract explicitly does not claim
    to prove arbitrary runtime aliases or dynamic dispatch. Public market-data
    Stage 6.1 removes three market-data-to-persistence reverse imports and
-   reduces the current frozen totals to 5/23/6.
+   reduces the frozen totals to 5/23/6. Stage 6.2 removes the remaining item-6
+   reverse imports, four broad engine capability surfaces, and one reflection
+   escape, reducing the current totals to 3/19/5 with no runtime import cycle.
 5. Add an Execution Core command/query facade while retaining lifecycle and
    transactional writes under one owner. The reviewed proposal and staged blast
    radius are recorded in `design_specs/EXECUTION_CORE.md`; its status is
@@ -268,12 +279,14 @@ Stage 6.1 foundation is complete and no later stage is active.
 6. Extract public market-data ownership into an in-process component. The
    reviewed design is recorded in
    `design_specs/PUBLIC_MARKET_DATA_COMPONENT.md`. Stage 6.1 implemented and
-   validated the explicit tracker/recorder state, bounded best-effort
-   telemetry, injected
-   market persistence, monotonic history replay, and dashboard reader
-   injection. `OrderEngine` deliberately remains the temporary public-feed
-   owner; Stage 6.2 requires separate approval and is necessary to complete
-   this checklist item.
+   validated explicit tracker/recorder state, bounded best-effort telemetry,
+   injected market persistence, monotonic history replay, and dashboard reader
+   injection. Stage 6.2 moves public sockets, parsing, deduplication, bounded
+   queues/recovery, ticker effects/state, telemetry, metrics, and health into
+   one instance-owned component. `OrderEngine` retains private authenticated
+   ingestion and execution lifecycle, and both owners use one policy-free
+   mechanical connection runner. Complete and validated; item-6 debt is empty.
+   Stage 6.3 continuity semantics remain separately gated.
 7. Separate operator WebSocket transport from application commands and read
    projections. The approved console Stage 1 framing and Stage 2A complete
    bidirectional schema/producer-validation foundation are present, but
@@ -345,6 +358,17 @@ approval; completed items record their separately approved repairs:
 
 ## Validation and Maintenance
 
+- Public market-data Stage 6.2 moves redundant public connections, parsing,
+  payload deduplication, bounded ingress/recovery, latest ticker state, ordered
+  ticker effects, telemetry, metrics, and health into one instance-owned
+  component. The engine retains only private authenticated ingress and execution
+  lifecycle; both owners use one policy-free mechanical WebSocket runner. The
+  regression gate passed 1,129 tests with 17 skipped. The complete local
+  non-external gate passed 1,887 tests with 17 skipped and 11 external tests
+  deselected. Changed-Python compilation and `git diff --check` passed.
+  Repository-graph build/check reported 435 files, 8,894 symbols, 1,543 indexed
+  tests, and 203 semantic records with no parse findings, fatal errors, or
+  mismatches. The executable boundary passed at 3/0/19/5 and item 6 is empty.
 - Public market-data Stage 6.1 replaces process singletons and ticker-path SQL
   with explicitly composed tracker/recorder state, a bounded best-effort queue,
   and one narrow persistence port backed by the database adapter. Historical

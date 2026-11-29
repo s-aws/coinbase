@@ -1,4 +1,4 @@
-"""Focused contracts for OrderEngine's bounded ticker-ingress lane."""
+"""Focused contracts for the public component's bounded ticker-ingress lane."""
 
 from __future__ import annotations
 
@@ -7,25 +7,28 @@ import threading
 from queue import Queue
 from types import SimpleNamespace
 
-import core.order_engine as order_engine_module
+import business.public_market_data as market_data_module
 from business.event_processor import EventProcessor
+from business.public_market_data import PublicMarketDataComponent
 from core.enums import ChannelType, TickerPublicationDisposition
-from core.execution_ports import NO_OP_EXECUTION_PROJECTION_SINK
-from core.order_engine import OrderEngine
 
 
-def _bare_ingress_engine(*, queue_size: int) -> OrderEngine:
-    engine = OrderEngine.__new__(OrderEngine)
+def _bare_ingress_engine(*, queue_size: int) -> PublicMarketDataComponent:
+    engine = PublicMarketDataComponent.__new__(PublicMarketDataComponent)
     engine.event_queue = {
         ChannelType.TICKER.value: Queue(maxsize=queue_size),
     }
-    engine.evt_bridge = SimpleNamespace(claim_event=lambda _event: True)
+    engine._deduplicator = SimpleNamespace(claim_event=lambda _event: True)
     engine.log_message = lambda *_args, **_kwargs: None
     engine.build_event_log_payload = (
         lambda event, **details: {"event": event, **details}
     )
     engine.include_debug_fields = lambda **fields: fields
-    engine.projection_sink = NO_OP_EXECUTION_PROJECTION_SINK
+    engine._projection_sink = SimpleNamespace(
+        publish_ticker=lambda *_args, **_kwargs: None,
+        record_spread=lambda *_args, **_kwargs: None,
+    )
+    engine._ticker_ingress_lock = threading.Lock()
     return engine
 
 
@@ -50,18 +53,18 @@ def test_on_message_carries_envelope_and_local_receipt_into_ticker_queue(
     wire_event = _ticker_event("BTC-USD", "65000")
     message_timestamp = "2026-08-27T12:34:56.123456Z"
     clock = [42.5]
-    monkeypatch.setattr(order_engine_module, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(market_data_module, "monotonic", lambda: clock[0])
 
     def delayed_dedup_claim(event):
         # Neither socket-specific field may alter the event identity seen by
         # fan-out websocket clients.
         assert event == wire_event
-        assert order_engine_module._COINBASE_MESSAGE_TIMESTAMP_KEY not in event
-        assert order_engine_module._TICKER_RECEIVED_MONOTONIC_KEY not in event
+        assert market_data_module._COINBASE_MESSAGE_TIMESTAMP_KEY not in event
+        assert market_data_module._TICKER_RECEIVED_MONOTONIC_KEY not in event
         clock[0] = 99.0
         return True
 
-    engine.evt_bridge = SimpleNamespace(claim_event=delayed_dedup_claim)
+    engine._deduplicator = SimpleNamespace(claim_event=delayed_dedup_claim)
 
     engine.on_message(
         json.dumps(
@@ -75,18 +78,18 @@ def test_on_message_carries_envelope_and_local_receipt_into_ticker_queue(
 
     queued_event = engine.event_queue[ChannelType.TICKER.value].get_nowait()
     assert queued_event[
-        order_engine_module._COINBASE_MESSAGE_TIMESTAMP_KEY
+        market_data_module._COINBASE_MESSAGE_TIMESTAMP_KEY
     ] == message_timestamp
     assert queued_event[
-        order_engine_module._TICKER_RECEIVED_MONOTONIC_KEY
+        market_data_module._TICKER_RECEIVED_MONOTONIC_KEY
     ] == 42.5
     assert queued_event["tickers"] == wire_event["tickers"]
-    assert order_engine_module._COINBASE_MESSAGE_TIMESTAMP_KEY not in wire_event
+    assert market_data_module._COINBASE_MESSAGE_TIMESTAMP_KEY not in wire_event
 
 
 def test_ticker_dedup_collapses_same_payload_at_distinct_envelope_times():
     engine = _bare_ingress_engine(queue_size=3)
-    engine.evt_bridge = EventProcessor()
+    engine._deduplicator = EventProcessor()
     wire_event = _ticker_event("BTC-USD", "65000")
 
     for message_timestamp in (
@@ -117,7 +120,7 @@ def test_ticker_dedup_collapses_same_payload_at_distinct_envelope_times():
     assert queued.qsize() == 2
     assert [
         queued.get_nowait()[
-            order_engine_module._COINBASE_MESSAGE_TIMESTAMP_KEY
+            market_data_module._COINBASE_MESSAGE_TIMESTAMP_KEY
         ]
         for _ in range(2)
     ] == [
@@ -128,7 +131,7 @@ def test_ticker_dedup_collapses_same_payload_at_distinct_envelope_times():
 
 def test_ticker_dedup_still_collapses_same_envelope_fanout():
     engine = _bare_ingress_engine(queue_size=3)
-    engine.evt_bridge = EventProcessor()
+    engine._deduplicator = EventProcessor()
     barrier = threading.Barrier(3)
     errors = []
 
@@ -193,7 +196,7 @@ def test_full_ticker_queue_discards_backlog_with_exact_product_counts():
     assert ticker_queue.qsize() == 1
     assert ticker_queue.get_nowait() is newest
     assert newest[
-        order_engine_module._TICKER_CONTINUITY_RESET_COUNTS_KEY
+        market_data_module._TICKER_CONTINUITY_RESET_COUNTS_KEY
     ] == {"BTC-USD": 2, "ETH-USD": 1}
     assert newest["tickers"][0]["product_id"] == "SOL-USD"
 
@@ -209,7 +212,7 @@ def test_repeated_ticker_overflow_preserves_prior_continuity_loss_counts():
         first_recovery,
     )
     assert first_recovery[
-        order_engine_module._TICKER_CONTINUITY_RESET_COUNTS_KEY
+        market_data_module._TICKER_CONTINUITY_RESET_COUNTS_KEY
     ] == {"BTC-USD": 1}
 
     second_recovery = _ticker_event("SOL-USD", "3")
@@ -223,7 +226,7 @@ def test_repeated_ticker_overflow_preserves_prior_continuity_loss_counts():
     assert discarded_count == 1
     assert reset_counts == {"BTC-USD": 1, "ETH-USD": 1}
     assert second_recovery[
-        order_engine_module._TICKER_CONTINUITY_RESET_COUNTS_KEY
+        market_data_module._TICKER_CONTINUITY_RESET_COUNTS_KEY
     ] == reset_counts
     assert ticker_queue.get_nowait() is second_recovery
 
@@ -232,17 +235,17 @@ def test_overflow_retains_newest_coinbase_envelope_not_latest_host_producer():
     engine = _bare_ingress_engine(queue_size=1)
     ticker_queue = engine.event_queue[ChannelType.TICKER.value]
     newer = _ticker_event("BTC-USD", "2")
-    newer[order_engine_module._COINBASE_MESSAGE_TIMESTAMP_KEY] = (
+    newer[market_data_module._COINBASE_MESSAGE_TIMESTAMP_KEY] = (
         "2026-08-27T12:00:02Z"
     )
-    newer[order_engine_module._TICKER_RECEIVED_MONOTONIC_KEY] = 100.0
+    newer[market_data_module._TICKER_RECEIVED_MONOTONIC_KEY] = 100.0
     ticker_queue.put_nowait(newer)
 
     older_current = _ticker_event("ETH-USD", "1")
-    older_current[order_engine_module._COINBASE_MESSAGE_TIMESTAMP_KEY] = (
+    older_current[market_data_module._COINBASE_MESSAGE_TIMESTAMP_KEY] = (
         "2026-08-27T12:00:01Z"
     )
-    older_current[order_engine_module._TICKER_RECEIVED_MONOTONIC_KEY] = 101.0
+    older_current[market_data_module._TICKER_RECEIVED_MONOTONIC_KEY] = 101.0
     discarded_count, reset_counts = (
         engine._enqueue_ticker_event_with_recovery(
             ChannelType.TICKER.value,
@@ -255,26 +258,24 @@ def test_overflow_retains_newest_coinbase_envelope_not_latest_host_producer():
     retained = ticker_queue.get_nowait()
     assert retained is newer
     assert retained[
-        order_engine_module._TICKER_CONTINUITY_RESET_COUNTS_KEY
+        market_data_module._TICKER_CONTINUITY_RESET_COUNTS_KEY
     ] == {"ETH-USD": 1}
     assert retained[
-        order_engine_module._TICKER_RECEIVED_MONOTONIC_KEY
+        market_data_module._TICKER_RECEIVED_MONOTONIC_KEY
     ] == 100.0
 
 
 def test_ticker_worker_publishes_resets_before_retained_tick_and_forwards_time(
     monkeypatch,
 ):
-    engine = OrderEngine.__new__(OrderEngine)
+    engine = PublicMarketDataComponent.__new__(PublicMarketDataComponent)
     engine._shutdown_event = threading.Event()
     engine._worker_queue_poll_seconds = 0.01
     engine.event_queue = {ChannelType.TICKER.value: Queue()}
     engine.ticker_lock = threading.RLock()
     engine.ticker = {}
-    engine.orderbook = SimpleNamespace(
-        get_trading_product_id=lambda product_id: product_id,
-    )
-    engine.fee_manager = None
+    engine._trading_product_resolver = lambda product_id: product_id
+    engine._volume_signal_writer = lambda *_args, **_kwargs: None
     engine.log_message = lambda *_args, **_kwargs: None
     engine.build_event_log_payload = (
         lambda event, **details: {"event": event, **details}
@@ -323,15 +324,15 @@ def test_ticker_worker_publishes_resets_before_retained_tick_and_forwards_time(
             )
             engine._shutdown_event.set()
 
-    engine.stealth_order_bridge = RecordingStealthBridge()
+    engine._strategy_sink = RecordingStealthBridge()
 
-    engine.projection_sink = SimpleNamespace(
+    engine._projection_sink = SimpleNamespace(
         publish_ticker=lambda *_args, **_kwargs: None,
         record_spread=lambda *_args, **_kwargs: None,
     )
-    engine._market_tick_recorder = None
-    engine._market_metrics_tracker = None
-    monkeypatch.setattr(order_engine_module, "monotonic", lambda: 123.456)
+    engine._market_tick_recorder = SimpleNamespace(record=lambda **_kwargs: None)
+    engine._market_metrics_tracker = SimpleNamespace(record=lambda **_kwargs: None)
+    monkeypatch.setattr(market_data_module, "monotonic", lambda: 123.456)
 
     event_time = "2026-08-27T12:35:00Z"
     retained_ticker = _ticker_event("SOL-USD", "0")["tickers"][0]
@@ -339,9 +340,9 @@ def test_ticker_worker_publishes_resets_before_retained_tick_and_forwards_time(
         {
             "type": "update",
             "tickers": [retained_ticker],
-            order_engine_module._COINBASE_MESSAGE_TIMESTAMP_KEY: event_time,
-            order_engine_module._TICKER_RECEIVED_MONOTONIC_KEY: 111.222,
-            order_engine_module._TICKER_CONTINUITY_RESET_COUNTS_KEY: {
+            market_data_module._COINBASE_MESSAGE_TIMESTAMP_KEY: event_time,
+            market_data_module._TICKER_RECEIVED_MONOTONIC_KEY: 111.222,
+            market_data_module._TICKER_CONTINUITY_RESET_COUNTS_KEY: {
                 "BTC-USD": 2,
                 "ETH-USD": 1,
             },
@@ -372,16 +373,14 @@ def test_ticker_worker_publishes_resets_before_retained_tick_and_forwards_time(
 
 
 def test_ticker_worker_suppresses_only_stale_product_side_effects():
-    engine = OrderEngine.__new__(OrderEngine)
+    engine = PublicMarketDataComponent.__new__(PublicMarketDataComponent)
     engine._shutdown_event = threading.Event()
     engine._worker_queue_poll_seconds = 0.01
     engine.event_queue = {ChannelType.TICKER.value: Queue()}
     engine.ticker_lock = threading.RLock()
     previous_stale_ticker = _ticker_event("SOL-USD", "11")["tickers"][0]
     engine.ticker = {"SOL-USD": previous_stale_ticker}
-    engine.orderbook = SimpleNamespace(
-        get_trading_product_id=lambda product_id: product_id,
-    )
+    engine._trading_product_resolver = lambda product_id: product_id
     engine.log_message = lambda *_args, **_kwargs: None
     engine.build_event_log_payload = (
         lambda event, **details: {"event": event, **details}
@@ -424,14 +423,12 @@ def test_ticker_worker_suppresses_only_stale_product_side_effects():
         def record(self, **kwargs):
             side_effects.append(("metrics", kwargs))
 
-    engine.stealth_order_bridge = RecordingStealthBridge()
-    engine.fee_manager = SimpleNamespace(
-        update_volume_signal=lambda *args, **_kwargs: side_effects.append(
-            ("fee", args)
-        )
+    engine._strategy_sink = RecordingStealthBridge()
+    engine._volume_signal_writer = (
+        lambda *args, **_kwargs: side_effects.append(("fee", args))
     )
 
-    engine.projection_sink = SimpleNamespace(
+    engine._projection_sink = SimpleNamespace(
         publish_ticker=lambda *args, **kwargs: side_effects.append(
             ("dashboard", args, kwargs)
         ),
@@ -461,8 +458,8 @@ def test_ticker_worker_suppresses_only_stale_product_side_effects():
         {
             "type": "update",
             "tickers": [stale_ticker, accepted_ticker],
-            order_engine_module._COINBASE_MESSAGE_TIMESTAMP_KEY: event_time,
-            order_engine_module._TICKER_RECEIVED_MONOTONIC_KEY: 111.222,
+            market_data_module._COINBASE_MESSAGE_TIMESTAMP_KEY: event_time,
+            market_data_module._TICKER_RECEIVED_MONOTONIC_KEY: 111.222,
         }
     )
 

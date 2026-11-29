@@ -159,21 +159,24 @@ Factory:
 - `create_private(on_open=..., on_message=...)`
 
 The wrapper accepts either Coinbase SDK `WSClient` or `WSUserClient`. `main.py`
-constructs one credential-configured factory and injects it into `OrderEngine`;
-each factory call returns a fresh wrapper and SDK client without opening a
+constructs one credential-configured factory and injects its public builder
+into `PublicMarketDataComponent` and its private builder into `OrderEngine`;
+each builder call returns a fresh wrapper and SDK client without opening a
 socket during composition. Public construction explicitly enables SDK retry.
 Private construction disables SDK retry because the engine owns the private
-generation/reconnect/backoff loop.
+generation/reconnect/backoff loop. Both owners receive
+`external.websocket_connection.run_websocket_connection`, the policy-free
+mechanical create/connect/subscribe/poll/disconnect path.
 
-Runtime connection ownership stays in `OrderEngine`: redundant public clients
-subscribe only to public channels, while exactly one private client subscribes
-to user order data, futures balance summary, and its heartbeat. Coinbase
+Runtime connection ownership is split: the public component owns redundant
+public clients and accepts only configured public role channels, while the
+engine owns exactly one private client for user order data, futures balance
+summary, and its heartbeat. Coinbase
 closed-connection exceptions from open, subscribe, or poll are translated to
 `WebSocketConnectionError` with their cause retained. The
 instance-owned `UserFeedProcessor` retains authenticated envelopes, owns their
 connection-generation sequence watermark, and reduces them through one ordered
-queue; they do not use the public payload-hash dedup path. Public ingress
-accepts only the configured public role channels.
+queue; they do not use the public component's payload-hash dedup path.
 
 Authenticated user order wire kinds are `snapshot`, `update`, and compatibility
 `patch`; each row's `status` remains its independent lifecycle status. Initial
@@ -579,6 +582,8 @@ a sample taken during STARTING, PAUSED, DRAINING, or STOPPED.
 The nested `user_feed` object reports generation, phase, bootstrap size,
 generation-inflight count, private queue depth, and keyed-dispatcher pending,
 queue, and active-key counts from one processor snapshot.
+`threads_active` counts only engine-private connections and workers; it is not
+a process-wide count and does not include `PublicMarketDataComponent` threads.
 `v1.runtime.status` is the live state authority after the engine stop
 hook's final DRAINING sample.
 

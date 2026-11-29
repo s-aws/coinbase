@@ -84,8 +84,10 @@ def build_order_engine_test_double() -> OrderEngine:
         event_stream_persistence=Mock(),
         cancelled_move_persistence=cancelled_move_persistence,
         terminal_follow_up_persistence=terminal_persistence,
-        websocket_client_factory=Mock(),
-        subscription=subscription,
+        private_websocket_client_builder=Mock(),
+        websocket_connection_runner=Mock(),
+        product_ids=(),
+        private_channels=tuple(subscription.channels),
         order_post_only={"BUY": False, "SELL": False},
     )
     return engine

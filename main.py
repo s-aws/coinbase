@@ -20,6 +20,7 @@ from business.market_metrics import (
     warm_load_from_market_tick,
 )
 from business.market_tick_recorder import MarketTickRecorder
+from business.public_market_data import PublicMarketDataComponent
 from configuration import (
     ProductConfiguration,
     RuntimeSettings,
@@ -58,6 +59,7 @@ from external.runtime import (
     fetch_futures_positions,
     fetch_products,
 )
+from external.websocket_connection import run_websocket_connection
 from integration.order_placement_hooks import (
     get_global_placement_hook_registry,
 )
@@ -97,8 +99,7 @@ class ApplicationRuntime:
     stealth_bridge: StealthOrderBridge
     execution_core: ExecutionCore
     engine: OrderEngine
-    market_metrics_tracker: MarketMetricsTracker
-    market_tick_recorder: MarketTickRecorder
+    public_market_data: PublicMarketDataComponent
     controller: RuntimeController
 
 
@@ -252,6 +253,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     )
     market_metrics_tracker = MarketMetricsTracker()
     market_tick_recorder = MarketTickRecorder(market_data_persistence)
+    subscription = Subscription.from_products(settings.products)
     products = _load_startup_products(rest_client, settings.products)
     positions = _load_startup_positions(rest_client)
     orderbook = OrderBook(
@@ -294,8 +296,12 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         event_stream_persistence=execution_persistence,
         cancelled_move_persistence=execution_persistence,
         terminal_follow_up_persistence=execution_persistence,
-        websocket_client_factory=websocket_client_factory,
-        subscription=Subscription.from_products(settings.products),
+        private_websocket_client_builder=(
+            websocket_client_factory.create_private
+        ),
+        websocket_connection_runner=run_websocket_connection,
+        product_ids=subscription.product_ids,
+        private_channels=subscription.private_channels,
         order_post_only=settings.order_post_only,
         stealth_order_bridge=stealth_bridge,
         websocket_hooks=websocket_hooks,
@@ -305,6 +311,16 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         projection_sink=projection_sink,
         rest_client=rest_client,
         futures_positions_reader=lambda: fetch_futures_positions(rest_client),
+    )
+    public_market_data = PublicMarketDataComponent(
+        product_ids=subscription.product_ids,
+        public_channels=subscription.public_channels,
+        websocket_client_builder=websocket_client_factory.create_public,
+        websocket_connection_runner=run_websocket_connection,
+        strategy_sink=stealth_bridge,
+        projection_sink=projection_sink,
+        trading_product_resolver=orderbook.get_trading_product_id,
+        volume_signal_writer=engine.fee_manager.update_volume_signal,
         market_tick_recorder=market_tick_recorder,
         market_metrics_tracker=market_metrics_tracker,
         market_metrics_warm_loader=lambda: warm_load_from_market_tick(
@@ -327,7 +343,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         state_publish_interval_seconds=(
             settings.dashboard_state_publish_interval_seconds
         ),
-        market_metrics_reader=market_metrics_tracker.snapshot,
+        market_metrics_reader=public_market_data.snapshot_metrics,
     )
 
     return ApplicationRuntime(
@@ -338,8 +354,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         stealth_bridge=stealth_bridge,
         execution_core=execution_core,
         engine=engine,
-        market_metrics_tracker=market_metrics_tracker,
-        market_tick_recorder=market_tick_recorder,
+        public_market_data=public_market_data,
         controller=controller,
     )
 
@@ -349,6 +364,7 @@ def _run_reconciled_engine(
     stealth_bridge: StealthOrderBridge,
     controller: Any,
     engine: OrderEngine,
+    public_market_data: PublicMarketDataComponent,
     rest_client: Any,
 ) -> None:
     """Cross the startup safety barrier, then run the engine."""
@@ -412,6 +428,7 @@ def _run_reconciled_engine(
     _raise_if_startup_is_stopping(controller, "periodic reconciliation startup")
 
     def _publish_startup_readiness() -> None:
+        public_market_data.start()
         if controller.complete_startup():
             return
         raise RuntimeError(
@@ -462,6 +479,7 @@ def _run_application(
     stealth_bridge: StealthOrderBridge,
     controller: Any,
     engine: OrderEngine,
+    public_market_data: PublicMarketDataComponent,
     rest_client: Any,
     dashboard_host: str = "localhost",
     dashboard_port: int = 8765,
@@ -481,6 +499,10 @@ def _run_application(
         "order_engine_quiesce",
         engine.prepare_for_global_drain,
     )
+    controller.register_stop_hook(
+        "public_market_data",
+        public_market_data.stop,
+    )
     controller.register_stop_hook("stealth_bridge", stealth_bridge.stop)
     controller.register_stop_hook("order_engine", engine.stop)
 
@@ -495,6 +517,7 @@ def _run_application(
             stealth_bridge=stealth_bridge,
             controller=controller,
             engine=engine,
+            public_market_data=public_market_data,
             rest_client=rest_client,
         )
     except Exception:
@@ -523,6 +546,7 @@ def main(*, environ: Optional[Mapping[str, str]] = None) -> None:
         stealth_bridge=runtime.stealth_bridge,
         controller=runtime.controller,
         engine=runtime.engine,
+        public_market_data=runtime.public_market_data,
         rest_client=runtime.rest_client,
         dashboard_host=settings.dashboard_host,
         dashboard_port=settings.dashboard_port,

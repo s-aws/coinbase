@@ -1,16 +1,16 @@
 # Coinbase WebSocket Integration Reference
 
-Reconciled with local code on 2026-10-09. This documents the project's wrapper
-and engine contracts, not a complete current Coinbase SDK/API specification.
-Stored payload examples live in `websocket_reference/`.
+Reconciled with local code on 2026-11-29. This documents the project's wrapper,
+public-component, and private-engine contracts, not a complete current Coinbase
+SDK/API specification. Stored payload examples live in `websocket_reference/`.
 
 ## Transport ownership
 
 `configuration.py::Subscription` declares public ticker/heartbeat channels and
-private user/futures-balance/heartbeat channels. OrderEngine runs configured
-redundant SDK `WSClient` public connections and exactly one authenticated
-`WSUserClient` private connection. Role-specific lists drive subscriptions;
-their deduplicated union drives local channel worker ownership.
+private user/futures-balance/heartbeat channels. `PublicMarketDataComponent`
+runs configured redundant SDK `WSClient` public connections; `OrderEngine`
+runs exactly one authenticated `WSUserClient` private connection. Role-specific
+lists explicitly drive their respective subscriptions and queues.
 
 `external/coinbase_websocket.py::CoinbaseWebSocketClient` wraps either SDK role:
 
@@ -25,14 +25,20 @@ subscribes separately to each channel. Its unsubscribe helper currently forwards
 only the first supplied channel; no arguments closes the client. Do not infer
 multi-channel unsubscribe support from the plural argument name.
 
+Both owners receive
+`external.websocket_connection.run_websocket_connection`, which performs only
+the common create/connect/subscribe/poll/disconnect sequence. Public SDK retry
+remains factory-owned; private generation, reconnect, and backoff remain
+engine-owned.
+
 ## Public ingress
 
-`OrderEngine.on_message` deduplicates redundant public envelopes before attaching
-local receipt time. The bounded ticker queue serializes producer recovery,
-retains the newest envelope, and carries exact per-product loss counts. The
-worker publishes continuity resets before the retained ticker reaches the
-stealth decision scheduler. Coinbase's envelope timestamp and local ingress
-monotonic time retain their separate meanings.
+`PublicMarketDataComponent.on_message` deduplicates redundant public envelopes
+before attaching local receipt time. Its bounded ticker queue serializes
+producer recovery, retains the newest envelope, and carries exact per-product
+loss counts. Its worker publishes continuity resets before the retained ticker
+reaches the stealth decision scheduler. Coinbase's envelope timestamp and local
+ingress monotonic time retain their separate meanings.
 
 ## Private ingress
 
@@ -61,8 +67,11 @@ absence from an open-order snapshot alone is not cancellation evidence.
 ## Validation references
 
 `tests/regression/test_user_channel_patch_dispatch.py` verifies the private
-contract, `test_redundant_public_ticker_fanout.py` verifies public fan-out, and
-`tests/unit/test_order_engine_ticker_ingress.py` checks queue continuity.
+contract, `test_public_market_data_component.py` verifies public lifecycle
+ownership, `test_redundant_public_ticker_fanout.py` verifies public fan-out,
+and the compatibility-named
+`tests/unit/test_order_engine_ticker_ingress.py` checks component queue
+continuity.
 Run the complete local gate in `genai_data/TESTING_STRATEGY.md`. Static samples
 and local mocks do not establish current live Coinbase behavior; external
 network execution is governed by `docs/EXTERNAL_TESTING_RUNBOOK.md`.

@@ -644,6 +644,11 @@ accepted release range, and the wrapper's advanced raw-SDK escape remains
 deferred. The resulting Stage 5.5 boundary was eight reverse imports, zero
 runtime cycles, 23 broad capabilities, and six reflection signatures.
 
+Public market-data Stage 6.2 later split that factory surface into public and
+private builders, moved public connection ownership to
+`PublicMarketDataComponent`, and extracted the shared mechanical connection
+runner. The paragraph above remains the historical Stage 5.5 contract.
+
 ### 5.6 Compatibility and closeout
 
 Status: implemented and validated 2026-11-29.
@@ -977,8 +982,10 @@ Relevant current navigation:
 - `core/stealth_order_manager.py::StealthOrderManager.create_stealth_order`
 - `bridges/stealth_order_bridge.py::StealthOrderBridge`
 - `core/order_engine.py::OrderEngine`
-- `core/execution_ports.py::WebSocketClientFactory`
+- `core/execution_ports.py::WebSocketClientBuilder`
 - `external/coinbase_websocket.py::CoinbaseWebSocketClientFactory`
+- `external/websocket_connection.py::run_websocket_connection`
+- `business/public_market_data.py::PublicMarketDataComponent`
 - `order.py::create_stealth_order_span`
 - `order.py::create_limit_order_span`
 - `business/move_manager.py::MoveManager`

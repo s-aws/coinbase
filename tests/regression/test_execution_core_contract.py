@@ -240,6 +240,8 @@ def test_main_composes_one_execution_core_from_existing_owners(
     bridge = Mock(name="stealth_bridge")
     engine = Mock(name="engine")
     engine.profit_validator = object()
+    engine.fee_manager = Mock(name="fee_manager")
+    public_market_data = Mock(name="public_market_data")
     websocket_hooks = object()
     fill_event_hooks = object()
     placement_hooks = object()
@@ -251,6 +253,10 @@ def test_main_composes_one_execution_core_from_existing_owners(
     )
     bridge_factory = Mock(name="StealthOrderBridge", return_value=bridge)
     engine_factory = Mock(name="OrderEngine", return_value=engine)
+    public_market_data_factory = Mock(
+        name="PublicMarketDataComponent",
+        return_value=public_market_data,
+    )
     projection_sink_factory = Mock(
         name="DashboardExecutionProjectionSink",
         return_value=projection_sink,
@@ -279,7 +285,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
         name="warm_load_from_market_tick",
         return_value=7,
     )
-    websocket_client_factory = object()
+    websocket_client_factory = Mock(name="websocket_client_factory")
     websocket_factory_builder = Mock(
         name="build_websocket_client_factory",
         return_value=websocket_client_factory,
@@ -296,9 +302,14 @@ def test_main_composes_one_execution_core_from_existing_owners(
         return_value=execution_core,
     )
     configure_dashboard = Mock(name="configure_runtime_dependencies")
-    subscription = object()
+    subscription = SimpleNamespace(
+        product_ids=("BTC-USDC",),
+        public_channels=("heartbeats", "ticker"),
+        private_channels=("heartbeats", "user"),
+    )
     subscription_type = Mock(name="Subscription")
     subscription_type.from_products.return_value = subscription
+    websocket_connection_runner = Mock(name="websocket_connection_runner")
 
     settings = SimpleNamespace(
         api_key="test-key",
@@ -380,6 +391,16 @@ def test_main_composes_one_execution_core_from_existing_owners(
         bridge_factory,
     )
     monkeypatch.setattr(main, "OrderEngine", engine_factory)
+    monkeypatch.setattr(
+        main,
+        "PublicMarketDataComponent",
+        public_market_data_factory,
+    )
+    monkeypatch.setattr(
+        main,
+        "run_websocket_connection",
+        websocket_connection_runner,
+    )
     monkeypatch.setattr(main, "Subscription", subscription_type)
     monkeypatch.setattr(
         main,
@@ -427,9 +448,6 @@ def test_main_composes_one_execution_core_from_existing_owners(
     futures_positions_reader = engine_arguments.pop(
         "futures_positions_reader"
     )
-    market_metrics_warm_loader = engine_arguments.pop(
-        "market_metrics_warm_loader"
-    )
     assert engine_arguments == {
         "orderbook": orderbook,
         "parent_persistence": execution_persistence,
@@ -438,8 +456,12 @@ def test_main_composes_one_execution_core_from_existing_owners(
         "event_stream_persistence": execution_persistence,
         "cancelled_move_persistence": execution_persistence,
         "terminal_follow_up_persistence": execution_persistence,
-        "websocket_client_factory": websocket_client_factory,
-        "subscription": subscription,
+        "private_websocket_client_builder": (
+            websocket_client_factory.create_private
+        ),
+        "websocket_connection_runner": websocket_connection_runner,
+        "product_ids": subscription.product_ids,
+        "private_channels": subscription.private_channels,
         "order_post_only": True,
         "stealth_order_bridge": bridge,
         "websocket_hooks": websocket_hooks,
@@ -448,10 +470,27 @@ def test_main_composes_one_execution_core_from_existing_owners(
         "stealth_lifecycle_hooks": stealth_lifecycle_hooks,
         "projection_sink": projection_sink,
         "rest_client": rest_client,
+    }
+    assert futures_positions_reader() is futures_positions
+    public_market_data_factory.assert_called_once()
+    market_data_arguments = dict(
+        public_market_data_factory.call_args.kwargs
+    )
+    market_metrics_warm_loader = market_data_arguments.pop(
+        "market_metrics_warm_loader"
+    )
+    assert market_data_arguments == {
+        "product_ids": subscription.product_ids,
+        "public_channels": subscription.public_channels,
+        "websocket_client_builder": websocket_client_factory.create_public,
+        "websocket_connection_runner": websocket_connection_runner,
+        "strategy_sink": bridge,
+        "projection_sink": projection_sink,
+        "trading_product_resolver": orderbook.get_trading_product_id,
+        "volume_signal_writer": engine.fee_manager.update_volume_signal,
         "market_tick_recorder": market_tick_recorder,
         "market_metrics_tracker": market_metrics_tracker,
     }
-    assert futures_positions_reader() is futures_positions
     assert market_metrics_warm_loader() == 7
     warm_load_market_metrics.assert_called_once_with(
         market_metrics_tracker,
@@ -466,15 +505,14 @@ def test_main_composes_one_execution_core_from_existing_owners(
     assert runtime.execution_core is execution_core
     assert runtime.controller is controller
     assert runtime.stealth_bridge is bridge
-    assert runtime.market_metrics_tracker is market_metrics_tracker
-    assert runtime.market_tick_recorder is market_tick_recorder
+    assert runtime.public_market_data is public_market_data
     assert bridge.order_engine is engine
     assert manager.profit_validator is engine.profit_validator
     configure_dashboard.assert_called_once_with(
         orderbook=orderbook,
         execution_core=execution_core,
         state_publish_interval_seconds=1.0,
-        market_metrics_reader=market_metrics_tracker.snapshot,
+        market_metrics_reader=public_market_data.snapshot_metrics,
     )
 
 

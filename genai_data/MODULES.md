@@ -148,11 +148,9 @@ does not retain process-global runtime state.
 ### `core/order_engine.py`
 Primary runtime engine.
 Responsibilities:
-- separate public fan-out and single-owner private WebSocket topology through
-  an injected factory; authenticated payloads are delegated to
-  `UserFeedProcessor` and remain isolated from public payload deduplication
-- bounded ticker-ingress recovery with newest-envelope retention, inherited
-  per-product continuity-loss counts, and Coinbase envelope-time forwarding
+- single-owner authenticated WebSocket topology through an injected private
+  client builder and shared mechanical connection runner; authenticated
+  payloads are delegated to `UserFeedProcessor`
 - one-query flat parent/child hydration with disjoint root/child maps, direct-root
   validation, and last-known-good retention on invalid snapshots
 - atomic exact-placement plus durable execution-owner status projection, with
@@ -162,11 +160,8 @@ Responsibilities:
   exact replay and post-commit cache hydration
 - provisional observation ingestion and exact REST reconciliation dispatch
 - ownership classification (`local`, `external`, `unknown`)
-- order/position/status/log/ticker/spread publication through an injected
+- order/position/status/log publication through an injected execution
   projection sink
-- temporary Stage 6.1 ownership of public ticker processing with explicitly
-  injected metrics and bounded telemetry instances; ticker handling submits no
-  database transaction
 - atomic RuntimeController admission for worker-originated hotpoint placement
 - one-shot DB/REST preparation outside the lifecycle lock, bounded worker
   publication serialized against cooperative stop, and partial-start cleanup
@@ -178,19 +173,20 @@ Responsibilities:
 - startup-conditional early drain quiesce, preserving fully started fill/event
   workers until stealth bridge shutdown precedes full engine cleanup
 
-The engine requires a WebSocket client factory and receives fill, placement,
-and stealth-lifecycle hook capabilities explicitly. It owns connection
-lifecycle but receives a fresh client for each worker/reconnect and stores no
-exchange credentials. A deliberately isolated constructor gets stateless
-hook/projection no-ops; the supported `main.py` runtime injects the existing
-shared registries. The engine no longer imports dashboard, integration
-registry, external adapter, Coinbase SDK, or database modules. Public-feed
-ownership remains here until separately approved Stage 6.2.
+The engine requires a private WebSocket client builder and mechanical
+connection runner and receives fill, placement, and stealth-lifecycle hook
+capabilities explicitly. It owns private generation/reconnect/backoff but
+receives a fresh client for each reconnect and stores no exchange credentials.
+A deliberately isolated constructor gets stateless hook/projection no-ops; the
+supported `main.py` runtime injects the existing shared registries. The engine
+no longer imports dashboard, market-data, integration registry, external
+adapter, Coinbase SDK, or database modules.
 
 ### `core/execution_ports.py`
 Consumer-owned structural protocols for execution persistence, the projection
-sink, four hook capabilities, and WebSocket client construction.
-`WebSocketClientFactory`, `EngineParentPersistence`,
+sink, four hook capabilities, private WebSocket client construction, and the
+shared mechanical connection call shape. `WebSocketClientBuilder`,
+`WebSocketConnectionRunner`, `EngineParentPersistence`,
 `ExecutionReconciliationPersistence`, `HotpointPersistence`, and
 `TerminalFollowUpPersistence` are required engine dependencies.
 `StealthOrderPersistence`, `StealthParentPersistence`, and
@@ -300,7 +296,8 @@ Custom exception hierarchy across order, stealth, DB, WS, and API domains.
 ## `bridges/` (Subsystem Adapters)
 
 ### `bridges/event_bridge.py`
-WebSocket event dedup with atomic claim-and-mark; used by `OrderEngine.on_message`.
+Compatibility wrapper around atomic claim-and-mark event deduplication. The
+canonical public component owns `EventProcessor` directly.
 
 ### `bridges/stealth_order_bridge.py`
 Coordinates `StealthOrderManager` with `OrderEngine`.
@@ -423,8 +420,11 @@ It is distinct from moving existing hidden orders after a same-side fill; the
 latter subsystem and cancel/re-entry distance policy are absent here.
 
 ### Telemetry and Metrics
-- `business/market_data_ports.py`: narrow persistence contract owned by the
-  market-data consumer
+- `business/public_market_data.py`: instance-owned public connection fan-out,
+  parsing, cross-replica deduplication, bounded ingress/recovery, latest ticker
+  state, ordered strategy/projection effects, telemetry, metrics, and health
+- `business/market_data_ports.py`: narrow public WebSocket,
+  strategy/projection, and persistence contracts owned by market-data consumers
 - `business/market_tick_recorder.py`: instance-owned per-product throttle,
   bounded non-blocking submission queue, persistence/retention workers, and
   detached health counters
@@ -516,6 +516,9 @@ Correlated `v1.runtime.status` poller used by deployment. A healthy result requi
 - `external/coinbase_websocket.py`: Coinbase WebSocket wrapper and factory.
   It creates a fresh SDK client per call, owns public/private SDK retry policy,
   and translates SDK close exceptions to `WebSocketConnectionError`.
+- `external/websocket_connection.py`: one policy-free mechanical
+  create/connect/subscribe/poll/disconnect runner injected into the public
+  component and private engine owner.
 - `external/binance_perp_ws.py`, `external/bybit_perp_ws.py`, `external/okx_swap_ws.py`: external venue feed clients.
 
 ## `genai_tools/` (Reviewed Operator Diagnostics)

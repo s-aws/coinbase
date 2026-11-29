@@ -4,14 +4,13 @@ This module coordinates Coinbase WebSocket events, thread-safe in-memory state,
 and persistent order/position tracking.
 
 Current feature set:
-- Real-time user/ticker ingestion and channel queue fan-out.
-- Event deduplication via rolling hash buckets (EventBridge).
+- Real-time authenticated user ingestion and private-channel queue fan-out.
 - RLock-protected orderbook mutations.
 - Parent-child lifecycle management with flat hierarchy semantics.
 - Follow-up generation for FILLED/CANCELLED flows using target movement rules.
 - Stealth order integration via StealthOrderBridge and reveal-linked fills.
 - Optional lot tracking via injected post-fill hooks.
-- Injected projections for orders, positions, ticker, status, and logs.
+- Injected projections for orders, positions, status, and logs.
 
 Critical ID semantics:
 - Use client_order_id for all internal tracking and parent-child linkage.
@@ -31,10 +30,11 @@ Example: initialize and run
     ...     hotpoint_persistence=HOTPOINT_PERSISTENCE,
     ...     event_stream_persistence=EVENT_STREAM_PERSISTENCE,
     ...     cancelled_move_persistence=CANCELLED_MOVE_PERSISTENCE,
-    ...     websocket_client_factory=WEBSOCKET_CLIENT_FACTORY,
-    ...     subscription=Subscription,
+    ...     private_websocket_client_builder=PRIVATE_CLIENT_BUILDER,
+    ...     websocket_connection_runner=WEBSOCKET_CONNECTION_RUNNER,
+    ...     product_ids=PRODUCT_IDS,
+    ...     private_channels=PRIVATE_CHANNELS,
     ...     order_post_only=ORDER_POST_ONLY,
-    ...     websocket_thread_maximum=2,
     ...     max_workers=8,
     ... )
     >>> engine.logging_flags['order'] = True
@@ -59,13 +59,13 @@ import json
 import threading
 import uuid
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from time import monotonic, sleep
-from queue import Queue, Full, Empty
+from queue import Queue, Empty
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 from weakref import WeakValueDictionary
 
 from calculation.order_movement import (
@@ -88,7 +88,6 @@ from core.enums import (
     ProductType,
     StealthOrderStatus,
     TargetMovementType,
-    TickerPublicationDisposition,
     TerminalFollowUpDecision,
     UserFeedPhase,
     WebSocketEventType,
@@ -99,8 +98,6 @@ from core.exceptions import (
     OrderCalculationError,
     OrderCreationError,
     FollowUpOrderError,
-    WebSocketConnectionError,
-    WebSocketMessageError,
     CoinbaseAPIError,
 )
 from core.runtime_controller import (
@@ -115,10 +112,7 @@ from calculation.resolver import (
     resolve_remaining_size,
 )
 from calculation.formatter import safe_float
-from bridges.event_bridge import EventBridge
 from business.execution_reconciliation import ExecutionReconciler
-from business.market_metrics import MarketMetricsTracker
-from business.market_tick_recorder import MarketTickRecorder
 from core.execution_ports import (
     CancelledOrderMovePersistence,
     EngineParentPersistence,
@@ -135,8 +129,8 @@ from core.execution_ports import (
     OrderPlacementHooks,
     StealthLifecycleHooks,
     TerminalFollowUpPersistence,
-    WebSocketClient,
-    WebSocketClientFactory,
+    WebSocketClientBuilder,
+    WebSocketConnectionRunner,
     WebSocketHooks,
 )
 from core.models import (
@@ -149,20 +143,12 @@ from core.models import (
 )
 from core.user_feed_processor import (
     LIVE_USER_ORDER_REQUIRED_FIELDS as _LIVE_USER_ORDER_REQUIRED_FIELDS,
-    PRIVATE_CHANNELS as _PRIVATE_CHANNELS,
     USER_BOOTSTRAP_TIMEOUT_SECONDS as _USER_BOOTSTRAP_TIMEOUT_SECONDS,
     USER_SNAPSHOT_PAGE_SIZE as _USER_SNAPSHOT_PAGE_SIZE,
     UserFeedProcessor,
     UserStreamEnvelope,
     _KeyedSerialDispatcher,
 )
-
-
-# Private metadata carried only through OrderEngine's bounded ticker queue.
-# Coinbase places event time on the websocket message envelope, not each ticker.
-_COINBASE_MESSAGE_TIMESTAMP_KEY = "_coinbase_message_timestamp"
-_TICKER_CONTINUITY_RESET_COUNTS_KEY = "_ticker_continuity_reset_counts"
-_TICKER_RECEIVED_MONOTONIC_KEY = "_ticker_received_monotonic"
 
 
 class OrderEngineRestClient(Protocol):
@@ -188,22 +174,17 @@ class OrderEngine:
     Attributes:
         orderbook: OrderBook instance (source-of-truth for orders/positions).
         parent_persistence: Parent-row and flat-lineage persistence capability.
-        subscription: Subscription config (products, channels).
-        websocket_client_factory: Fresh public/private WebSocket connection
-            capability configured by the composition root.
+        product_ids: Product IDs used by the authenticated connection.
+        private_channels: Channels owned by the authenticated connection.
+        private_websocket_client_builder: Fresh private-client capability.
+        websocket_connection_runner: Shared mechanical connection capability.
         order_post_only: Dict mapping side ('BUY'/'SELL') to post_only flag.
-        websocket_thread_maximum: Number of websocket connection threads.
         max_workers: Thread pool size for event processing.
-        max_rotate_seen_events_bucket_seconds: Dedup bucket rotation interval (seconds).
-        max_seen_event_buckets: Number of rolling dedup hash buckets.
-        ticker: Dict mapping product_id to last ticker data.
-        ticker_lock: Thread lock for ticker updates.
         orderbook_lock: Thread lock for orderbook mutations.
         event_executor: ThreadPoolExecutor for user event processing.
         event_queue: Dict mapping channel name to Queue.
         logging_flags: Dict controlling which log types are emitted.
         debug_logging_enabled: Whether to include debug fields in logs.
-        evt_bridge: EventBridge instance for event deduplication and bucket rotation.
         websocket_events: Event type schemas (internal reference).
         websocket_hooks: Injected WebSocket extension capability.
         fill_event_hooks: Injected post-fill extension capability.
@@ -217,10 +198,11 @@ class OrderEngine:
         ...     hotpoint_persistence=HOTPOINT_PERSISTENCE,
         ...     event_stream_persistence=EVENT_STREAM_PERSISTENCE,
         ...     cancelled_move_persistence=CANCELLED_MOVE_PERSISTENCE,
-        ...     websocket_client_factory=WEBSOCKET_CLIENT_FACTORY,
-        ...     subscription=Subscription,
+        ...     private_websocket_client_builder=PRIVATE_CLIENT_BUILDER,
+        ...     websocket_connection_runner=WEBSOCKET_CONNECTION_RUNNER,
+        ...     product_ids=PRODUCT_IDS,
+        ...     private_channels=PRIVATE_CHANNELS,
         ...     order_post_only=ORDER_POST_ONLY,
-        ...     websocket_thread_maximum=2,
         ...     max_workers=8
         ... )
         >>> engine.logging_flags['order'] = True
@@ -250,13 +232,12 @@ class OrderEngine:
         event_stream_persistence: OrderEventStreamPersistence,
         cancelled_move_persistence: CancelledOrderMovePersistence,
         terminal_follow_up_persistence: TerminalFollowUpPersistence,
-        websocket_client_factory: WebSocketClientFactory,
-        subscription,
+        private_websocket_client_builder: WebSocketClientBuilder,
+        websocket_connection_runner: WebSocketConnectionRunner,
+        product_ids: Sequence[str],
+        private_channels: Sequence[str],
         order_post_only,
-        websocket_thread_maximum=3,
         max_workers=16,
-        max_rotate_seen_events_bucket_seconds=60,
-        max_seen_event_buckets=3,
         queue_maxsize=10000,
         stealth_order_bridge=None,
         websocket_hooks: Optional[WebSocketHooks] = None,
@@ -266,9 +247,6 @@ class OrderEngine:
         projection_sink: Optional[ExecutionProjectionSink] = None,
         rest_client: Optional[OrderEngineRestClient] = None,
         futures_positions_reader: Optional[Callable[[], Dict[str, dict]]] = None,
-        market_tick_recorder: Optional[MarketTickRecorder] = None,
-        market_metrics_tracker: Optional[MarketMetricsTracker] = None,
-        market_metrics_warm_loader: Optional[Callable[[], int]] = None,
     ) -> None:
         """Initialize the OrderEngine with configuration and state.
         
@@ -283,25 +261,21 @@ class OrderEngine:
             cancelled_move_persistence: Required cancelled-parent move persistence.
             terminal_follow_up_persistence: Durable terminal-decision and
                 atomic child-origination capability.
-            websocket_client_factory: Required credential-configured factory
-                for fresh public/private WebSocket connections.
-            subscription: Subscription config object.
+            private_websocket_client_builder: Required credential-configured
+                builder for fresh authenticated WebSocket connections.
+            websocket_connection_runner: Shared mechanical connection runner.
+            product_ids: Product IDs subscribed on the private connection.
+            private_channels: Authenticated channels owned by this engine.
             order_post_only: Dict mapping order side to post_only flag.
-            websocket_thread_maximum: Number of parallel websocket threads (default 3).
             max_workers: Thread pool size (default 16).
-            max_rotate_seen_events_bucket_seconds: Dedup bucket rotation interval (default 60).
-            max_seen_event_buckets: Number of dedup buckets (default 3).
             queue_maxsize: Max size for event queues (default 10000).
-            stealth_order_bridge: Optional StealthOrderBridge for market data updates.
+            stealth_order_bridge: Optional StealthOrderBridge for execution-linked
+                stealth lifecycle behavior and synthetic follow-up seed updates.
             websocket_hooks: Ordered WebSocket normalization/status hooks.
             fill_event_hooks: Ordered fill-ledger hooks.
             order_placement_hooks: Ordered exchange-submission hooks.
             stealth_lifecycle_hooks: Best-effort lifecycle audit hooks.
             projection_sink: Bounded runtime/operator projection adapter.
-            market_tick_recorder: Explicit best-effort telemetry instance.
-            market_metrics_tracker: Explicit in-memory metrics instance.
-            market_metrics_warm_loader: Optional blocking history replay owned
-                by the composition root and launched on an engine worker.
         """
         self.orderbook = orderbook
         self.parent_persistence = parent_persistence
@@ -317,10 +291,20 @@ class OrderEngine:
         self.hotpoint_persistence = hotpoint_persistence
         self.cancelled_move_persistence = cancelled_move_persistence
         self.terminal_follow_up_persistence = terminal_follow_up_persistence
-        if websocket_client_factory is None:
-            raise ValueError("OrderEngine requires a WebSocket client factory")
-        self.websocket_client_factory = websocket_client_factory
-        self.subscription = subscription
+        if private_websocket_client_builder is None:
+            raise ValueError(
+                "OrderEngine requires a private WebSocket client builder"
+            )
+        if websocket_connection_runner is None:
+            raise ValueError(
+                "OrderEngine requires a WebSocket connection runner"
+            )
+        self._private_websocket_client_builder = (
+            private_websocket_client_builder
+        )
+        self._websocket_connection_runner = websocket_connection_runner
+        self.product_ids = tuple(dict.fromkeys(product_ids))
+        self.private_channels = tuple(dict.fromkeys(private_channels))
         self.order_post_only = order_post_only
         self.stealth_order_bridge = stealth_order_bridge
         self.rest_client = rest_client
@@ -355,13 +339,8 @@ class OrderEngine:
             else NO_OP_EXECUTION_PROJECTION_SINK
         )
 
-        self.websocket_thread_maximum = websocket_thread_maximum
-        self.max_rotate_seen_events_bucket_seconds = max_rotate_seen_events_bucket_seconds
-        self.max_seen_event_buckets = max_seen_event_buckets
         self.queue_maxsize = queue_maxsize
 
-        self.ticker = {}
-        self.ticker_lock = threading.RLock()
         self.orderbook_lock = threading.RLock()
 
         # Diagnostic throttle for the parent/child reconciler drift
@@ -411,9 +390,6 @@ class OrderEngine:
         self._startup_claimed = False
         self._background_threads_started = False
         self._stop_cleanup_lock = threading.Lock()
-        self._market_tick_recorder = market_tick_recorder
-        self._market_metrics_tracker = market_metrics_tracker
-        self._market_metrics_warm_loader = market_metrics_warm_loader
         self._shutdown_event = threading.Event()
         # Short blocking timeout used by event-worker queue.get() calls so
         # workers can periodically observe the shutdown event between events.
@@ -436,11 +412,6 @@ class OrderEngine:
             # processor implementation.
             clock=lambda: monotonic(),
         )
-        # Multiple websocket clients can publish concurrently.  Serializing
-        # ticker enqueue/recovery makes a full-queue replacement an explicit
-        # ordered boundary instead of an unobservable event drop.
-        self._ticker_ingress_lock = threading.Lock()
-
         self.logging_flags = {
             "snapshot": False,
             "open": True,
@@ -448,7 +419,6 @@ class OrderEngine:
             "cancelled": True,
             "update": True,
             "user": False,
-            "ticker": False,
             "connection": True,
             "event": True,
             "order": True,
@@ -458,12 +428,6 @@ class OrderEngine:
             "reconcile": True,
         }
         self.debug_logging_enabled = False
-        
-        # WebSocket event deduplication bridge
-        self.evt_bridge = EventBridge(
-            max_dedup_buckets=max_seen_event_buckets,
-            dedup_bucket_duration_secs=max_rotate_seen_events_bucket_seconds,
-        )
         
         # Profit Tracking: FeeManager and ProfitValidator for profitable order validation
         from calculation.fee_manager import FeeManager
@@ -2179,143 +2143,12 @@ class OrderEngine:
         return payload
 
     def on_open(self) -> None:
-        """Callback when websocket connection opens.
+        """Callback when the authenticated WebSocket connection opens.
         
         Returns:
             None
         """
         self.log_message("connection", "Connection Opened!")
-
-    @staticmethod
-    def _ticker_products_in_event(event: Dict[str, Any]) -> List[str]:
-        """Return valid product IDs represented by one ticker event envelope."""
-
-        tickers = event.get("tickers") if isinstance(event, dict) else None
-        if not isinstance(tickers, list):
-            return []
-        return [
-            str(product_id)
-            for ticker in tickers
-            if isinstance(ticker, dict)
-            for product_id in (ticker.get("product_id"),)
-            if product_id
-        ]
-
-    @staticmethod
-    def _ticker_event_time(event: Dict[str, Any]) -> Optional[float]:
-        """Return a comparable UTC timestamp for one internal ticker envelope."""
-
-        if not isinstance(event, dict):
-            return None
-        value = event.get(_COINBASE_MESSAGE_TIMESTAMP_KEY)
-        if not isinstance(value, str) or not value:
-            return None
-        try:
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError:
-            return None
-        if parsed.utcoffset() is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.timestamp()
-
-    def _get_ticker_ingress_lock(self) -> threading.Lock:
-        """Lazily support focused tests that construct a bare engine."""
-
-        lock = getattr(self, "_ticker_ingress_lock", None)
-        if lock is None:
-            lock = threading.Lock()
-            self._ticker_ingress_lock = lock
-        return lock
-
-    def _enqueue_ticker_event_with_recovery(
-        self,
-        channel: str,
-        queued_event: Dict[str, Any],
-    ) -> tuple[int, Dict[str, int]]:
-        """Enqueue a ticker or replace a full backlog with one reset boundary.
-
-        The newest candidate by Coinbase envelope time is retained (the
-        current event wins ties or absent timestamps). Every discarded event
-        is counted by product and attached to the retained envelope; the ticker
-        worker publishes those reset markers to the stealth scheduler before
-        publishing the retained tickers.
-        """
-
-        ticker_queue = self.event_queue[channel]
-        with self._get_ticker_ingress_lock():
-            try:
-                ticker_queue.put_nowait(queued_event)
-                return 0, {}
-            except Full:
-                discarded_events = []
-                while True:
-                    try:
-                        discarded_events.append(ticker_queue.get_nowait())
-                    except Empty:
-                        break
-                    else:
-                        ticker_queue.task_done()
-
-                candidates = [*discarded_events, queued_event]
-                candidate_event_times = [
-                    self._ticker_event_time(candidate)
-                    for candidate in candidates
-                ]
-                retained_index = max(
-                    range(len(candidates)),
-                    key=lambda index: (
-                        candidate_event_times[index] is not None,
-                        candidate_event_times[index]
-                        if candidate_event_times[index] is not None
-                        else float("-inf"),
-                        index,
-                    ),
-                )
-                retained_event = candidates[retained_index]
-
-                reset_counts: Dict[str, int] = {}
-                for candidate_index, discarded_event in enumerate(candidates):
-                    inherited_reset_counts = (
-                        discarded_event.get(
-                            _TICKER_CONTINUITY_RESET_COUNTS_KEY,
-                            {},
-                        )
-                        if isinstance(discarded_event, dict)
-                        else {}
-                    )
-                    if isinstance(inherited_reset_counts, dict):
-                        for product_id, inherited_count in (
-                            inherited_reset_counts.items()
-                        ):
-                            if (
-                                product_id
-                                and isinstance(inherited_count, int)
-                                and not isinstance(inherited_count, bool)
-                                and inherited_count > 0
-                            ):
-                                normalized_product_id = str(product_id)
-                                reset_counts[normalized_product_id] = (
-                                    reset_counts.get(normalized_product_id, 0)
-                                    + inherited_count
-                                )
-                    if candidate_index == retained_index:
-                        continue
-                    for product_id in self._ticker_products_in_event(
-                        discarded_event
-                    ):
-                        reset_counts[product_id] = (
-                            reset_counts.get(product_id, 0) + 1
-                        )
-                if reset_counts:
-                    retained_event[_TICKER_CONTINUITY_RESET_COUNTS_KEY] = (
-                        reset_counts
-                    )
-
-                # Producers are serialized by _ticker_ingress_lock and the
-                # backlog was just drained, so this non-blocking put cannot
-                # legitimately fail.  Let an impossible failure surface.
-                ticker_queue.put_nowait(retained_event)
-                return len(discarded_events), reset_counts
 
     def _ensure_user_stream_state(self) -> None:
         """Lazily install the processor for narrow reducer-only test engines."""
@@ -2413,49 +2246,12 @@ class OrderEngine:
     def _configured_private_channels(self) -> Tuple[str, ...]:
         """Return channels owned by the single authenticated connection."""
 
-        explicit = getattr(self.subscription, "private_channels", None)
-        if isinstance(explicit, (list, tuple)):
-            return tuple(dict.fromkeys(explicit))
-
-        channels = tuple(getattr(self.subscription, "channels", ()) or ())
-        payload_channels = tuple(
-            channel for channel in channels if channel in _PRIVATE_CHANNELS
-        )
-        if not payload_channels:
-            return ()
-        return tuple(
-            channel
-            for channel in channels
-            if channel in _PRIVATE_CHANNELS
-            or channel == ChannelType.HEARTBEATS.value
-        )
-
-    def _configured_public_channels(self) -> Tuple[str, ...]:
-        """Return channels owned by each redundant market-data connection."""
-
-        explicit = getattr(self.subscription, "public_channels", None)
-        if isinstance(explicit, (list, tuple)):
-            return tuple(dict.fromkeys(explicit))
-
-        channels = tuple(getattr(self.subscription, "channels", ()) or ())
-        return tuple(channel for channel in channels if channel not in _PRIVATE_CHANNELS)
+        return self.private_channels
 
     def _configured_event_channels(self) -> Tuple[str, ...]:
-        """Return the single deduplicated worker/queue channel union."""
+        """Return only private channels owned by engine queue workers."""
 
-        public_channels = self._configured_public_channels()
-        private_channels = self._configured_private_channels()
-        has_explicit_roles = any(
-            isinstance(
-                getattr(self.subscription, attribute, None),
-                (list, tuple),
-            )
-            for attribute in ("public_channels", "private_channels")
-        )
-        if has_explicit_roles:
-            return tuple(dict.fromkeys(public_channels + private_channels))
-        channels = tuple(getattr(self.subscription, "channels", ()) or ())
-        return tuple(dict.fromkeys(channels))
+        return self.private_channels
 
     def _private_reducer_queue_channel(self) -> Optional[str]:
         """Return the one local queue that preserves private connection order."""
@@ -2471,13 +2267,7 @@ class OrderEngine:
         return None
 
     def _configured_websocket_connection_count(self) -> int:
-        public_count = (
-            self.websocket_thread_maximum
-            if self._configured_public_channels()
-            else 0
-        )
-        private_count = 1 if self._configured_private_channels() else 0
-        return public_count + private_count
+        return 1 if self._configured_private_channels() else 0
 
     def _begin_user_stream_generation(
         self,
@@ -2576,100 +2366,6 @@ class OrderEngine:
             dispatch_async=dispatch_async,
             generation=generation,
         )
-
-    def on_message(self, msg: str) -> None:
-        """Process incoming websocket message.
-        
-        Parses JSON, deduplicates events using EventBridge, and enqueues for processing.
-        
-        Args:
-            msg: Raw websocket message (JSON string).
-        
-        Returns:
-            None
-        """
-        ticker_envelope_received_monotonic = monotonic()
-        try:
-            json_msg = json.loads(msg)
-            channel = json_msg.get("channel")
-            message_timestamp = json_msg.get("timestamp")
-
-            if any((
-                "events" not in json_msg,
-                channel == ChannelType.SUBSCRIPTIONS.value,
-                not channel,
-                channel in _PRIVATE_CHANNELS,
-                channel not in self.event_queue,
-            )):
-                return
-
-            for event in json_msg["events"]:
-                queued_event = deepcopy(event)
-                # Atomic claim: under EventProcessor's dedup lock, check all
-                # buckets and add to the current bucket in one step. This
-                # prevents the fan-out race where N WSClient threads all
-                # observe "new" for the same payload and all enqueue it.
-                # The legacy is_duplicate_event/mark_event_seen pair was
-                # racy across threads â€” do not reintroduce it here.
-                if not self.evt_bridge.claim_event(queued_event):
-                    continue
-
-                if channel == ChannelType.TICKER.value:
-                    # Coinbase envelope and local receipt metadata are
-                    # socket-specific. Attach both only after the payload wins
-                    # the atomic fan-out claim so redundant public sockets
-                    # retain one event identity.
-                    if message_timestamp is not None:
-                        queued_event[_COINBASE_MESSAGE_TIMESTAMP_KEY] = (
-                            message_timestamp
-                        )
-                    queued_event[_TICKER_RECEIVED_MONOTONIC_KEY] = (
-                        ticker_envelope_received_monotonic
-                    )
-
-                try:
-                    if channel == ChannelType.TICKER.value:
-                        discarded_count, reset_counts = (
-                            self._enqueue_ticker_event_with_recovery(
-                                channel,
-                                queued_event,
-                            )
-                        )
-                        if discarded_count:
-                            self.log_message(
-                                "warning",
-                                self.build_event_log_payload(
-                                    "ticker_event_queue_recovered",
-                                    channel=channel,
-                                    discarded_event_count=discarded_count,
-                                    continuity_reset_counts=reset_counts,
-                                ),
-                            )
-                    else:
-                        self.event_queue[channel].put(
-                            queued_event,
-                            timeout=0.01,
-                        )
-
-                except Full:
-                    self.log_message(
-                        "warning",
-                        self.build_event_log_payload(
-                            "event_queue_full",
-                            channel=channel,
-                            **self.include_debug_fields(dropped_event=event),
-                        ),
-                    )
-
-        except Exception as e:
-            self.log_message(
-                "error",
-                self.build_event_log_payload(
-                    "websocket_message_processing_exception",
-                    error=str(e),
-                    raw_message=msg,
-                ),
-            )
 
     def process_user_event(
         self,
@@ -5215,30 +4911,14 @@ class OrderEngine:
             if self._shutdown_event.wait(timeout=interval_seconds):
                 return
 
-    def rotate_seen_events_buckets(self) -> None:
-        """Periodically rotate event deduplication hash buckets using EventBridge.
-        
-        Runs in daemon thread. Loops until ``self._shutdown_event`` is set,
-        using ``Event.wait`` for the rotation interval so shutdown wakes the
-        loop immediately.
-        
-        Returns:
-            None
-        """
-        while not self._shutdown_event.is_set():
-            # Use EventBridge to rotate dedup buckets
-            self.evt_bridge.rotate_dedup_buckets()
-            if self._shutdown_event.wait(timeout=self.max_rotate_seen_events_bucket_seconds):
-                return
-
     def generate_process_event_worker(self, channel: str) -> callable:
-        """Generate an event worker function for a specific channel.
+        """Generate an authenticated event worker for one private channel.
         
         Returns a callable that processes events from the channel's queue
         in an infinite loop.
         
         Args:
-            channel: Channel name ('ticker', 'user', 'heartbeats').
+            channel: Private channel name (user, balance, or heartbeat).
         
         Returns:
             Callable worker function.
@@ -5264,146 +4944,7 @@ class OrderEngine:
                     # shutdown flag and continue polling.
                     continue
                 try:
-                    if channel == ChannelType.TICKER.value:
-                        message_timestamp = event.get(
-                            _COINBASE_MESSAGE_TIMESTAMP_KEY
-                        )
-                        try:
-                            ticker_received_monotonic = float(
-                                event[_TICKER_RECEIVED_MONOTONIC_KEY]
-                            )
-                        except (KeyError, TypeError, ValueError):
-                            # Compatibility for synthetic/internal queue
-                            # producers that predate the private receipt field.
-                            ticker_received_monotonic = monotonic()
-                        continuity_reset_counts = event.get(
-                            _TICKER_CONTINUITY_RESET_COUNTS_KEY,
-                            {},
-                        )
-                        if (
-                            self.stealth_order_bridge
-                            and isinstance(continuity_reset_counts, dict)
-                        ):
-                            for reset_product_id, discarded_count in (
-                                continuity_reset_counts.items()
-                            ):
-                                self.stealth_order_bridge.publish_market_continuity_reset(
-                                    str(reset_product_id),
-                                    discarded_event_count=int(discarded_count),
-                                    event_time=message_timestamp,
-                                )
-                        with self.ticker_lock:
-                            self.log_message(
-                                "ticker",
-                                self.build_event_log_payload(
-                                    "ticker_event_received",
-                                    **self.include_debug_fields(received_event=event),
-                                ),
-                            )
-                            for tickr in event["tickers"]:
-                                product_id = tickr.get("product_id")
-                                trading_product_id = (
-                                    self.orderbook.get_trading_product_id(product_id)
-                                )
-
-                                # Publish the websocket snapshot at the front
-                                # of local ticker handling.  Dashboard/metrics
-                                # work below must not add latency to stealth
-                                # condition decisions.
-                                if self.stealth_order_bridge and product_id:
-                                    disposition = (
-                                        self.stealth_order_bridge.publish_ticker_update(
-                                            product_id,
-                                            tickr,
-                                            event_time=message_timestamp,
-                                        )
-                                    )
-                                    if disposition == (
-                                        TickerPublicationDisposition.STALE_INVALIDATION
-                                    ):
-                                        # The bridge queued this observation
-                                        # only to disprove an existing hold.
-                                        # It is not current market state for
-                                        # any downstream consumer.
-                                        continue
-
-                                self.ticker[tickr["product_id"]] = tickr
-
-                                # Broadcast to price chart
-                                price = float(tickr.get("price", 0))
-                                if price > 0 and product_id:
-                                    # Pass the upstream Coinbase tick
-                                    # ``time`` so dashboard consumers
-                                    # can detect hostâ†”CB clock skew
-                                    # (engine-host vs Coinbase feed).
-                                    self.projection_sink.publish_ticker(
-                                        product_id,
-                                        price,
-                                        cb_time=(
-                                            message_timestamp
-                                            or tickr.get("time")
-                                        ),
-                                    )
-                                # Record bid/ask for spread monitor
-                                best_bid = float(tickr.get("best_bid", 0))
-                                best_ask = float(tickr.get("best_ask", 0))
-                                if best_bid > 0 and best_ask > 0 and product_id:
-                                    self.projection_sink.record_spread(
-                                        product_id,
-                                        best_bid,
-                                        best_ask,
-                                    )
-
-                                # Submit a downsampled copy for market analysis.
-                                # Best-effort: throttled to <=1 row/s/product;
-                                # queue saturation is telemetry-only loss and
-                                # database failures stay on the recorder worker.
-                                tick_recorder = self._market_tick_recorder
-                                if tick_recorder is not None and product_id and price > 0:
-                                    tick_recorder.record(
-                                        product_id=product_id,
-                                        price=price,
-                                        best_bid=best_bid if best_bid > 0 else None,
-                                        best_ask=best_ask if best_ask > 0 else None,
-                                    )
-
-                                # Fold into the in-memory Fibonacci-window
-                                # tracker consumed by dashboard state snapshots.
-                                # Pure in-process; no I/O.
-                                metrics_tracker = self._market_metrics_tracker
-                                if (
-                                    metrics_tracker is not None
-                                    and price > 0
-                                    and product_id
-                                ):
-                                    metrics_tracker.record(
-                                        product_id=trading_product_id or product_id,
-                                        price=price,
-                                    )
-
-                                # Feed adaptive volume regime in FeeManager.
-                                if self.fee_manager and trading_product_id:
-                                    self.fee_manager.update_volume_signal(
-                                        trading_product_id,
-                                        safe_float(tickr.get("volume_24_h"), default=0.0),
-                                    )
-
-                                # Anchor deadlines are merely marked due on the
-                                # stealth decision worker.  Execute their
-                                # canonical manager path only here, in response
-                                # to this live ticker, after latency-sensitive
-                                # condition publication has already occurred.
-                                if self.stealth_order_bridge and product_id:
-                                    self.stealth_order_bridge.process_due_anchor_repricing(
-                                        product_id,
-                                        tickr,
-                                        event_time=message_timestamp,
-                                        received_monotonic=(
-                                            ticker_received_monotonic
-                                        ),
-                                    )
-
-                    elif channel == ChannelType.USER.value:
+                    if channel == ChannelType.USER.value:
                         self.log_message(
                             "user",
                             self.build_event_log_payload(
@@ -5437,88 +4978,22 @@ class OrderEngine:
 
         return worker
 
-    def _run_websocket_connection(
-        self,
-        *,
-        client_factory: Callable[..., WebSocketClient],
-        channels: Tuple[str, ...],
-        on_open: Callable[[], None],
-        on_message: Callable[[str], None],
-        reconnect_event: Optional[threading.Event] = None,
-        reconnect_on_close: bool = False,
-    ) -> bool:
-        """Own one exchange client lifecycle for either public or private data."""
-
-        # A worker committed immediately before stop may not have entered its
-        # target yet. Refuse connection setup once the shared stop intent is
-        # already visible.
-        if self._shutdown_event.is_set() or not channels:
-            return False
-
-        ws_client = client_factory(
-            on_open=on_open,
-            on_message=on_message,
+    def _on_websocket_connection_closed(self, error: Exception) -> None:
+        self.log_message(
+            "connection",
+            self.build_event_log_payload(
+                "websocket_connection_closed",
+                error=str(error),
+            ),
         )
 
-        connection_attempted = False
-        should_reconnect = False
-        try:
-            if self._shutdown_event.is_set():
-                return False
-            # The wrapper marks itself connected before the SDK open call.
-            # Record ownership first so a partial/failed open is still closed.
-            connection_attempted = True
-            ws_client.connect()
-            if self._shutdown_event.is_set():
-                return False
-            ws_client.subscribe(
-                products=self.subscription.product_ids,
-                channels=channels,
-            )
-
-            while not self._shutdown_event.is_set():
-                if reconnect_event is not None and reconnect_event.is_set():
-                    should_reconnect = True
-                    break
-                if ws_client.sleep_with_exception_check(1):
-                    break
-        except WebSocketConnectionError as e:
-            should_reconnect = reconnect_on_close
-            self.log_message(
-                "connection",
-                self.build_event_log_payload(
-                    "websocket_connection_closed",
-                    error=str(e),
-                ),
-            )
-        finally:
-            if connection_attempted:
-                try:
-                    ws_client.disconnect()
-                except Exception as exc:
-                    # A cleanup failure must not mask the connect/subscribe
-                    # failure that caused this worker to unwind.
-                    try:
-                        self.log_message(
-                            "warning",
-                            self.build_event_log_payload(
-                                "websocket_disconnect_failed",
-                                error=str(exc),
-                            ),
-                        )
-                    except Exception:
-                        pass
-
-        return should_reconnect
-
-    def connect_to_websocket(self) -> None:
-        """Own one redundant public market-data websocket connection."""
-
-        self._run_websocket_connection(
-            client_factory=self.websocket_client_factory.create_public,
-            channels=self._configured_public_channels(),
-            on_open=self.on_open,
-            on_message=self.on_message,
+    def _on_websocket_disconnect_failed(self, error: Exception) -> None:
+        self.log_message(
+            "warning",
+            self.build_event_log_payload(
+                "websocket_disconnect_failed",
+                error=str(error),
+            ),
         )
 
     def connect_to_user_websocket(self) -> None:
@@ -5545,13 +5020,21 @@ class OrderEngine:
                 self.on_user_message(message, generation=generation)
 
             try:
-                should_reconnect = self._run_websocket_connection(
-                    client_factory=self.websocket_client_factory.create_private,
+                should_reconnect = self._websocket_connection_runner(
+                    client_builder=self._private_websocket_client_builder,
+                    products=self.product_ids,
                     channels=channels,
                     on_open=user_on_open,
                     on_message=user_on_message,
+                    shutdown_event=self._shutdown_event,
                     reconnect_event=reconnect_event,
                     reconnect_on_close=True,
+                    on_connection_closed=(
+                        self._on_websocket_connection_closed
+                    ),
+                    on_disconnect_failed=(
+                        self._on_websocket_disconnect_failed
+                    ),
                 )
             except Exception as exc:
                 generation = generation_ref["value"]
@@ -5670,9 +5153,8 @@ class OrderEngine:
         
         Initializes parent/child order mappings, then launches:
         - Reconciliation thread
-        - Deduplication rotation thread
-        - Channel workers (ticker, user, heartbeats)
-        - Websocket threads
+        - Private channel workers (user, balance summary, heartbeats)
+        - Authenticated WebSocket thread
         - Status monitoring thread
         
         Returns:
@@ -5692,55 +5174,11 @@ class OrderEngine:
         # published only after the required launch sequence below returns.
         self._publish_engine_status(event_queue_depth=0)
 
-        # Start the explicitly composed bounded telemetry writer before ticker
-        # channel workers can submit samples. Telemetry remains best effort.
-        if self._market_tick_recorder is not None:
-            try:
-                self._commit_startup_activation(
-                    "market-tick-recorder",
-                    self._market_tick_recorder.start,
-                )
-            except Exception as e:
-                self.log_message(
-                    "warning",
-                    f"market_tick recorder failed to start: {e}",
-                )
-
-        self._raise_if_background_startup_stopped("market-tick recorder startup")
-
         # Hotpoint Auto-Replicate: restart-rebuild the rate-limiter from
         # `order_parent` rows + start the decay sweeper. Both are best-effort;
         # failures degrade the feature, never abort engine startup.
         self._start_hotpoint_background()
         self._raise_if_background_startup_stopped("hotpoint background startup")
-
-        # Decision-support warm-up: replay persisted ticks into the
-        # in-memory Fibonacci/standard-window tracker so the longer
-        # windows (1d, 7d) have something to show from the first
-        # broadcast. Runs in a daemon thread so a slow / large
-        # market_tick query never delays engine startup. Safe even
-        # before the first live tick because replay cannot replace a newer
-        # tracker latest-price marker.
-        if self._market_metrics_warm_loader is not None:
-            def _warm_load_metrics() -> None:
-                try:
-                    n = self._market_metrics_warm_loader()
-                    if n:
-                        self.log_message(
-                            "info",
-                            f"market_metrics warm-load: replayed {n} rows",
-                        )
-                except Exception as e:
-                    self.log_message(
-                        "warning",
-                        f"market_metrics warm-load failed: {e}",
-                    )
-
-            self._start_owned_thread(
-                target=_warm_load_metrics,
-                name="market-metrics-warmload",
-                daemon=True,
-            )
 
         self._start_owned_thread(
             name="parent_child_reconcile_thread",
@@ -5753,12 +5191,6 @@ class OrderEngine:
         self._start_owned_thread(
             name="dashboard_status_monitor",
             target=self._monitor_engine_status,
-            daemon=True,
-        )
-
-        self._start_owned_thread(
-            name="rotate_seen_events_buckets_thread",
-            target=self.rotate_seen_events_buckets,
             daemon=True,
         )
 
@@ -5783,14 +5215,6 @@ class OrderEngine:
         )
         self.fee_manager.refresh_now()
         self._raise_if_background_startup_stopped("initial fee refresh")
-
-        if self._configured_public_channels():
-            for websocket in range(self.websocket_thread_maximum):
-                self._start_owned_thread(
-                    name=f"websocket_thread_{websocket}",
-                    target=self.connect_to_websocket,
-                    daemon=True,
-                )
 
         if self._configured_private_channels():
             self._start_owned_thread(
@@ -5972,12 +5396,6 @@ class OrderEngine:
                 sweeper = getattr(self, "_hotpoint_decay_sweeper", None)
                 if sweeper is not None:
                     sweeper.stop(timeout=5)
-            except Exception:
-                pass
-            try:
-                recorder = getattr(self, "_market_tick_recorder", None)
-                if recorder is not None:
-                    recorder.stop()
             except Exception:
                 pass
             try:

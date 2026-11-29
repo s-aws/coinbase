@@ -104,6 +104,7 @@ from core.orderbook import OrderBook as CoreOrderBook  # noqa: E402
 from database import order as order_database  # noqa: E402
 from database.execution_persistence import DatabaseOrderPersistenceAdapter  # noqa: E402
 from database.schema import initialize_database_schema  # noqa: E402
+from external.websocket_connection import run_websocket_connection  # noqa: E402
 from integration.websocket_hooks import WebSocketHookRegistry  # noqa: E402
 from scripts.stress_cancel_burst import (  # noqa: E402
     FastDashboardClient,
@@ -192,10 +193,13 @@ def build_pipeline_engine(
         event_stream_persistence=persistence,
         cancelled_move_persistence=persistence,
         terminal_follow_up_persistence=persistence,
-        websocket_client_factory=OfflineWebSocketClientFactory(),
-        subscription=subscription,
+        private_websocket_client_builder=(
+            OfflineWebSocketClientFactory().create_private
+        ),
+        websocket_connection_runner=run_websocket_connection,
+        product_ids=subscription.product_ids,
+        private_channels=subscription.private_channels,
         order_post_only={"BUY": False, "SELL": False},
-        websocket_thread_maximum=1,
         max_workers=max_workers,
         queue_maxsize=queue_maxsize,
         websocket_hooks=WebSocketHookRegistry(),

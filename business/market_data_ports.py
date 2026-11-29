@@ -1,13 +1,119 @@
-"""Narrow persistence capabilities consumed by public market telemetry.
+"""Narrow capabilities consumed by the public market-data component.
 
 Concrete SQL and connection ownership stay in ``database``.  Market-data
-state holders depend only on this structural contract so they can remain
-instance-owned and deterministic in tests.
+state holders depend only on structural contracts so they can remain
+instance-owned and deterministic in tests without importing execution,
+operator, persistence, or exchange implementations.
 """
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Protocol, Sequence
+from threading import Event
+from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Sequence
+
+from core.enums import TickerPublicationDisposition
+
+
+MarketDataWebSocketOpenCallback = Callable[[], None]
+MarketDataWebSocketMessageCallback = Callable[[str], None]
+
+
+class MarketDataWebSocketClient(Protocol):
+    """One public market-data WebSocket connection."""
+
+    def connect(self) -> None: ...
+
+    def disconnect(self) -> None: ...
+
+    def subscribe(
+        self,
+        *,
+        products: Sequence[str],
+        channels: Sequence[str],
+    ) -> None: ...
+
+    def sleep_with_exception_check(
+        self,
+        duration: float,
+    ) -> Optional[bool]: ...
+
+
+class MarketDataWebSocketClientBuilder(Protocol):
+    """Build one fresh public client for a redundant feed worker."""
+
+    def __call__(
+        self,
+        *,
+        on_open: MarketDataWebSocketOpenCallback,
+        on_message: MarketDataWebSocketMessageCallback,
+    ) -> MarketDataWebSocketClient: ...
+
+
+class MarketDataWebSocketConnectionRunner(Protocol):
+    """Run the shared mechanical lifecycle for one WebSocket connection."""
+
+    def __call__(
+        self,
+        *,
+        client_builder: MarketDataWebSocketClientBuilder,
+        products: Sequence[str],
+        channels: Sequence[str],
+        on_open: MarketDataWebSocketOpenCallback,
+        on_message: MarketDataWebSocketMessageCallback,
+        shutdown_event: Event,
+        reconnect_event: Optional[Event] = None,
+        reconnect_on_close: bool = False,
+        on_connection_closed: Optional[Callable[[Exception], None]] = None,
+        on_disconnect_failed: Optional[Callable[[Exception], None]] = None,
+    ) -> bool: ...
+
+
+class MarketDataStrategySink(Protocol):
+    """Ordered strategy decisions driven by accepted public ticker evidence."""
+
+    def publish_ticker_update(
+        self,
+        product_id: str,
+        ticker_data: Dict[str, Any],
+        *,
+        event_time: Optional[Any] = None,
+    ) -> TickerPublicationDisposition: ...
+
+    def publish_market_continuity_reset(
+        self,
+        product_id: str,
+        *,
+        discarded_event_count: int,
+        event_time: Optional[Any] = None,
+    ) -> str: ...
+
+    def process_due_anchor_repricing(
+        self,
+        product_id: str,
+        ticker_data: Dict[str, Any],
+        *,
+        event_time: Optional[Any] = None,
+        received_monotonic: Optional[float] = None,
+    ) -> int: ...
+
+
+class MarketDataProjectionSink(Protocol):
+    """Bounded market projections published for operator presentation."""
+
+    def publish_ticker(
+        self,
+        product_id: str,
+        price: float,
+        price_24h: Optional[float] = None,
+        cb_time: Any = None,
+    ) -> None: ...
+
+    def record_spread(
+        self,
+        product_id: str,
+        bid: float,
+        ask: float,
+    ) -> None: ...
 
 
 class MarketDataPersistence(Protocol):
