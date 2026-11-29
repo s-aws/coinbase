@@ -226,7 +226,12 @@ stable ID to each public worker, advances its generation on every SDK open, and
 records bounded sequence/heartbeat evidence before the established filters and
 admission path. Those observations have no ticker, reconnect, reset, or strategy
 authority. Connection-aware short-window deduplication and aggregate blind-
-interval policy remain separately gated as Stages 6.3B and 6.3C.
+interval policy were separately gated as Stages 6.3B and 6.3C. Approved Stage
+6.3B replaces the payload-only 120-180 second buckets with a bounded 250 ms
+occurrence correlator. Channel plus event payload remains the normalized hash;
+replica/generation identifies a source inside one cohort, so another replica's
+near-simultaneous copy is suppressed while a same-source repeat opens a new
+admitted occurrence. Stage 6.3C remains separately gated.
 The separately approved terminal-origination checkpoint adds required
 `TerminalFollowUpPersistence` without authorizing factual-progress or hotpoint
 work. Ordinary terminal events use `(source placement client_order_id,
@@ -279,7 +284,6 @@ adapters must not add blocking network or database work at these call sites.
   public SDK retry; every initial or retry-owned open advances that replica's
   observation generation
 - one worker per public channel (ticker and heartbeat in the canonical runtime)
-- dedup bucket rotation loop
 - bounded market tick persistence worker and retention sweeper (when the
   explicit recorder is configured)
 - asynchronous market-metrics history replay (when its reader is configured)
@@ -375,8 +379,18 @@ counts per product. Its ticker worker publishes those reset markers before the
 retained snapshot reaches the stealth scheduler. Coinbase's top-level message
 timestamp travels with that envelope; it is not expected on each ticker row.
 The local monotonic receipt time is sampled at public `on_message` entry,
-attached only after deduplication, and retained with the selected overflow
+used by the short-window correlator, attached only after correlation, and
+retained with the selected overflow
 envelope.
+
+`CrossReplicaEventCorrelator` retains at most 10,000 non-refreshing occurrence
+cohorts. The first source wins; a different `(replica_id, generation)` joins
+and is suppressed once; and a repeat from a source already represented in all
+live cohorts opens a new occurrence. Claim-time monotonic expiry removes the
+former rotation worker. Missing identity, invalid time, serialization failure,
+or capacity pressure prefers possible duplicate delivery over uncertain market
+evidence loss. The component health snapshot exposes only bounded process-local
+correlation counters; it provides no strategy or continuity authority.
 
 Before those established filters and queue decisions, the component passively
 observes the top-level envelope for the callback's stable replica and current
@@ -404,6 +418,9 @@ Primary lock boundaries:
 - `PublicFeedHealthTracker._lock`: protects the fixed configured-replica map,
   generations, counter baselines, and anomaly totals. Per-connection callback
   locks bind a message to one generation; health snapshots are detached.
+- `CrossReplicaEventCorrelator._lock`: atomically matches connection
+  generations to bounded channel/payload occurrence cohorts and protects its
+  detached counters; it performs no queue, strategy, or reconnect action.
 - `MarketTickRecorder` throttle, health, and lifecycle locks plus its bounded
   queue: at most one submitted sample per product/interval, explicit
   telemetry-only loss on saturation, and sticky start/stop ownership. Its
@@ -439,8 +456,9 @@ and included under dashboard `engine_status.user_feed`.
   execution updates for one logical stealth order.
 
 Concurrency safety mechanisms:
-- Public cross-replica dedup buckets via the component-owned `EventProcessor`;
-  `EventBridge` remains only as a compatibility wrapper.
+- Public short-window occurrence cohorts via the component-owned
+  `CrossReplicaEventCorrelator`; `EventProcessor` and `EventBridge` remain only
+  as compatibility utilities outside canonical public ingestion.
 - Follow-up claim ledgers (filled/cancelled namespaces) to prevent duplicate child creation.
 - Replacement-slot claim accounting to enforce `max_order_replacement` under race.
 - Stealth mutation claims (`move`, `reprice`, `rehide`) prevent conflicting concurrent mutation.

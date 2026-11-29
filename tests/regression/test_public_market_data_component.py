@@ -57,7 +57,6 @@ def test_start_launches_owned_workers_and_public_fanout() -> None:
     assert component.snapshot_health()["started"] is True
     assert [item["name"] for item in started] == [
         "market-metrics-warmload",
-        "rotate_seen_events_buckets_thread",
         "heartbeats_worker",
         "ticker_worker",
         "public_websocket_thread_0",
@@ -147,6 +146,18 @@ def test_metrics_and_health_are_detached_component_reads() -> None:
     assert health["recorder"] == {
         "started": True,
         "queue_depth": 2,
+    }
+    assert health["deduplication"] == {
+        "window_seconds": 0.25,
+        "max_active_cohorts": 10_000,
+        "active_cohorts": 0,
+        "active_payload_keys": 0,
+        "admitted_occurrences": 0,
+        "suppressed_replica_copies": 0,
+        "expired_cohorts": 0,
+        "capacity_evictions": 0,
+        "fail_open_admissions": 0,
+        "max_matched_replica_delay_seconds": 0.0,
     }
     assert health["replica_health"]["configured_replicas"] == 3
     assert health["replica_health"]["opened_replicas"] == 0

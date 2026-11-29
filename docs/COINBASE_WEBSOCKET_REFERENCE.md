@@ -33,12 +33,24 @@ engine-owned.
 
 ## Public ingress
 
-`PublicMarketDataComponent.on_message` deduplicates redundant public envelopes
-before attaching local receipt time. Its bounded ticker queue serializes
+`PublicMarketDataComponent.on_message` correlates redundant public events
+before attaching local receipt time. The normalized identity hashes channel
+plus event payload, excluding connection-local envelope timestamp and sequence.
+The first `(replica_id, generation)` source wins one non-refreshing 250 ms
+cohort; another source's matching copy is suppressed, while a same-source
+repeat opens a new admitted occurrence. Its bounded ticker queue serializes
 producer recovery, retains the newest envelope, and carries exact per-product
 loss counts. Its worker publishes continuity resets before the retained ticker
 reaches the stealth decision scheduler. Coinbase's envelope timestamp and local
 ingress monotonic time retain their separate meanings.
+
+Correlation state is process-local, lock-protected, and capped at 10,000
+cohorts. Claim-time expiry replaces the former minute-scale bucket-rotation
+thread. Missing source identity, invalid timing, serialization failure, or
+capacity pressure fails open: uncertain evidence is admitted and reflected in
+detached health counters. Coinbase supplies no cross-connection ticker event
+ID, so this is a bounded duplicate-reduction heuristic rather than an
+exactly-once guarantee.
 
 Every public worker has one stable replica ID. Each SDK `on_open`, including an
 SDK-owned retry open, advances that replica's local observation generation and
@@ -53,8 +65,9 @@ material is inconsistent about `sequence_num` scope, and one replica's gap does
 not prove aggregate loss across the redundant feed. Sequence or heartbeat gaps,
 duplicates, regressions, stale heartbeats, and tracker failures do not reject
 ticker events, request reconnect, publish continuity resets, change readiness,
-or mutate strategy state. Connection-aware short-window deduplication and an
-aggregate blind-interval policy remain separately gated.
+or mutate strategy state. Short-window correlation is admission-local and does
+not give those observations authority. An aggregate blind-interval policy
+remains separately gated.
 
 ## Private ingress
 
@@ -87,6 +100,8 @@ contract, `test_public_market_data_component.py` verifies public lifecycle
 ownership and passive generation/admission behavior,
 `tests/unit/test_public_feed_health.py` verifies bounded replica observations,
 `test_redundant_public_ticker_fanout.py` verifies public fan-out,
+`tests/unit/test_public_event_correlator.py` verifies bounded occurrence
+matching and fail-open behavior,
 and the compatibility-named
 `tests/unit/test_order_engine_ticker_ingress.py` checks component queue
 continuity.

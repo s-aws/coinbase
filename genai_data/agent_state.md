@@ -3,6 +3,15 @@
 ## Status
 
 - Last updated (ET): 2026-11-29.
+- Completed implementation objective: public market-data Stage 6.3B. The
+  payload-only 120-180 second public deduplication buckets are replaced by one
+  bounded, connection-aware 250 ms occurrence correlator while retaining three
+  redundant public connections and normalized channel-plus-event payload
+  identity. Same-source repeats and uncertain evidence are admitted; distinct
+  replica-generation copies inside one live cohort are suppressed. Stage 6.3C
+  remains unapproved.
+- Stage 6.3B implementation base: local `prod` and `origin/prod` at
+  `27780bc2` (`Observe redundant public feed health`), with a clean worktree.
 - Completed implementation objective: public market-data Stage 6.3A. Every
   public worker now has one stable replica ID and per-open observation
   generation; fixed-size component health records passive sequence/heartbeat
@@ -129,24 +138,40 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Active objective: none.
-- Completed objective: public market-data Stage 6.3A observation. Stable worker
-  IDs bind SDK callbacks to per-open generations; a fixed-size tracker records
-  decoded envelopes before existing filtering and exposes detached health.
-- Preserved boundary: observations and structured anomaly logs have no ticker
-  acceptance, event deduplication, queue recovery, continuity-reset, reconnect,
-  aggregate-gap, strategy, persistence, schema, readiness, operator-wire/UI/CLI,
-  deployment/bootstrap/reset, candle-backfill, or process-boundary authority.
-- Validation: the complete local non-external gate passed 1,896 tests with 17
+- Completed objective: public market-data Stage 6.3B connection-aware,
+  short-window occurrence correlation.
+- Implemented behavior: preserve three public replicas and normalized payload
+  hashing; admit the first occurrence, suppress only matching copies from
+  other `(replica_id, generation)` sources inside one non-refreshing 250 ms
+  cohort, and admit repeated identical payloads from the same source as new
+  evidence. Correlation state is lock-protected, bounded to 10,000 cohorts,
+  monotonic, process-local, and fail-open when identity or correlation is
+  uncertain.
+- Implemented boundary: add one market-data-owned correlator,
+  replace the component's generic `EventProcessor` usage, retire its bucket
+  rotation worker and constructor controls, expose bounded diagnostic counters,
+  update focused tests and living documentation, reconcile the repository
+  graph, run the complete local gate, and create one task commit.
+- Explicit non-goals: no aggregate blind-interval or strategy continuity
+  authority (Stage 6.3C); no reconnect/retry, ticker queue recovery,
+  readiness, order identity, schema, persistence, operator wire/UI/CLI,
+  deployment/bootstrap/reset, candle-backfill, production database, exchange,
+  or Git-push change.
+- Accepted risk: Coinbase supplies no cross-connection ticker event ID. A
+  matching event received only by a source absent from an earlier live cohort
+  is inherently ambiguous; the short window, bounded state, and fail-open
+  policy prefer possible duplicate leakage over long-lived evidence loss.
+- Approval: the operator approved the complete Stage 6.3B plan, including the
+  250 ms default and bounded occurrence-cohort model, on 2026-11-29.
+- Validation: the complete local non-external gate passed 1,908 tests with 17
   skipped and 11 external tests deselected. Changed-Python compilation and
-  `git diff --check` passed. Repository-graph build/check reported 437 files,
-  8,947 symbols, 1,552 indexed tests, and 203 semantic records with no parse
-  findings, fatal errors, or mismatches. The boundary freeze remains 3/0/19/5.
-- External effects: no production database, exchange, deployment, reset,
-  candle-backfill, or Git-push action occurred.
-- Next possible gate: Stage 6.3B connection-aware short-window deduplication.
-  It is not active or approved. Stage 6.3C aggregate blind-interval policy also
-  remains separately gated.
+  `git diff --check` passed. Repository-graph build/check reported 439 files,
+  8,974 symbols, 1,561 indexed tests, and 203 semantic records with no parse
+  findings, fatal errors, history-snapshot errors, or mismatches. The module
+  boundary remains 3/0/19/5 with item 6 empty.
+- Next gate: Stage 6.3C aggregate blind-interval/continuity authority remains
+  unapproved and requires a new focused investigation, blast-radius review,
+  recommendation, and operator decision before implementation.
 
 ## Completed Automation Checklist
 
@@ -176,8 +201,8 @@
 
 Items 1 through 6 are complete. The incomplete partial-fill strategy and
 synthetic execution-progress model are retired. Public-feed observation Stage
-6.3A is complete; Stages 6.3B and 6.3C remain separately gated behavioral
-reviews, not unfinished ownership work.
+6.3A and occurrence-correlation Stage 6.3B are complete; Stage 6.3C remains a
+separately gated behavioral review, not unfinished ownership work.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
    complete and validated; canonical product-type coverage is retained.
@@ -291,8 +316,10 @@ reviews, not unfinished ownership work.
    mechanical connection runner. Complete and validated; item-6 debt is empty.
    Stage 6.3A adds passive stable-replica generation, sequence, heartbeat, and
    staleness evidence without admission or strategy authority. Complete and
-   validated. Deduplication Stage 6.3B and aggregate-continuity Stage 6.3C
-   remain separately gated.
+   validated. Stage 6.3B replaces minute-scale payload buckets with bounded,
+   connection-aware 250 ms occurrence correlation while preserving three
+   replicas; complete and validated. Aggregate-continuity Stage 6.3C remains
+   separately gated.
 7. Separate operator WebSocket transport from application commands and read
    projections. The approved console Stage 1 framing and Stage 2A complete
    bidirectional schema/producer-validation foundation are present, but
@@ -364,6 +391,16 @@ approval; completed items record their separately approved repairs:
 
 ## Validation and Maintenance
 
+- Public market-data Stage 6.3B retains three redundant public connections but
+  replaces minute-scale payload suppression with atomic, non-refreshing 250 ms
+  occurrence cohorts. Source identity is `(replica_id, generation)`; same-source
+  repeats and uncertain evidence fail open, state is capped at 10,000 cohorts,
+  and no rotation worker remains. The complete local non-external gate passed
+  1,908 tests with 17 skipped and 11 external tests deselected. Changed-Python
+  compilation and `git diff --check` passed. Repository-graph build/check
+  reported 439 files, 8,974 symbols, 1,561 indexed tests, and 203 semantic
+  records with no parse findings, fatal errors, history-snapshot errors, or
+  mismatches. The executable boundary remains 3/0/19/5, with item 6 empty.
 - Public market-data Stage 6.3A binds each redundant worker to one stable
   replica ID, advances a generation on every SDK open, and passively records
   bounded sequence/heartbeat anomalies and staleness before the established

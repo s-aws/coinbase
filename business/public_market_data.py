@@ -1,9 +1,10 @@
 """Instance-owned public Coinbase market-data ingestion and processing.
 
 This component owns redundant public connections, raw envelope parsing,
-cross-replica payload deduplication, bounded channel queues, ordered ticker
-side effects, market metrics, telemetry, and local health.  Authenticated user
-events and execution lifecycle remain owned by ``OrderEngine``.
+short-window cross-replica event correlation, bounded channel queues, ordered
+ticker side effects, market metrics, telemetry, and local health.
+Authenticated user events and execution lifecycle remain owned by
+``OrderEngine``.
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ import threading
 from time import monotonic
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from business.event_processor import EventProcessor
 from business.market_data_ports import (
     MarketDataProjectionSink,
     MarketDataStrategySink,
@@ -30,6 +30,7 @@ from business.public_feed_health import (
     PublicFeedHealthTracker,
     PublicFeedObservation,
 )
+from business.public_event_correlator import CrossReplicaEventCorrelator
 from calculation.formatter import safe_float
 from core.enums import ChannelType, TickerPublicationDisposition
 from logging_service import get_logger
@@ -65,8 +66,8 @@ class PublicMarketDataComponent:
         market_metrics_tracker: MarketMetricsTracker,
         market_metrics_warm_loader: Optional[Callable[[], int]] = None,
         websocket_connection_count: int = 3,
-        max_rotate_seen_events_bucket_seconds: int = 60,
-        max_seen_event_buckets: int = 3,
+        deduplication_window_seconds: float = 0.250,
+        deduplication_max_active_cohorts: int = 10_000,
         queue_maxsize: int = 10_000,
         heartbeat_stale_after_seconds: float = 5.0,
     ) -> None:
@@ -96,21 +97,12 @@ class PublicMarketDataComponent:
             raise ValueError("PublicMarketDataComponent requires a metrics tracker")
         if websocket_connection_count < 0:
             raise ValueError("websocket_connection_count must be non-negative")
-        if max_rotate_seen_events_bucket_seconds <= 0:
-            raise ValueError(
-                "max_rotate_seen_events_bucket_seconds must be positive"
-            )
-        if max_seen_event_buckets <= 0:
-            raise ValueError("max_seen_event_buckets must be positive")
         if queue_maxsize <= 0:
             raise ValueError("queue_maxsize must be positive")
 
         self.product_ids = tuple(dict.fromkeys(product_ids))
         self.public_channels = tuple(dict.fromkeys(public_channels))
         self.websocket_connection_count = int(websocket_connection_count)
-        self.max_rotate_seen_events_bucket_seconds = int(
-            max_rotate_seen_events_bucket_seconds
-        )
         self.queue_maxsize = int(queue_maxsize)
 
         self._websocket_client_builder = websocket_client_builder
@@ -130,11 +122,9 @@ class PublicMarketDataComponent:
             for channel in self.public_channels
         }
         self._ticker_ingress_lock = threading.Lock()
-        self._deduplicator = EventProcessor(
-            max_dedup_buckets=max_seen_event_buckets,
-            dedup_bucket_duration_secs=(
-                self.max_rotate_seen_events_bucket_seconds
-            ),
+        self._deduplicator = CrossReplicaEventCorrelator(
+            window_seconds=deduplication_window_seconds,
+            max_active_cohorts=deduplication_max_active_cohorts,
         )
         self._public_feed_health = PublicFeedHealthTracker(
             replica_count=self.websocket_connection_count,
@@ -442,9 +432,19 @@ class PublicMarketDataComponent:
 
             for event in json_msg["events"]:
                 queued_event = deepcopy(event)
-                # Claim before adding socket-specific envelope metadata so
-                # redundant sockets retain one payload identity.
-                if not self._deduplicator.claim_event(queued_event):
+                # Correlate before adding socket-specific envelope metadata.
+                # The normalized identity deliberately retains the channel
+                # but excludes timestamp and sequence. Source identity is
+                # cohort evidence, never part of the payload hash.
+                if not self._deduplicator.claim_event(
+                    channel=channel,
+                    event=queued_event,
+                    replica_id=replica_id,
+                    generation=generation,
+                    observed_monotonic=(
+                        ticker_envelope_received_monotonic
+                    ),
+                ):
                     continue
 
                 if channel == ChannelType.TICKER.value:
@@ -504,16 +504,6 @@ class PublicMarketDataComponent:
                     raw_message=msg,
                 ),
             )
-
-    def rotate_seen_events_buckets(self) -> None:
-        """Rotate bounded cross-replica deduplication buckets."""
-
-        while not self._shutdown_event.is_set():
-            self._deduplicator.rotate_dedup_buckets()
-            if self._shutdown_event.wait(
-                timeout=self.max_rotate_seen_events_bucket_seconds
-            ):
-                return
 
     def generate_process_event_worker(self, channel: str) -> Callable[[], None]:
         """Build the sole consumer for one bounded public channel queue."""
@@ -794,10 +784,6 @@ class PublicMarketDataComponent:
                     target=warm_load_metrics,
                 )
 
-            self._start_owned_thread(
-                name="rotate_seen_events_buckets_thread",
-                target=self.rotate_seen_events_buckets,
-            )
             for channel in self.public_channels:
                 self._start_owned_thread(
                     name=f"{channel}_worker",
@@ -869,6 +855,10 @@ class PublicMarketDataComponent:
             recorder_health = self._market_tick_recorder.snapshot_health()
         except Exception:
             recorder_health = {"available": False}
+        try:
+            deduplication_health = self._deduplicator.snapshot()
+        except Exception:
+            deduplication_health = {"available": False}
         replica_health = self._public_feed_health.snapshot(
             observed_monotonic=monotonic(),
         )
@@ -884,5 +874,6 @@ class PublicMarketDataComponent:
             "alive_threads": sum(thread.is_alive() for thread in threads),
             "queues": queues,
             "recorder": recorder_health,
+            "deduplication": deduplication_health,
             "replica_health": replica_health,
         }

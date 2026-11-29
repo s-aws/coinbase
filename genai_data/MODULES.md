@@ -297,7 +297,8 @@ Custom exception hierarchy across order, stealth, DB, WS, and API domains.
 
 ### `bridges/event_bridge.py`
 Compatibility wrapper around atomic claim-and-mark event deduplication. The
-canonical public component owns `EventProcessor` directly.
+legacy general-purpose `EventProcessor` remains available to this wrapper, but
+canonical public ingestion uses its market-data-owned short-window correlator.
 
 ### `bridges/stealth_order_bridge.py`
 Coordinates `StealthOrderManager` with `OrderEngine`.
@@ -421,8 +422,12 @@ latter subsystem and cancel/re-entry distance policy are absent here.
 
 ### Telemetry and Metrics
 - `business/public_market_data.py`: instance-owned public connection fan-out,
-  parsing, cross-replica deduplication, bounded ingress/recovery, latest ticker
-  state, ordered strategy/projection effects, telemetry, metrics, and lifecycle
+  parsing, short-window cross-replica correlation, bounded ingress/recovery,
+  latest ticker state, ordered strategy/projection effects, telemetry, metrics,
+  and lifecycle
+- `business/public_event_correlator.py`: lock-protected, 250 ms
+  channel-plus-payload occurrence cohorts keyed by connection generation;
+  bounded and fail-open with detached diagnostic counters
 - `business/public_feed_health.py`: fixed-size, lock-protected public replica
   generations, passive sequence/heartbeat anomaly evidence, monotonic
   age/staleness, and detached diagnostic snapshots; it has no admission,

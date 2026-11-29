@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Stages 6.1, 6.2, and observation-only Stage 6.3A approved on 2026-11-29; Stages 6.3B and 6.3C require separate approval |
+| Operator approval | Stages 6.1, 6.2, observation-only Stage 6.3A, and connection-aware Stage 6.3B approved on 2026-11-29; Stage 6.3C requires separate approval |
 | Checklist or objective | Modular-monolith checklist item 6 |
-| Last evidence review | 2026-11-29 Stage 6.3A closeout, implementation based on `56d80870` |
-| Implementation | Stages 6.1, 6.2, and 6.3A implemented and validated; Stages 6.3B and 6.3C not authorized |
+| Last evidence review | 2026-11-29 Stage 6.3B implementation and closeout based on `27780bc2` |
+| Implementation | Stages 6.1, 6.2, 6.3A, and 6.3B implemented and validated; Stage 6.3C not authorized |
 
 ## Problem
 
@@ -46,11 +46,10 @@ created the instance-owned state and persistence foundation without moving
 public-feed ownership. Stage 6.2 performed the actual ownership extraction.
 Stage 6.3 is split into independently gated observation, deduplication, and
 aggregate-continuity stages. Observation-only Stage 6.3A is implemented.
-Stages 6.3B and 6.3C remain unapproved.
+Connection-aware Stage 6.3B is implemented. Stage 6.3C remains unapproved.
 
-Stages 6.1, 6.2, and 6.3A are complete. Stages 6.3B and 6.3C are separately
-gated behavioral reviews and are not required to make the ownership boundary
-truthful.
+Stages 6.1, 6.2, 6.3A, and 6.3B are complete. Stage 6.3C remains separately
+gated and is not required to make the ownership boundary truthful.
 
 ## Ownership and Invariants
 
@@ -58,9 +57,12 @@ truthful.
   `MarketMetricsTracker`, one `MarketTickRecorder`, and one concrete
   market-data persistence adapter for the canonical runtime.
 - `PublicMarketDataComponent` owns public connection fan-out, envelope parsing,
-  redundant-payload deduplication, bounded queues and recovery markers, latest
-  ticker state, ordered ticker side effects, metrics, telemetry, and public-feed
-  health.
+  short-window redundant-event correlation, bounded queues and recovery
+  markers, latest ticker state, ordered ticker side effects, metrics,
+  telemetry, and public-feed health.
+- `CrossReplicaEventCorrelator` owns bounded process-local occurrence cohorts.
+  Channel plus event payload is the normalized hash identity; replica and
+  generation identify sources inside a cohort and are not hash inputs.
 - `PublicFeedHealthTracker` owns one fixed replica record per configured public
   worker. It observes per-open generations, envelope sequences, heartbeat
   counters, message age, and bounded anomaly counters under one lock. Its
@@ -186,9 +188,10 @@ thread-safe tracker records:
 Unknown channels increment one bounded aggregate counter and never create
 dynamic per-channel state. Observation and logging are fail-soft: a tracker or
 logging defect cannot reject a ticker, request reconnect, publish a continuity
-reset, or mutate strategy state. The existing SDK retry owner, ticker admission,
-long-window payload deduplication, queue recovery, readiness, and shutdown
-contracts are unchanged.
+reset, or mutate strategy state. At the Stage 6.3A checkpoint, the existing SDK
+retry owner, ticker admission, long-window payload deduplication, queue
+recovery, readiness, and shutdown contracts were unchanged; Stage 6.3B later
+replaced that deduplication behavior under separate approval.
 
 Coinbase's published material is not consistent about the scope of
 `sequence_num`. Consequently, every observed sequence or heartbeat anomaly is
@@ -197,10 +200,26 @@ redundant market evidence was lost.
 
 ### Stage 6.3B: connection-aware short-window deduplication
 
-Separately review whether the existing payload-only, long-window deduplicator
-should become connection-aware and short-lived. Stage 6.3A does not alter event
-identity, deduplication windows, or accepted ticker counts. This stage requires
-new investigation and explicit implementation approval.
+Retain the original three-connection normalized-payload design while replacing
+the payload-only 120-180 second bucket lifetime. The first
+`(replica_id, generation)` source for a channel/event hash opens and wins one
+occurrence cohort. A different connection generation can join that cohort once
+and is suppressed as a redundant copy. When the same source has already
+participated in every live cohort for that payload, its repeat opens a new
+cohort and is admitted as new market evidence.
+
+The correlation window is 250 ms from the first claim and is never refreshed
+by later copies. State is lock-protected and capped at 10,000 live cohorts.
+Claim-time expiry replaces the former background rotation worker. Missing
+source metadata, invalid time, serialization failure, and unexpected
+correlation defects fail open. Capacity evicts the oldest cohort, preferring
+possible duplicate delivery over uncertain market-evidence loss.
+
+Coinbase exposes no cross-connection ticker event ID, and its sequence is
+connection-local. This remains an explicit heuristic, not exactly-once
+delivery. One event seen only by a source absent from an earlier identical live
+cohort is inherently ambiguous. The short window bounds that risk; Stage 6.3B
+does not infer loss, reset strategy continuity, or change reconnect policy.
 
 ### Stage 6.3C: aggregate blind-interval boundary
 
@@ -246,6 +265,50 @@ investigation and explicit implementation approval.
 7. Implementation, tests, living documentation, graph evidence, and one-line
    task commit are reconciled.
 
+## Stage 6.3B Scope
+
+- One market-data-owned channel-plus-event payload correlator using stable
+  replica/generation source identity.
+- A non-refreshing 250 ms monotonic window, 10,000-cohort hard cap, oldest
+  capacity eviction, and fail-open uncertainty policy.
+- Removal of the long-window component `EventProcessor` ownership, its two
+  bucket constructor controls, and its background rotation worker.
+- Detached correlation health counters, focused unit/race/regression coverage,
+  living documentation, boundary declaration, repository graph, and
+  task-ending commit.
+
+## Stage 6.3B Non-Goals
+
+- No aggregate blind-interval, missing-count, continuity-reset, reconnect, or
+  strategy authority; those remain Stage 6.3C decisions.
+- No exact cross-connection event-identity claim and no primary/failover socket
+  selection.
+- No ticker queue recovery, side-effect ordering, readiness, SDK retry,
+  shutdown ordering, schema, persistence, order identity, operator wire/UI/CLI,
+  deployment, bootstrap, reset, candle-backfill, production database, or
+  exchange activity change.
+- No removal or semantic rewrite of compatibility-only `EventProcessor` or
+  `EventBridge`.
+
+## Stage 6.3B Acceptance Criteria
+
+1. Near-simultaneous identical payloads from three connection generations
+   admit one occurrence, while same-source repeats admit a new occurrence.
+2. Channel remains part of normalized identity; top-level timestamp and
+   sequence remain excluded; replica/generation is cohort evidence only.
+3. Correlation is atomic, monotonic, bounded, claim-expiring, detached on read,
+   and fail-open whenever source or correlation evidence is uncertain.
+4. The bucket rotation worker and its component configuration are absent; all
+   required public workers still launch before readiness.
+5. Existing public health observation, SDK retry, ticker queue recovery,
+   side-effect order, aggregate continuity authority, operator wire, schema,
+   persistence, deployment, reset, and candle-backfill behavior is unchanged.
+6. The complete local non-external gate, changed-Python compilation,
+   `git diff --check`, module-boundary freeze, and repository-graph build/check
+   pass.
+7. Implementation, tests, living documentation, graph evidence, and one-line
+   task commit are reconciled.
+
 ## Alternatives Rejected
 
 - Removing only the frozen imports: produces a graph-compliant but false
@@ -259,6 +322,16 @@ investigation and explicit implementation approval.
   ticker-path blocking.
 - Combining public-feed continuity changes with ownership extraction: obscures
   exchange-semantic behavior changes inside a structural refactor.
+- Merely shortening the old payload buckets: still suppresses a legitimate
+  same-connection repeat inside the shorter window and retains imprecise
+  rotation lifetime.
+- Adding timestamp or sequence to the hash: timestamps differ across redundant
+  sockets and sequences are connection-local, so fan-out copies no longer
+  correlate.
+- Adding replica identity to the hash: makes every redundant copy unique and
+  defeats the three-connection design.
+- Selecting one primary public socket: adds failover and aggregate-continuity
+  policy that belongs to separately gated Stage 6.3C.
 
 ## Acceptance Criteria
 
@@ -350,8 +423,9 @@ new cross-domain owner.
 - No process split, durable market bus, CLI command, deployment/bootstrap/reset
   change, candle-backfill change, production database action, or exchange
   activity.
-- No removal of `EventBridge`; it remains a compatibility wrapper, while the
-  canonical component owns `EventProcessor` directly.
+- No removal of `EventBridge`; it remained a compatibility wrapper while the
+  canonical component owned `EventProcessor` directly at the Stage 6.2
+  checkpoint. Stage 6.3B later replaced only that canonical dependency.
 
 ## Stage 6.2 Acceptance Criteria
 
@@ -418,7 +492,31 @@ empty.
 No ticker admission, deduplication, queue recovery, continuity reset, reconnect
 ownership, startup readiness, strategy, schema, persistence, operator wire/UI,
 deployment, bootstrap, reset, candle backfill, production database, or exchange
-behavior changed. Stages 6.3B and 6.3C remain unapproved and separately gated.
+behavior changed. At that checkpoint, Stages 6.3B and 6.3C remained unapproved
+and separately gated.
+
+## Stage 6.3B Closeout
+
+All seven Stage 6.3B acceptance criteria are satisfied. Three redundant public
+connections remain in place, but normalized channel/event payloads now enter
+atomic, non-refreshing 250 ms occurrence cohorts keyed by source replica and
+generation. Same-source repeats remain admissible; ambiguous identity,
+serialization, clock, and capacity cases fail open. State is capped at 10,000
+live cohorts, and the former minute-scale buckets and rotation worker are gone.
+
+The complete local non-external gate passed 1,908 tests with 17 skipped and 11
+external tests deselected. Changed-Python compilation and `git diff --check`
+passed. Repository-graph build/check reported 439 files, 8,974 symbols, 1,561
+indexed tests, and 203 semantic records with no parse findings, fatal errors,
+history-snapshot errors, or mismatches. The executable boundary remains three
+reverse imports, zero runtime import cycles, 19 broad constructor capabilities,
+and five reflection signatures; the new helper is in the existing market-data
+zone and item 6 stays empty.
+
+No aggregate continuity authority, reconnect or retry policy, ticker recovery,
+side-effect order, strategy policy, schema, persistence, operator wire/UI/CLI,
+deployment, bootstrap, reset, candle backfill, production database, or exchange
+activity changed. Stage 6.3C remains unapproved and separately gated.
 
 ## Resolved Implementation Decision
 
@@ -433,6 +531,8 @@ as UTC. Aware timestamps retain their supplied timezone.
 - Public owner: `business/public_market_data.py::PublicMarketDataComponent`
 - Passive replica health:
   `business/public_feed_health.py::PublicFeedHealthTracker`
+- Short-window redundant-event correlation:
+  `business/public_event_correlator.py::CrossReplicaEventCorrelator`
 - Shared mechanical connection path:
   `external/websocket_connection.py::run_websocket_connection`
 - Public contracts: `business/market_data_ports.py`
@@ -448,6 +548,7 @@ as UTC. Aware timestamps retain their supplied timezone.
   `tests/regression/test_market_tick_recorder.py`,
   `tests/regression/test_public_market_data_component.py`,
   `tests/unit/test_public_feed_health.py`,
+  `tests/unit/test_public_event_correlator.py`,
   `tests/unit/test_order_engine_ticker_ingress.py`,
   `tests/regression/test_redundant_public_ticker_fanout.py`,
   `tests/regression/test_execution_core_contract.py`, and

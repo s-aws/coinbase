@@ -8,7 +8,7 @@ from queue import Queue
 from types import SimpleNamespace
 
 import business.public_market_data as market_data_module
-from business.event_processor import EventProcessor
+from business.public_event_correlator import CrossReplicaEventCorrelator
 from business.public_market_data import PublicMarketDataComponent
 from core.enums import ChannelType, TickerPublicationDisposition
 
@@ -18,7 +18,9 @@ def _bare_ingress_engine(*, queue_size: int) -> PublicMarketDataComponent:
     engine.event_queue = {
         ChannelType.TICKER.value: Queue(maxsize=queue_size),
     }
-    engine._deduplicator = SimpleNamespace(claim_event=lambda _event: True)
+    engine._deduplicator = SimpleNamespace(
+        claim_event=lambda **_kwargs: True
+    )
     engine.log_message = lambda *_args, **_kwargs: None
     engine.build_event_log_payload = (
         lambda event, **details: {"event": event, **details}
@@ -55,10 +57,15 @@ def test_on_message_carries_envelope_and_local_receipt_into_ticker_queue(
     clock = [42.5]
     monkeypatch.setattr(market_data_module, "monotonic", lambda: clock[0])
 
-    def delayed_dedup_claim(event):
+    def delayed_dedup_claim(**claim):
         # Neither socket-specific field may alter the event identity seen by
         # fan-out websocket clients.
+        event = claim["event"]
         assert event == wire_event
+        assert claim["channel"] == ChannelType.TICKER.value
+        assert claim["replica_id"] == 0
+        assert claim["generation"] == 1
+        assert claim["observed_monotonic"] == 42.5
         assert market_data_module._COINBASE_MESSAGE_TIMESTAMP_KEY not in event
         assert market_data_module._TICKER_RECEIVED_MONOTONIC_KEY not in event
         clock[0] = 99.0
@@ -73,7 +80,9 @@ def test_on_message_carries_envelope_and_local_receipt_into_ticker_queue(
                 "timestamp": message_timestamp,
                 "events": [wire_event],
             }
-        )
+        ),
+        replica_id=0,
+        generation=1,
     )
 
     queued_event = engine.event_queue[ChannelType.TICKER.value].get_nowait()
@@ -87,9 +96,9 @@ def test_on_message_carries_envelope_and_local_receipt_into_ticker_queue(
     assert market_data_module._COINBASE_MESSAGE_TIMESTAMP_KEY not in wire_event
 
 
-def test_ticker_dedup_collapses_same_payload_at_distinct_envelope_times():
+def test_ticker_dedup_keeps_same_source_payload_at_distinct_envelope_times():
     engine = _bare_ingress_engine(queue_size=3)
-    engine._deduplicator = EventProcessor()
+    engine._deduplicator = CrossReplicaEventCorrelator()
     wire_event = _ticker_event("BTC-USD", "65000")
 
     for message_timestamp in (
@@ -103,7 +112,9 @@ def test_ticker_dedup_collapses_same_payload_at_distinct_envelope_times():
                     "timestamp": message_timestamp,
                     "events": [wire_event],
                 }
-            )
+            ),
+            replica_id=0,
+            generation=1,
         )
 
     engine.on_message(
@@ -113,29 +124,32 @@ def test_ticker_dedup_collapses_same_payload_at_distinct_envelope_times():
                 "timestamp": "2026-08-27T12:34:58Z",
                 "events": [_ticker_event("BTC-USD", "65001")],
             }
-        )
+        ),
+        replica_id=0,
+        generation=1,
     )
 
     queued = engine.event_queue[ChannelType.TICKER.value]
-    assert queued.qsize() == 2
+    assert queued.qsize() == 3
     assert [
         queued.get_nowait()[
             market_data_module._COINBASE_MESSAGE_TIMESTAMP_KEY
         ]
-        for _ in range(2)
+        for _ in range(3)
     ] == [
         "2026-08-27T12:34:56Z",
+        "2026-08-27T12:34:57Z",
         "2026-08-27T12:34:58Z",
     ]
 
 
 def test_ticker_dedup_still_collapses_same_envelope_fanout():
     engine = _bare_ingress_engine(queue_size=3)
-    engine._deduplicator = EventProcessor()
+    engine._deduplicator = CrossReplicaEventCorrelator()
     barrier = threading.Barrier(3)
     errors = []
 
-    def deliver(message_timestamp):
+    def deliver(replica_id, message_timestamp):
         try:
             barrier.wait(timeout=1)
             engine.on_message(
@@ -145,7 +159,9 @@ def test_ticker_dedup_still_collapses_same_envelope_fanout():
                         "timestamp": message_timestamp,
                         "events": [_ticker_event("BTC-USD", "65000")],
                     }
-                )
+                ),
+                replica_id=replica_id,
+                generation=1,
             )
         except Exception as error:  # pragma: no cover - asserted below
             errors.append(error)
@@ -153,9 +169,9 @@ def test_ticker_dedup_still_collapses_same_envelope_fanout():
     threads = [
         threading.Thread(
             target=deliver,
-            args=(f"2026-08-27T12:34:5{second}Z",),
+            args=(second, f"2026-08-27T12:34:5{second + 6}Z"),
         )
-        for second in (6, 7)
+        for second in (0, 1)
     ]
     for thread in threads:
         thread.start()

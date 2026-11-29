@@ -175,8 +175,12 @@ This empties item 6 and reduces the frozen totals from 5/0/23/6 to 3/0/19/5.
 Stage 6.3A additionally classifies `business.public_feed_health` as market data.
 It is a same-zone helper owned by the public component, so passive replica
 observation adds no reverse edge, cycle, broad constructor capability, or
-reflection debt. Connection-aware deduplication and aggregate-gap policy remain
-separately gated as Stages 6.3B and 6.3C.
+reflection debt. Stage 6.3B similarly classifies
+`business.public_event_correlator` as market data. The component replaces its
+domain `EventProcessor` dependency and rotation worker with one same-zone,
+bounded 250 ms occurrence correlator; no reverse edge, cycle, broad constructor
+capability, or reflection debt is added. Aggregate-gap policy remains
+separately gated as Stage 6.3C.
 
 These directions describe the target modular monolith. Existing reverse edges
 are exact debt entries rather than broad package exemptions. Items 4 and 5
