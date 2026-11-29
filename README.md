@@ -192,11 +192,13 @@ supervisor for durability. It never resets data, resumes trading, places orders,
 pushes Git state, or daemonizes itself.
 
 `main` is the sole process composition root. It loads settings, constructs one
-REST adapter and one shared `OrderBook`, injects them into the engine, stealth,
-dashboard, and reconciliation components, then owns passive database hydration,
-startup reconciliation, decision activation, background workers, and readiness
-publication. `dashboard_server.py` is an embedded transport and exits with
-guidance when run directly.
+REST adapter and one shared `OrderBook`, and composes the engine, stealth,
+operator projection, compatibility adapter, and reconciliation components.
+The embedded dashboard receives only the shared `ExecutionCore`, operator
+projection, and publication interval. `main` then owns passive database
+hydration, startup reconciliation, decision activation, background workers,
+and readiness publication. `dashboard_server.py` exits with guidance when run
+directly.
 
 Expected state progression is:
 
@@ -332,6 +334,7 @@ and verifies terminal cleanup without retained per-order state.
 | Path | Responsibility |
 | --- | --- |
 | `main.py` | Production startup, readiness, reconciliation, and shutdown ordering |
+| `core/execution_core.py` | Transport-neutral operator commands, queries, lifecycle control, and atomic runtime guards |
 | `core/order_engine.py` | WebSocket connections and parent/child/fill lifecycle |
 | `core/execution_ports.py` | Narrow execution persistence, projection, and hook contracts |
 | `core/user_feed_processor.py` | Authenticated envelope sequencing, reduction, bounded per-order dispatch, and metrics |
@@ -358,6 +361,13 @@ and tests remain authoritative for current behavior.
 
 - `PAUSED` is an origination-admission boundary, not database or exchange
   read-only mode.
+- Strategy maintenance is accepted atomically only after bootstrap in
+  `RUNNING` or `PAUSED`; shutdown either waits for an already-registered edit or
+  rejects one that has not started. Managed cancel and guarded cleanup retain
+  wind-down admission until `STOPPED`.
+- Root target and replacement-limit edits affect future planning only. They do
+  not rewrite committed children, fills, or the current replacement counter;
+  children remain independent execution units under the root-owned strategy.
 - Automatic revealed repricing and manual **Rehide** use one persisted
   cancellation/rearm path for a single fully accounted zero-fill placement.
   Only exact cancellation confirmation returns it to `HIDDEN`; its existing

@@ -3,8 +3,7 @@ WebSocket handler.
 
 Covers:
 
-1. RPC method is registered in ``_ORIGINATING_METHODS`` and routes through
-   the Execution Core atomic admission boundary.
+1. RPC method routes through the Execution Core atomic admission boundary.
 2. Happy path → one correlated JSON-RPC result with the new
    exchange order id and broadcasts to all connected clients.
 3. ``StealthMoveError`` raised by the executor surfaces the failing
@@ -79,14 +78,15 @@ def _run(coro):
 
 
 @pytest.mark.regression
-def test_move_revealed_is_registered_as_originating_msg_type():
-    """The handler creates new exchange work (cancel + place), so it
-    must remain classified as an Execution Core originating command."""
+def test_move_revealed_has_one_explicit_transport_handler():
+    """Transport dispatch exists without re-owning command admission."""
     import dashboard_server
 
-    assert OperatorRpcMethod.STEALTH_MOVE_REVEALED in dashboard_server._ORIGINATING_METHODS, (
-        "v1.stealth.move_revealed must remain in the originating command "
-        "inventory"
+    assert (
+        dashboard_server._RPC_HANDLERS[
+            OperatorRpcMethod.STEALTH_MOVE_REVEALED
+        ]
+        is dashboard_server._rpc_stealth_move_revealed
     )
 
 
@@ -124,10 +124,7 @@ def test_handler_happy_path_returns_success_and_broadcasts():
         "notes": "ui-test",
     })
 
-    with patch.object(dashboard_server, "stealth_order_bridge", bridge), \
-         patch.object(dashboard_server, "get_runtime_controller",
-                      return_value=controller), \
-         patch.object(dashboard_server, "EXECUTION_CORE",
+    with patch.object(dashboard_server, "EXECUTION_CORE",
                       _execution_core(controller, bridge)), \
          patch.object(dashboard_server, "connected_clients", {ws, other_client}), \
          patch.object(dashboard_server, "_broadcast_stealth_orders_projection",
@@ -191,10 +188,7 @@ def test_handler_surfaces_stealth_move_error_stage_to_ui(stage):
         "new_limit_price": 100.0,
     })
 
-    with patch.object(dashboard_server, "stealth_order_bridge", bridge), \
-         patch.object(dashboard_server, "get_runtime_controller",
-                      return_value=controller), \
-         patch.object(dashboard_server, "EXECUTION_CORE",
+    with patch.object(dashboard_server, "EXECUTION_CORE",
                       _execution_core(controller, bridge)), \
          patch.object(dashboard_server, "connected_clients", {ws}), \
          patch.object(dashboard_server, "add_log_entry"):
@@ -240,10 +234,7 @@ def test_handler_rejects_unknown_reason_with_validate_stage():
         "reason": "totally_made_up",
     })
 
-    with patch.object(dashboard_server, "stealth_order_bridge", bridge), \
-         patch.object(dashboard_server, "get_runtime_controller",
-                      return_value=controller), \
-         patch.object(dashboard_server, "EXECUTION_CORE",
+    with patch.object(dashboard_server, "EXECUTION_CORE",
                       _execution_core(controller, bridge)), \
          patch.object(dashboard_server, "connected_clients", {ws}), \
          patch.object(dashboard_server, "add_log_entry"):
@@ -277,10 +268,7 @@ def test_handler_rejects_missing_required_fields(missing):
     payload.pop(missing)
     controller = _admitting_controller()
 
-    with patch.object(dashboard_server, "stealth_order_bridge", bridge), \
-         patch.object(dashboard_server, "get_runtime_controller",
-                      return_value=controller), \
-         patch.object(dashboard_server, "EXECUTION_CORE",
+    with patch.object(dashboard_server, "EXECUTION_CORE",
                       _execution_core(controller, bridge)), \
          patch.object(dashboard_server, "connected_clients", {ws}), \
          patch.object(dashboard_server, "add_log_entry"):
@@ -389,10 +377,7 @@ def test_smoke_handler_drives_real_build_and_execute_end_to_end():
         "notes": "smoke-test",
     })
 
-    with patch.object(dashboard_server, "stealth_order_bridge", bridge), \
-         patch.object(dashboard_server, "get_runtime_controller",
-                      return_value=controller), \
-         patch.object(dashboard_server, "EXECUTION_CORE",
+    with patch.object(dashboard_server, "EXECUTION_CORE",
                       _execution_core(controller, bridge)), \
          patch.object(dashboard_server, "connected_clients", {ws}), \
          patch.object(dashboard_server, "_broadcast_stealth_orders_projection",

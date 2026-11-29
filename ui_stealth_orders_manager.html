@@ -1850,7 +1850,7 @@
             STEALTH_UPDATE_PRICE_CONDITION: 'v1.stealth.update_price_condition',
             STEALTH_CLEAR_ALL: 'v1.stealth.clear_all',
             STRATEGY_UPDATE_TARGET: 'v1.strategy.update_target',
-            STRATEGY_UPDATE_PARENT: 'v1.strategy.update_parent',
+            STRATEGY_UPDATE_REPLACEMENT_LIMIT: 'v1.strategy.update_replacement_limit',
         });
         const RPC_NOTIFICATIONS = Object.freeze({
             RUNTIME: 'v1.projection.runtime',
@@ -2043,8 +2043,11 @@
                 showMessage(`✅ Cleared ${result.rows_deleted} stealth-order rows`, 'success');
             } else if (method === RPC_METHODS.STRATEGY_UPDATE_TARGET) {
                 showMessage('Parent target movement updated', 'success');
-            } else if (method === RPC_METHODS.STRATEGY_UPDATE_PARENT) {
-                showMessage('Parent max followups updated', 'success');
+            } else if (method === RPC_METHODS.STRATEGY_UPDATE_REPLACEMENT_LIMIT) {
+                showMessage(
+                    `Parent max followups updated to ${result.max_order_replacements}`,
+                    'success'
+                );
             }
         }
 
@@ -3815,32 +3818,34 @@
             }
             
             try {
-                sendRpc(RPC_METHODS.STRATEGY_UPDATE_TARGET, {
+                const targetRequestId = sendRpc(RPC_METHODS.STRATEGY_UPDATE_TARGET, {
                     parent_client_order_id: parentOrderId,
                     target_movement: numValue,
                     target_movement_type: type
                 });
+                if (!targetRequestId) return;
 
-                sendRpc(RPC_METHODS.STRATEGY_UPDATE_PARENT, {
-                    client_order_id: parentOrderId,
-                    size: parseFloat(parentOrder.total_size || 0),
-                    price: parseFloat(parentOrder.limit_price || 0),
-                    target_movement: numValue,
-                    max_order_replacement: maxFollowups,
-                    status: parentOrder.status || 'PENDING'
+                const replacementRequestId = sendRpc(RPC_METHODS.STRATEGY_UPDATE_REPLACEMENT_LIMIT, {
+                    parent_client_order_id: parentOrderId,
+                    max_order_replacements: maxFollowups
                 });
+                if (!replacementRequestId) return;
 
                 if (revealConditionType === 'price') {
-                    sendRpc(RPC_METHODS.STEALTH_UPDATE_PRICE_CONDITION, {
+                    const conditionRequestId = sendRpc(RPC_METHODS.STEALTH_UPDATE_PRICE_CONDITION, {
                         client_order_id: parentOrderId,
                         price_threshold: Number(thresholdRaw),
                         hold_duration_seconds: holdDurationRaw !== '' && !Number.isNaN(Number(holdDurationRaw))
                             ? Number(holdDurationRaw)
                             : null
                     });
+                    if (!conditionRequestId) return;
                 }
-                
-                showMessage(`Parent values update sent: target=${numValue}${type === 'A' ? ' (Abs)' : '%'}, max followups=${maxFollowups}`, 'success');
+
+                showMessage(
+                    'Strategy updates submitted; each result will be reported separately.',
+                    'info'
+                );
                 closeEditParentTargetMovementModal();
             } catch (error) {
                 showMessage(`Error: ${error.message}`, 'error');

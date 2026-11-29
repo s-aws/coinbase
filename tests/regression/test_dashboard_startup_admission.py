@@ -17,7 +17,12 @@ from core.enums import (
     OperatorRpcErrorCode,
     OperatorRpcMethod,
 )
-from core.execution_core import AdmissionRejection, OriginatingCommandResult
+from core.execution_core import (
+    AdmissionRejection,
+    ExecutionCore,
+    OriginatingCommandResult,
+)
+import core.runtime_controller as runtime_controller_module
 from core.runtime_controller import INFLIGHT_APPLICATION_COMMAND
 from core.runtime_controller import RuntimeController
 from tests.regression.operator_rpc_test_support import (
@@ -44,15 +49,26 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def test_originating_surface_contains_only_supported_strategy_commands() -> None:
-    assert dashboard_server._ORIGINATING_METHODS == frozenset({
+ORIGINATING_METHODS = frozenset({
         OperatorRpcMethod.STEALTH_CREATE,
         OperatorRpcMethod.STEALTH_CREATE_SPAN,
         OperatorRpcMethod.STEALTH_REPRICE_NOW,
         OperatorRpcMethod.STEALTH_REHIDE,
         OperatorRpcMethod.STEALTH_MOVE_REVEALED,
         OperatorRpcMethod.STEALTH_IMPORT,
-    })
+})
+
+
+def _application_core(controller: RuntimeController) -> ExecutionCore:
+    return ExecutionCore(
+        runtime_controller=controller,
+        stealth_commands=Mock(name="stealth_commands"),
+        stealth_queries=Mock(name="stealth_queries"),
+    )
+
+
+def test_transport_does_not_reclassify_application_commands() -> None:
+    assert not hasattr(dashboard_server, "_ORIGINATING_METHODS")
 
 
 def test_every_originating_message_is_rejected_while_starting() -> None:
@@ -74,13 +90,6 @@ def test_every_originating_message_is_rejected_while_starting() -> None:
     ):
         getattr(application_core, method_name).return_value = rejection
 
-    bridge = Mock(name="stealth_order_bridge")
-    bridge.stealth_manager.in_memory_orders = {
-        "sid-starting": {
-            "status": "HIDDEN",
-            "anchor_repricing_policy_json": {"enabled": True},
-        }
-    }
     params = {
         OperatorRpcMethod.STEALTH_CREATE: {
             "client_order_id": "create-starting",
@@ -122,7 +131,7 @@ def test_every_originating_message_is_rejected_while_starting() -> None:
 
     async def exercise() -> None:
         for method in sorted(
-            dashboard_server._ORIGINATING_METHODS,
+            ORIGINATING_METHODS,
             key=lambda item: item.value,
         ):
             websocket = _websocket()
@@ -136,8 +145,8 @@ def test_every_originating_message_is_rejected_while_starting() -> None:
                 OperatorRpcErrorCode.ENGINE_NOT_ADMITTING
             )
             assert error["message"] == (
-                "Engine startup is still completing; new orders are "
-                "not being accepted yet."
+                "Engine startup is still completing; this command is not "
+                "accepted yet."
             )
             assert error["data"]["reason"] == (
                 OperatorErrorReason.ENGINE_NOT_ADMITTING.value
@@ -146,22 +155,15 @@ def test_every_originating_message_is_rejected_while_starting() -> None:
 
     with patch.object(
         dashboard_server,
-        "get_runtime_controller",
-        return_value=controller,
-    ), patch.object(
-        dashboard_server,
         "EXECUTION_CORE",
         application_core,
-    ), patch.object(
-        dashboard_server,
-        "stealth_order_bridge",
-        bridge,
     ), patch.object(dashboard_server, "add_log_entry"):
         _run(exercise())
 
 
 def test_admin_pause_is_visible_and_sticky_during_startup() -> None:
     controller = RuntimeController()
+    application_core = _application_core(controller)
     status_ws = _websocket()
     pause_ws = _websocket()
     resume_ws = _websocket()
@@ -182,8 +184,8 @@ def test_admin_pause_is_visible_and_sticky_during_startup() -> None:
 
     with patch.object(
         dashboard_server,
-        "get_runtime_controller",
-        return_value=controller,
+        "EXECUTION_CORE",
+        application_core,
     ), patch.object(dashboard_server, "add_log_entry"):
         _run(exercise())
 
@@ -216,6 +218,7 @@ def test_admin_pause_is_visible_and_sticky_during_startup() -> None:
 
 def test_admin_shutdown_closes_startup_before_acknowledging() -> None:
     controller = RuntimeController()
+    application_core = _application_core(controller)
     websocket = _websocket()
     drain_thread = Mock(name="drain_thread")
     thread_factory = Mock(name="Thread", return_value=drain_thread)
@@ -229,10 +232,10 @@ def test_admin_shutdown_closes_startup_before_acknowledging() -> None:
 
     with patch.object(
         dashboard_server,
-        "get_runtime_controller",
-        return_value=controller,
+        "EXECUTION_CORE",
+        application_core,
     ), patch.object(
-        dashboard_server,
+        runtime_controller_module.threading,
         "Thread",
         thread_factory,
     ), patch.object(dashboard_server, "add_log_entry"):
@@ -260,16 +263,17 @@ def test_admin_shutdown_closes_startup_before_acknowledging() -> None:
 
 def test_admin_shutdown_starts_cleanup_even_if_acknowledgement_fails() -> None:
     controller = RuntimeController()
+    application_core = _application_core(controller)
     websocket = _websocket()
     websocket.send.side_effect = RuntimeError("dashboard disconnected")
     drain_thread = Mock(name="drain_thread")
 
     with patch.object(
         dashboard_server,
-        "get_runtime_controller",
-        return_value=controller,
+        "EXECUTION_CORE",
+        application_core,
     ), patch.object(
-        dashboard_server,
+        runtime_controller_module.threading,
         "Thread",
         return_value=drain_thread,
     ), patch.object(dashboard_server, "add_log_entry"):
@@ -287,6 +291,7 @@ def test_admin_shutdown_starts_cleanup_even_if_acknowledgement_fails() -> None:
 
 def test_admin_shutdown_drains_synchronously_if_worker_cannot_start() -> None:
     controller = RuntimeController()
+    application_core = _application_core(controller)
     websocket = _websocket()
     stop_hook = Mock(name="stop_hook")
     controller.register_stop_hook("owned-component", stop_hook)
@@ -295,10 +300,10 @@ def test_admin_shutdown_drains_synchronously_if_worker_cannot_start() -> None:
 
     with patch.object(
         dashboard_server,
-        "get_runtime_controller",
-        return_value=controller,
+        "EXECUTION_CORE",
+        application_core,
     ), patch.object(
-        dashboard_server,
+        runtime_controller_module.threading,
         "Thread",
         return_value=drain_thread,
     ), patch.object(dashboard_server, "add_log_entry"):
@@ -316,16 +321,17 @@ def test_admin_shutdown_drains_synchronously_if_worker_cannot_start() -> None:
 
 def test_admin_shutdown_drains_synchronously_if_worker_cannot_be_created() -> None:
     controller = RuntimeController()
+    application_core = _application_core(controller)
     websocket = _websocket()
     stop_hook = Mock(name="stop_hook")
     controller.register_stop_hook("owned-component", stop_hook)
 
     with patch.object(
         dashboard_server,
-        "get_runtime_controller",
-        return_value=controller,
+        "EXECUTION_CORE",
+        application_core,
     ), patch.object(
-        dashboard_server,
+        runtime_controller_module.threading,
         "Thread",
         side_effect=RuntimeError("cannot construct thread"),
     ), patch.object(dashboard_server, "add_log_entry"):
@@ -348,13 +354,17 @@ def test_admin_shutdown_rejects_invalid_timeout_without_closing_runtime(
     timeout,
 ) -> None:
     controller = RuntimeController()
+    application_core = _application_core(controller)
     websocket = _websocket()
 
     with patch.object(
         dashboard_server,
-        "get_runtime_controller",
-        return_value=controller,
-    ), patch.object(dashboard_server, "Thread") as thread_factory, patch.object(
+        "EXECUTION_CORE",
+        application_core,
+    ), patch.object(
+        runtime_controller_module.threading,
+        "Thread",
+    ) as thread_factory, patch.object(
         dashboard_server,
         "add_log_entry",
     ):

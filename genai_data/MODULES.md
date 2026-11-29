@@ -20,6 +20,8 @@ Use it to find the single canonical behavior path before editing.
   `scripts/bootstrap_runtime_database.sh`
 - Runtime schema/fresh-state/reset orchestration: `database/schema.py`
 - Dashboard request handlers/state broadcast: `dashboard_server.py`
+- Transport-neutral operator commands and lifecycle guards:
+  `core/execution_core.py`
 - Legacy Python order compatibility adapter: `order.py`, composed by `main.py`
 - Execution persistence, projection, and hook capability contracts:
   `core/execution_ports.py`
@@ -117,13 +119,14 @@ New connections remain outside all notification fanout until their bootstrap
 success is on the wire, then receive targeted runtime and stealth catch-up
 projections. Correlated administrative reads remain available while barred.
 It is an embedded transport, not a process composition root: `main.py`
-installs the shared `OrderBook`, publish interval, `ExecutionCore`,
-`OperatorProjectionStore`, and retained handler bridge. Bootstrap, list,
+installs the publish interval, `ExecutionCore`, and
+`OperatorProjectionStore`. Bootstrap, list,
 export, catch-up, requested, runtime, and periodic stealth publications share
 the same fresh owner-read path; the 30-second task is only a safety publication
-cadence. It no longer propagates the bridge into `order.py`. Six originating
-methods are parsed into typed facade commands;
-the transport does not perform its former check-then-act admission precheck.
+cadence. Every mutation and runtime lifecycle operation is parsed into an
+explicit typed facade command. The transport retains no orderbook, bridge,
+manager, database, or runtime-controller capability and does not perform a
+check-then-act admission precheck.
 `DashboardExecutionProjectionSink` updates the composed store for order,
 position, engine-status, and log publications and retains the established
 ticker/spread scheduling; it adds no second stealth projection path.
@@ -196,6 +199,16 @@ supported `main.py` runtime injects the existing shared registries. The engine
 no longer imports dashboard, market-data, integration registry, external
 adapter, Coinbase SDK, or database modules.
 
+### `core/execution_core.py`
+Transport-neutral application facade composed once by `main.py`. It exposes
+detached stealth queries, runtime status/control, typed originating commands,
+typed strategy-maintenance commands, and typed wind-down commands. Originating
+work uses one atomic `application_command` admission registration and requires
+`RUNNING`; maintenance uses `application_maintenance` and accepts `RUNNING` or
+`PAUSED`; cancel and guarded cleanup use `application_wind_down` and may start
+until the runtime reaches `STOPPED`. It owns no domain lifecycle, persistence,
+exchange client, transport session, or database transaction.
+
 ### `core/execution_ports.py`
 Consumer-owned structural protocols for execution persistence, the projection
 sink, four hook capabilities, private WebSocket client construction, and the
@@ -232,6 +245,11 @@ Responsibilities:
 - anchor repricing policy/state normalization and application
 - same-order zero-fill rearm for revealed repricing and manual Rehide
 - durable operator stop and exchange withdrawal confirmation
+- guarded settled-state cleanup that refuses unresolved local or exchange
+  exposure
+- original-root target, replacement-ceiling, and price-condition strategy
+  edits; target and replacement edits affect future planning without rewriting
+  committed child execution units, fills, or replacement counters
 - root-strategy resolution and normalized child-intent construction for the
   atomic terminal-follow-up persistence owner
 - move-revealed cancel-and-replace flow
@@ -259,8 +277,14 @@ Responsibilities:
 - inflight tracking for graceful drain
 - one `application_command` category for atomic facade admission and drain
   accounting
+- one `application_maintenance` category atomically admitted only in `RUNNING`
+  or `PAUSED`
+- one `application_wind_down` category for cancel/cleanup work through
+  `DRAINING`, with terminal registration closed at `STOPPED`
 - atomic admission plus inflight registration for scheduler-owned reveal and
   anchor work
+- ownership of the asynchronous operator-requested drain worker and its
+  synchronous start-failure fallback
 - atomic register/start for bounded startup components
 - lock-free signal shutdown intent and shared terminal state/inflight boundary
 - single-owner subsystem stop-hook orchestration and tracked immediate
@@ -346,6 +370,8 @@ Responsibilities:
 - per-SID action ownership across complete root/follow-up creation, scheduling,
   reveal/reprice/cancel, condition reset/edit, websocket exchange-ID
   enrichment, and terminal execution updates
+- deterministic multi-SID locking for root price-condition edits, with child
+  membership stabilized under the manager creation lock before mutation
 - accepted-placement ownership indexing before fallible local finalization and
   restoration from persisted accepted reveal events during hydration
 - self-ownership persistence for every logical stealth row and SID ownership on
@@ -360,11 +386,11 @@ Responsibilities:
 - reveal orchestration; accepted reveal-history persistence remains owned by
   `StealthOrderManager`
 
-Dashboard handlers that route through the bridge must have an explicit bridge method. Do not call manager methods from `dashboard_server.py` through a bridge method that does not exist.
-Manual move now follows that rule through
-`StealthOrderBridge.move_revealed_stealth_order`; Rehide readiness and
-per-order locking remain in the bridge while application admission is owned by
-`ExecutionCore`.
+Operator transports do not call the bridge or manager directly. Each supported
+operation has one explicit `ExecutionCore` method and, where orchestration is
+needed, one explicit bridge method. Manual move, Rehide, cancel, cleanup, and
+strategy edits follow that path; per-order locking remains in the bridge while
+application admission is owned by `ExecutionCore`.
 
 ### `bridges/stealth_event_deadline_scheduler.py`
 Manager/DB/REST-independent scheduling primitive. Owns one condition-protected
@@ -540,8 +566,7 @@ schema work to `database.schema`, and never starts the trading engine.
 Correlated `v1.runtime.status` poller used by deployment. A healthy result requires
 `PAUSED`, admission closed, no stop transition, and zero in-flight work.
 
-### Dashboard and market-data persistence helpers
-- `database/order_dashboard_helpers.py`
+### Market-data persistence helpers
 - `database/market_candle_store.py`
 
 ## `external/` (Exchange and External Feed Clients)

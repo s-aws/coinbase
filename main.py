@@ -46,7 +46,6 @@ from dashboard_server import (
     DashboardExecutionProjectionSink,
     add_log_entry,
     configure_runtime_dependencies as configure_dashboard_runtime_dependencies,
-    set_stealth_order_bridge,
     start_dashboard_server,
 )
 from database import order as order_db
@@ -116,7 +115,6 @@ def configure_runtime_dependencies(
     """Install composed dependencies in retained operator adapters."""
 
     configure_dashboard_runtime_dependencies(
-        orderbook=orderbook,
         execution_core=execution_core,
         operator_projection=operator_projection,
         state_publish_interval_seconds=state_publish_interval_seconds,
@@ -525,7 +523,6 @@ def _run_application(
 
     try:
         _install_shutdown_signal_handlers(controller)
-        set_stealth_order_bridge(stealth_bridge)
         stealth_bridge.start()
         _raise_if_startup_is_stopping(controller, "stealth bridge hydration")
 

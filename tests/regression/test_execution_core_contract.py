@@ -22,6 +22,7 @@ from core.enums import (
     TargetMovementType,
 )
 from core.execution_core import (
+    CancelStealthOrderRequest,
     CreateStealthOrderRequest,
     CreateStealthOrderSpanRequest,
     ExecutionCore,
@@ -29,8 +30,9 @@ from core.execution_core import (
     MoveRevealedStealthOrderRequest,
     RehideStealthOrderRequest,
     RepriceStealthOrderRequest,
-    RuntimeStatusSnapshot,
-    RuntimeTransitionResult,
+    UpdatePriceConditionRequest,
+    UpdateRootReplacementLimitRequest,
+    UpdateRootTargetRequest,
 )
 from core.execution_ports import (
     NO_OP_ORDER_PLACEMENT_HOOKS,
@@ -41,6 +43,8 @@ from core.models import StealthMoveResult
 from core.order_engine import OrderEngine
 from core.runtime_controller import (
     INFLIGHT_APPLICATION_COMMAND,
+    INFLIGHT_APPLICATION_MAINTENANCE,
+    INFLIGHT_APPLICATION_WIND_DOWN,
     RuntimeController,
 )
 from core.stealth_order_manager import StealthOrderManager
@@ -77,9 +81,39 @@ class _RuntimeLifecycleStub:
         self.state = EngineState.RUNNING
         return True
 
+    def startup_pause_pending(self) -> bool:
+        return False
+
+    def inflight_snapshot(self) -> dict[str, int]:
+        return {}
+
+    def total_inflight(self) -> int:
+        return 0
+
+    def begin_shutdown_drain(self, _timeout_seconds: float) -> EngineState:
+        state_before = self.state
+        self.state = EngineState.DRAINING
+        return state_before
+
     @contextmanager
     def track_admitted_inflight(self, _category: str):
         if self.state is not EngineState.RUNNING:
+            from core.runtime_controller import EngineNotAdmittingError
+
+            raise EngineNotAdmittingError(self.state, _category)
+        yield
+
+    @contextmanager
+    def track_maintenance_inflight(self, _category: str):
+        if self.state not in {EngineState.RUNNING, EngineState.PAUSED}:
+            from core.runtime_controller import EngineNotAdmittingError
+
+            raise EngineNotAdmittingError(self.state, _category)
+        yield
+
+    @contextmanager
+    def track_inflight(self, _category: str):
+        if self.state is EngineState.STOPPED:
             from core.runtime_controller import EngineNotAdmittingError
 
             raise EngineNotAdmittingError(self.state, _category)
@@ -157,19 +191,16 @@ def test_runtime_admin_commands_return_immutable_typed_results() -> None:
     duplicate_pause = execution_core.pause_runtime()
     resumed = execution_core.resume_runtime()
 
-    assert initial == RuntimeStatusSnapshot(
-        state=EngineState.RUNNING,
-        is_admitting=True,
-        is_stopping=False,
-    )
-    assert paused == RuntimeTransitionResult(
-        accepted=True,
-        runtime=RuntimeStatusSnapshot(
-            state=EngineState.PAUSED,
-            is_admitting=False,
-            is_stopping=False,
-        ),
-    )
+    assert initial.state is EngineState.RUNNING
+    assert initial.is_admitting is True
+    assert initial.is_stopping is False
+    assert initial.startup_pause_pending is False
+    assert dict(initial.inflight) == {}
+    assert initial.total_inflight == 0
+    assert initial.captured_at.tzinfo is not None
+    assert paused.accepted is True
+    assert paused.runtime.state is EngineState.PAUSED
+    assert paused.runtime.is_admitting is False
     assert duplicate_pause.accepted is False
     assert duplicate_pause.runtime.state is EngineState.PAUSED
     assert resumed.accepted is True
@@ -592,7 +623,6 @@ def test_main_configures_dashboard_and_order_adapters(monkeypatch) -> None:
     )
 
     configure_dashboard.assert_called_once_with(
-        orderbook=orderbook,
         execution_core=execution_core,
         operator_projection=operator_projection,
         state_publish_interval_seconds=0.5,
@@ -601,6 +631,20 @@ def test_main_configures_dashboard_and_order_adapters(monkeypatch) -> None:
         execution_core=execution_core,
         product_metadata_reader=orderbook.get_product_metadata,
     )
+
+
+def test_dashboard_command_transport_has_no_owner_reach_through() -> None:
+    source = inspect.getsource(dashboard_server)
+    signature = inspect.signature(
+        dashboard_server.configure_runtime_dependencies
+    )
+
+    assert "orderbook" not in signature.parameters
+    assert "stealth_order_bridge" not in source
+    assert "database.order" not in source
+    assert "get_runtime_controller" not in source
+    assert "._creation_lock" not in source
+    assert "._placed_order_index" not in source
 
 
 def test_dashboard_projection_adapter_updates_composed_store(
@@ -787,6 +831,37 @@ def _command_port() -> Mock:
             new_submitted_price=101.0,
         ),
     )
+    commands.cancel_stealth_order_for_operator.return_value = {
+        "client_order_id": ROOT_CLIENT_ORDER_ID,
+        "accepted": True,
+        "exchange_cancel_pending": False,
+        "order": {"stealth_order_id": ROOT_CLIENT_ORDER_ID},
+        "message": "Order cancelled; automation stopped.",
+    }
+    commands.clear_all_stealth_orders.return_value = {
+        "success": True,
+        "blocked": False,
+        "rows_deleted": 1,
+        "in_memory_cancelled": 0,
+        "in_memory_cancel_failures": 0,
+        "exchange_cancel_pending": False,
+        "message": "Cleared",
+    }
+    commands.update_price_condition.return_value = {
+        ROOT_CLIENT_ORDER_ID: {
+            "type": "price_threshold",
+            "price_threshold": 99.0,
+        }
+    }
+    commands.update_root_target_movement.return_value = {
+        "parent_client_order_id": ROOT_CLIENT_ORDER_ID,
+        "target_movement": 0.01,
+        "target_movement_type": TargetMovementType.PERCENTAGE.value,
+    }
+    commands.update_root_replacement_limit.return_value = {
+        "parent_client_order_id": ROOT_CLIENT_ORDER_ID,
+        "max_order_replacements": 4,
+    }
     return commands
 
 
@@ -800,6 +875,186 @@ def _running_execution_core(
         stealth_commands=commands,
         stealth_queries=Mock(name="stealth_queries"),
     )
+
+
+def _maintenance_command_cases():
+    return (
+        (
+            "update_price_condition",
+            lambda core: core.update_price_condition(
+                UpdatePriceConditionRequest(
+                    client_order_id=ROOT_CLIENT_ORDER_ID,
+                    price_threshold=99.0,
+                )
+            ),
+        ),
+        (
+            "update_root_target_movement",
+            lambda core: core.update_root_target(
+                UpdateRootTargetRequest(
+                    parent_client_order_id=ROOT_CLIENT_ORDER_ID,
+                    target_movement=0.01,
+                    target_movement_type=(
+                        TargetMovementType.PERCENTAGE
+                    ),
+                )
+            ),
+        ),
+        (
+            "update_root_replacement_limit",
+            lambda core: core.update_root_replacement_limit(
+                UpdateRootReplacementLimitRequest(
+                    parent_client_order_id=ROOT_CLIENT_ORDER_ID,
+                    max_order_replacements=4,
+                )
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("delegate_name", "invoke"),
+    _maintenance_command_cases(),
+)
+def test_strategy_maintenance_is_available_while_paused(
+    delegate_name,
+    invoke,
+) -> None:
+    commands = _command_port()
+    controller, execution_core = _running_execution_core(commands)
+    assert controller.request_pause() is True
+
+    outcome = invoke(execution_core)
+
+    assert outcome.admitted is True
+    getattr(commands, delegate_name).assert_called_once()
+    assert controller.total_inflight() == 0
+
+
+def test_shutdown_waits_when_strategy_maintenance_wins_atomic_guard() -> None:
+    commands = _command_port()
+    controller, execution_core = _running_execution_core(commands)
+    entered = threading.Event()
+    release = threading.Event()
+    original = commands.update_root_target_movement.return_value
+
+    def block(*_args, **_kwargs):
+        entered.set()
+        assert release.wait(timeout=2.0)
+        return original
+
+    commands.update_root_target_movement.side_effect = block
+    command_thread = threading.Thread(
+        target=lambda: execution_core.update_root_target(
+            UpdateRootTargetRequest(
+                parent_client_order_id=ROOT_CLIENT_ORDER_ID,
+                target_movement=0.01,
+                target_movement_type=TargetMovementType.PERCENTAGE,
+            )
+        )
+    )
+    command_thread.start()
+    assert entered.wait(timeout=2.0)
+    assert controller.inflight_snapshot() == {
+        INFLIGHT_APPLICATION_MAINTENANCE: 1
+    }
+
+    controller.request_shutdown()
+    drain_result = {}
+    drain_thread = threading.Thread(
+        target=lambda: drain_result.setdefault(
+            "value",
+            controller.drain_and_stop(timeout_seconds=2.0),
+        )
+    )
+    drain_thread.start()
+    drain_thread.join(timeout=0.05)
+
+    assert drain_thread.is_alive() is True
+    release.set()
+    command_thread.join(timeout=2.0)
+    drain_thread.join(timeout=2.0)
+
+    assert command_thread.is_alive() is False
+    assert drain_thread.is_alive() is False
+    assert drain_result["value"].drained_clean is True
+    assert controller.state is EngineState.STOPPED
+
+
+@pytest.mark.parametrize(
+    ("state", "transition"),
+    (
+        (EngineState.STARTING, None),
+        (EngineState.DRAINING, "shutdown"),
+        (EngineState.STOPPED, "stop"),
+    ),
+)
+@pytest.mark.parametrize(
+    ("delegate_name", "invoke"),
+    _maintenance_command_cases(),
+)
+def test_strategy_maintenance_rejects_startup_and_shutdown_states(
+    delegate_name,
+    invoke,
+    state,
+    transition,
+) -> None:
+    commands = _command_port()
+    controller = RuntimeController()
+    if transition == "shutdown":
+        controller.request_shutdown()
+    elif transition == "stop":
+        controller.drain_and_stop(timeout_seconds=0.0)
+    assert controller.state is state
+    execution_core = ExecutionCore(
+        runtime_controller=controller,
+        stealth_commands=commands,
+        stealth_queries=Mock(name="stealth_queries"),
+    )
+
+    outcome = invoke(execution_core)
+
+    assert outcome.admitted is False
+    assert outcome.rejection.state is state
+    assert outcome.rejection.category == INFLIGHT_APPLICATION_MAINTENANCE
+    getattr(commands, delegate_name).assert_not_called()
+
+
+def test_wind_down_cancel_is_tracked_during_draining() -> None:
+    commands = _command_port()
+    controller, execution_core = _running_execution_core(commands)
+    assert controller.request_shutdown() is True
+
+    outcome = execution_core.cancel_stealth_order(
+        CancelStealthOrderRequest(client_order_id=ROOT_CLIENT_ORDER_ID)
+    )
+
+    assert outcome.admitted is True
+    assert outcome.value.accepted is True
+    commands.cancel_stealth_order_for_operator.assert_called_once_with(
+        ROOT_CLIENT_ORDER_ID,
+        "user_cancelled",
+    )
+    assert controller.total_inflight() == 0
+
+
+def test_wind_down_cancel_rejects_after_stopped() -> None:
+    commands = _command_port()
+    controller = RuntimeController()
+    controller.drain_and_stop(timeout_seconds=0.0)
+    execution_core = ExecutionCore(
+        runtime_controller=controller,
+        stealth_commands=commands,
+        stealth_queries=Mock(name="stealth_queries"),
+    )
+
+    outcome = execution_core.cancel_stealth_order(
+        CancelStealthOrderRequest(client_order_id=ROOT_CLIENT_ORDER_ID)
+    )
+
+    assert outcome.admitted is False
+    assert outcome.rejection.category == INFLIGHT_APPLICATION_WIND_DOWN
+    commands.cancel_stealth_order_for_operator.assert_not_called()
 
 
 @pytest.mark.parametrize(

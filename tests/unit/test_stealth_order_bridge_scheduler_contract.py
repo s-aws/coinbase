@@ -154,6 +154,7 @@ class FakeStealthManager:
         self.log_callback = None
         self._market_cache: Dict[str, Dict[str, Any]] = {}
         self.schedule_change_callback = None
+        self._creation_lock = threading.RLock()
 
         self.actions = []
         self.snapshot_products = []
@@ -172,6 +173,11 @@ class FakeStealthManager:
     @contextmanager
     def _get_orders_cache_lock(self):
         yield
+
+    @contextmanager
+    def _get_creation_lock(self):
+        with self._creation_lock:
+            yield
 
     def load_all_active_orders_from_db(self) -> int:
         self.actions.append(("load", None))
@@ -223,6 +229,13 @@ class FakeStealthManager:
         if order is None and raise_if_missing:
             raise KeyError(stealth_order_id)
         return order
+
+    def snapshot_stealth_order(
+        self,
+        stealth_order_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        order = self.in_memory_orders.get(stealth_order_id)
+        return None if order is None else dict(order)
 
     def _get_current_market_data(self, product_id: str) -> Dict[str, Any]:
         return dict(self._market_cache.get(product_id, {}))
@@ -1153,6 +1166,62 @@ def test_price_condition_updates_for_one_order_are_serialized() -> None:
         release_first.set()
         first.join(timeout=1)
         second.join(timeout=1)
+        scheduler.stop()
+
+
+def test_price_condition_update_relocks_child_created_after_snapshot() -> None:
+    root = _pending_price_order("root-sid", "CONTRACT-A")
+    manager = FakeStealthManager((root,))
+    bridge, scheduler = _new_bridge(manager)
+    original_get_lock = bridge._get_order_action_lock
+    child_inserted = False
+    update_calls = []
+
+    def strategy_ids(_root_id):
+        return tuple(sorted(manager.in_memory_orders))
+
+    def get_lock_with_child_creation(stealth_order_id):
+        nonlocal child_inserted
+        lock = original_get_lock(stealth_order_id)
+        if stealth_order_id == "root-sid" and not child_inserted:
+            child = _pending_price_order("child-sid", "CONTRACT-A")
+            child["parent_order_id"] = "root-sid"
+            manager.in_memory_orders["child-sid"] = child
+            child_inserted = True
+        return lock
+
+    def update_price_condition(
+        stealth_order_id,
+        *,
+        price_threshold,
+        hold_duration_seconds=None,
+    ):
+        del hold_duration_seconds
+        assert original_get_lock("root-sid")._is_owned()
+        assert original_get_lock("child-sid")._is_owned()
+        update_calls.append((stealth_order_id, price_threshold))
+        for order in manager.in_memory_orders.values():
+            order["reveal_condition_json"]["price_threshold"] = (
+                price_threshold
+            )
+        return True
+
+    manager.strategy_condition_order_ids = strategy_ids
+    manager.update_price_condition = update_price_condition
+    bridge._get_order_action_lock = get_lock_with_child_creation
+
+    try:
+        conditions = bridge.update_price_condition(
+            "root-sid",
+            price_threshold=103.0,
+        )
+        assert update_calls == [("root-sid", 103.0)]
+        assert set(conditions) == {"root-sid", "child-sid"}
+        assert all(
+            condition["price_threshold"] == 103.0
+            for condition in conditions.values()
+        )
+    finally:
         scheduler.stop()
 
 

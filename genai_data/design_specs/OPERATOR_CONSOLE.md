@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27 |
+| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Stage 7.2 application boundary approved 2026-11-29 |
 | Checklist or objective | Replace the experimental browser UIs after the application command boundary is stable |
 | Last evidence review | 2026-11-29, current worktree |
-| Implementation | Stage 1 protocol normalization and Stage 2A schema completeness implemented; Stage 2B and stages 3-6 not started |
+| Implementation | Stage 1 protocol normalization, Stage 2A schema completeness, and prerequisite Execution Core Stages 7.1-7.2 implemented; Stage 2B and console stages 3-6 not started |
 
 > `ACCEPTED` records the reviewed target between implementation stages. Stages
 > 1 and 2A are complete; no remaining stage is active. The current HTML
@@ -19,9 +19,11 @@ The two retained browser pages were experiments in AI-assisted frontend
 development, not a deliberately designed operator workstation. They duplicate
 connection state, payload parsing, forms, and lifecycle interpretation; they
 also consume message names that are not consistently emitted by the server.
-Rearranging those pages would preserve the wrong boundary: today the WebSocket
-transport also performs application admission, mutation coordination, and read
-projection work.
+Rearranging those pages before stabilizing the application boundary would have
+preserved the wrong design. Execution Core Stages 7.1-7.2 now move read
+projection ownership, application admission, mutation coordination, and runtime
+control behind explicit composed boundaries; WebSocket session and fanout
+ownership remain transport work for the later boundary stage.
 
 The replacement must optimize for safe operator decisions, not preserve the
 prototype layout or implementation. It must also be reproducible on a fresh
@@ -31,10 +33,10 @@ would not meet that requirement.
 ## Evidence From the Current Checkout
 
 - `dashboard_server.py` remains an embedded, unauthenticated WebSocket
-  transport and mixed command adapter, but Stage 1 gives it one explicit
-  versioned JSON-RPC dispatch boundary. Stage 7.1 moved bounded read state and
-  fresh owner reads into an instance-owned `OperatorProjectionStore`; session,
-  fanout, and several mutation handlers remain transport globals.
+  transport with explicit JSON-RPC dispatch. Stage 7.1 moved bounded read state
+  and fresh owner reads into an instance-owned `OperatorProjectionStore`;
+  Stage 7.2 routes every mutation and runtime control through typed
+  `ExecutionCore` methods. Session and fanout remain transport globals.
 - `ui_stealth_orders_manager.html` and `ui_order_span_builder.html` are the only
   retained browser clients. Both are standalone HTML/JavaScript prototypes.
 - The repository currently has no `package.json`, lockfile, pinned Node
@@ -56,8 +58,9 @@ would not meet that requirement.
   authoritative.
 - `scripts/deploy_runtime.sh` validates, bootstraps, and starts the Python
   runtime, but it neither builds nor verifies browser assets.
-- Execution Core stage 5.2 supplies the atomic application-admission boundary
-  required before a replacement transport can safely originate commands.
+- Execution Core Stages 5.2 and 7.2 supply the atomic originating,
+  strategy-maintenance, and wind-down boundaries required before a replacement
+  transport or secure CLI can safely issue commands.
 
 ## Accepted Design
 
@@ -263,3 +266,10 @@ is `operator_api/schema.json`. Stage 2A deliberately does not introduce the
 TypeScript generator/source tree, Node/npm prerequisites, static delivery, or
 deployment build integration. Stage 2B requires its own approved implementation
 boundary after prerequisite and package validation.
+
+The prerequisite application boundary is also implemented: every retained
+mutation and runtime control reaches `ExecutionCore`, generic parent CRUD is
+removed, and the dashboard transport has no bridge, manager, persistence,
+orderbook, or runtime-controller capability. Instance-owned WebSocket
+session/fanout work remains outside the console stages and is tracked as
+modular-monolith Stage 7.3.

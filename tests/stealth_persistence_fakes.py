@@ -43,6 +43,13 @@ class InertStealthPersistence:
     def list_active_stealth_order_ids(self) -> List[str]:
         return []
 
+    def clear_settled_stealth_orders(self) -> Mapping[str, Any]:
+        return {
+            "success": True,
+            "rows_deleted": 0,
+            "message": "Cleared",
+        }
+
     def upsert_stealth_reveal_event(self, **_kwargs: Any) -> bool:
         return True
 
@@ -84,6 +91,23 @@ class InertStealthPersistence:
     ) -> int:
         del client_order_id, status
         return 1
+
+    def update_root_target_movement(
+        self,
+        client_order_id: str,
+        target_movement: float,
+        target_movement_type: str,
+    ) -> bool:
+        del client_order_id, target_movement, target_movement_type
+        return True
+
+    def update_root_replacement_limit(
+        self,
+        client_order_id: str,
+        max_order_replacements: int,
+    ) -> bool:
+        del client_order_id, max_order_replacements
+        return True
 
     def request_execution_reconciliation(
         self,

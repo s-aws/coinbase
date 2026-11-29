@@ -1,8 +1,8 @@
 """Operator commands retain cancellation truth until exchange confirmation."""
 
 import asyncio
-from contextlib import nullcontext
 import json
+from threading import Lock
 from threading import RLock
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -10,13 +10,16 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 import dashboard_server
-import database.order as order_db
+from bridges.stealth_order_bridge import StealthOrderBridge
 from core.enums import (
     EngineState,
     OperatorRpcErrorCode,
     OperatorRpcMethod,
     StealthOrderStatus,
 )
+from core.execution_core import ExecutionCore
+from core.runtime_controller import RuntimeController
+from core.stealth_order_manager import StealthOrderManager
 from tests.regression.operator_rpc_test_support import (
     rpc_error,
     rpc_request,
@@ -42,13 +45,11 @@ def command_case(monkeypatch):
     }
     orders = {SID: order}
     index = {PLACEMENT: order}
-    manager = SimpleNamespace(
-        in_memory_orders=orders, _placed_order_index=index, _creation_lock=RLock(),
-        _get_stealth_order=Mock(side_effect=orders.get),
-        find_stealth_order_by_placed_order_id=Mock(side_effect=index.get),
-        clear_in_memory_orders=Mock(side_effect=orders.clear),
-    )
-    action_lock = RLock()
+    manager = object.__new__(StealthOrderManager)
+    manager.in_memory_orders = orders
+    manager._placed_order_index = index
+    manager._creation_lock = RLock()
+    manager._orders_cache_lock = RLock()
 
     def cancel(sid, reason):
         current = orders[sid]
@@ -56,28 +57,38 @@ def command_case(monkeypatch):
         current["anchor_repricing_state_json"]["operator_cancel_requested_at"] = "2026-09-18T12:00:00"
         return True
 
-    bridge = SimpleNamespace(
-        stealth_manager=manager,
-        _get_order_action_lock=Mock(return_value=action_lock),
-        cancel_stealth_order=Mock(side_effect=cancel),
-        get_stealth_orders=lambda: dict(orders),
+    manager.cancel_stealth_order = Mock(side_effect=cancel)
+    clear = Mock(
+        return_value={
+            "success": True,
+            "rows_deleted": 1,
+            "message": "Cleared",
+        }
     )
-    controller = Mock()
-    controller.state = EngineState.PAUSED
-    controller.is_admitting.return_value = False
-    controller.track_inflight.side_effect = lambda *_: nullcontext()
+    manager._stealth_order_persistence = SimpleNamespace(
+        clear_settled_stealth_orders=clear,
+    )
+    bridge = object.__new__(StealthOrderBridge)
+    bridge.stealth_manager = manager
+    bridge._order_action_locks_guard = Lock()
+    bridge._order_action_locks = {}
+    controller = RuntimeController()
+    assert controller.complete_startup() is True
+    assert controller.request_pause() is True
+    execution_core = ExecutionCore(
+        runtime_controller=controller,
+        stealth_commands=bridge,
+        stealth_queries=bridge,
+    )
     websocket = Mock(send=AsyncMock())
-    clear = Mock(return_value={"success": True, "rows_deleted": 1, "message": "Cleared"})
-    monkeypatch.setattr(dashboard_server, "stealth_order_bridge", bridge)
+    monkeypatch.setattr(dashboard_server, "EXECUTION_CORE", execution_core)
     monkeypatch.setattr(dashboard_server, "connected_clients", {websocket})
-    monkeypatch.setattr(dashboard_server, "get_runtime_controller", lambda: controller)
     monkeypatch.setattr(dashboard_server, "add_log_entry", Mock())
     monkeypatch.setattr(
         dashboard_server,
         "_broadcast_stealth_orders_projection",
         AsyncMock(),
     )
-    monkeypatch.setattr(order_db, "clear_all_stealth_orders", clear)
 
     def invoke(method, params=None):
         with asyncio.Runner() as runner:
@@ -87,8 +98,14 @@ def command_case(monkeypatch):
             ))
         return json.loads(websocket.send.await_args_list[-1].args[0])
 
-    return SimpleNamespace(order=order, orders=orders, manager=manager, bridge=bridge,
-                           clear=clear, invoke=invoke)
+    return SimpleNamespace(
+        order=order,
+        orders=orders,
+        manager=manager,
+        bridge=bridge,
+        clear=clear,
+        invoke=invoke,
+    )
 
 
 def test_managed_cancel_routes_to_bridge_and_reports_pending_while_paused(command_case):
@@ -99,7 +116,10 @@ def test_managed_cancel_routes_to_bridge_and_reports_pending_while_paused(comman
         {"client_order_id": SID},
     ))
 
-    case.bridge.cancel_stealth_order.assert_called_once_with(SID, "user_cancelled")
+    case.manager.cancel_stealth_order.assert_called_once_with(
+        SID,
+        "user_cancelled",
+    )
     assert response["accepted"] is True
     assert response["exchange_cancel_pending"] is True
     assert response["order"]["client_order_id"] == SID
@@ -130,7 +150,7 @@ def test_failed_cancel_is_not_success_and_publishes_retained_incomplete_exposure
         case.order["anchor_repricing_state_json"] = {"operator_cancel_requested_at": "2026-09-18T12:00:00"}
         return False
 
-    case.bridge.cancel_stealth_order.side_effect = incomplete
+    case.manager.cancel_stealth_order.side_effect = incomplete
     response = rpc_error(case.invoke(
         OperatorRpcMethod.STEALTH_CANCEL,
         {"client_order_id": SID},
@@ -148,8 +168,8 @@ def test_failed_cancel_is_not_success_and_publishes_retained_incomplete_exposure
 def test_clear_all_retains_memory_and_durable_recovery_until_settled(command_case, accepted):
     case = command_case
     if not accepted:
-        case.bridge.cancel_stealth_order.side_effect = None
-        case.bridge.cancel_stealth_order.return_value = False
+        case.manager.cancel_stealth_order.side_effect = None
+        case.manager.cancel_stealth_order.return_value = False
 
     response = rpc_error(case.invoke(OperatorRpcMethod.STEALTH_CLEAR_ALL))
 
@@ -158,7 +178,6 @@ def test_clear_all_retains_memory_and_durable_recovery_until_settled(command_cas
     assert response["data"]["exchange_cancel_pending"] is True
     assert SID in case.orders
     assert PLACEMENT in case.manager._placed_order_index
-    case.manager.clear_in_memory_orders.assert_not_called()
     case.clear.assert_not_called()
 
 
@@ -170,7 +189,7 @@ def test_clear_all_skips_settled_terminal_orders_and_clears_only_after_db_succes
     response = rpc_result(case.invoke(OperatorRpcMethod.STEALTH_CLEAR_ALL))
 
     assert response["rows_deleted"] == 1
-    case.bridge.cancel_stealth_order.assert_not_called()
+    case.manager.cancel_stealth_order.assert_not_called()
     case.clear.assert_called_once_with()
     assert case.orders == {}
     assert case.manager._placed_order_index == {}
@@ -185,5 +204,4 @@ def test_database_refusal_leaves_memory_and_index_intact(command_case):
     response = rpc_error(case.invoke(OperatorRpcMethod.STEALTH_CLEAR_ALL))
 
     assert response["code"] == int(OperatorRpcErrorCode.APPLICATION_FAILED)
-    case.manager.clear_in_memory_orders.assert_not_called()
     assert PLACEMENT in case.manager._placed_order_index

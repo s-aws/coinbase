@@ -28,6 +28,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 import dashboard_server  # noqa: E402
 from core.enums import OrderStatus  # noqa: E402
+from core.execution_core import ExecutionCore  # noqa: E402
+from core.runtime_controller import RuntimeController  # noqa: E402
 from operator_projection import (  # noqa: E402
     MAX_OPERATOR_LOGS,
     MAX_TERMINAL_OPERATOR_ORDERS,
@@ -164,7 +166,21 @@ def _build_parser() -> argparse.ArgumentParser:
 async def _run_stress(args: argparse.Namespace) -> dict[str, Any]:
     client = FastDashboardClient()
     projection = _fresh_operator_projection()
-    dashboard_server.OPERATOR_PROJECTION = projection
+    controller = RuntimeController()
+    controller.complete_startup()
+    unused_stealth_port = object()
+    execution_core = ExecutionCore(
+        runtime_controller=controller,
+        stealth_commands=unused_stealth_port,
+        stealth_queries=unused_stealth_port,
+    )
+    dashboard_server.configure_runtime_dependencies(
+        execution_core=execution_core,
+        operator_projection=projection,
+        state_publish_interval_seconds=(
+            dashboard_server.DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS
+        ),
+    )
     dashboard_server.connected_clients = {client}
     dashboard_server.server_event_loop = asyncio.get_running_loop()
     dashboard_server._state_publish_scheduled = False

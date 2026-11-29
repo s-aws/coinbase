@@ -187,6 +187,30 @@ class DatabaseOrderPersistenceAdapter:
             db_client=self._db_client,
         )
 
+    def update_root_target_movement(
+        self,
+        client_order_id: str,
+        target_movement: float,
+        target_movement_type: str,
+    ) -> bool:
+        return order_db.update_parent_order_target_movement(
+            parent_order_id=client_order_id,
+            target_movement=target_movement,
+            target_movement_type=target_movement_type,
+            db_client=self._db_client,
+        )
+
+    def update_root_replacement_limit(
+        self,
+        client_order_id: str,
+        max_order_replacements: int,
+    ) -> bool:
+        return bool(order_db.update_root_order_replacement_limit(
+            client_order_id,
+            max_order_replacements,
+            db_client=self._db_client,
+        ))
+
     def update_order_parent_execution_statuses(
         self,
         placement_client_order_id: str,
@@ -355,6 +379,9 @@ class DatabaseOrderPersistenceAdapter:
 
     def list_active_stealth_order_ids(self) -> List[str]:
         return order_db.get_active_stealth_order_ids(db_client=self._db_client)
+
+    def clear_settled_stealth_orders(self) -> Mapping[str, Any]:
+        return order_db.clear_all_stealth_orders(db_client=self._db_client)
 
     def upsert_stealth_reveal_event(
         self,

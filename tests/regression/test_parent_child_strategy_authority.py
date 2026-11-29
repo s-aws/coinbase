@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.enums import StealthOrderStatus
+from core.enums import StealthOrderStatus, TargetMovementType
 from core.order_engine import OrderEngine
 from core.stealth_order_manager import StealthOrderManager
 from tests.stealth_persistence_fakes import (
@@ -335,6 +335,87 @@ def test_root_threshold_edit_updates_initial_and_derived_hidden_children():
         "price_threshold"
     ] == pytest.approx(105.0 * (1.0 + expected_distance))
     assert derived_child["reveal_condition_json"]["hold_duration_seconds"] == 5
+
+
+@pytest.mark.regression
+def test_root_strategy_edits_persist_before_publishing_cache_values():
+    manager = _manager()
+    root = _price_order(
+        ROOT,
+        limit_price=100,
+        threshold=80,
+        direction="below",
+    )
+    root.update(
+        target_movement=0.01,
+        target_movement_type=TargetMovementType.PERCENTAGE.value,
+        max_order_replacements=3,
+        current_order_replacement=2,
+    )
+    manager.in_memory_orders[ROOT] = root
+    update_target = Mock(return_value=True)
+    update_limit = Mock(return_value=True)
+    manager._stealth_parent_persistence.update_root_target_movement = (
+        update_target
+    )
+    manager._stealth_parent_persistence.update_root_replacement_limit = (
+        update_limit
+    )
+
+    target = manager.update_root_target_movement(
+        ROOT,
+        target_movement=25.0,
+        target_movement_type=TargetMovementType.ABSOLUTE,
+    )
+    replacement = manager.update_root_replacement_limit(
+        ROOT,
+        max_order_replacements=1,
+    )
+
+    update_target.assert_called_once_with(
+        ROOT,
+        25.0,
+        TargetMovementType.ABSOLUTE.value,
+    )
+    update_limit.assert_called_once_with(ROOT, 1)
+    assert target["target_movement_type"] == TargetMovementType.ABSOLUTE.value
+    assert replacement["max_order_replacements"] == 1
+    assert root["target_movement"] == 25.0
+    assert root["target_movement_type"] == TargetMovementType.ABSOLUTE.value
+    assert root["max_order_replacements"] == 1
+    assert root["current_order_replacement"] == 2
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("operation", ("target", "replacement"))
+def test_child_cannot_edit_root_strategy_definition(operation):
+    manager = _manager()
+    child = _price_order(
+        CHILD,
+        limit_price=90,
+        threshold=80,
+        direction="below",
+        parent_order_id=ROOT,
+    )
+    manager.in_memory_orders[CHILD] = child
+    manager._stealth_parent_persistence.update_root_target_movement = Mock()
+    manager._stealth_parent_persistence.update_root_replacement_limit = Mock()
+
+    with pytest.raises(ValueError, match="original root"):
+        if operation == "target":
+            manager.update_root_target_movement(
+                CHILD,
+                target_movement=0.02,
+                target_movement_type=TargetMovementType.PERCENTAGE,
+            )
+        else:
+            manager.update_root_replacement_limit(
+                CHILD,
+                max_order_replacements=5,
+            )
+
+    manager._stealth_parent_persistence.update_root_target_movement.assert_not_called()
+    manager._stealth_parent_persistence.update_root_replacement_limit.assert_not_called()
 
 
 @pytest.mark.regression

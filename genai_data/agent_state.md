@@ -3,13 +3,12 @@
 ## Status
 
 - Completed implementation objective: modular-monolith checklist item 7,
-  Stage 7.1 truthful operator read projections. One instance-owned operator
-  projection store now reads a detached, manager-owned stealth snapshot
-  enriched through the manager's injected parent persistence boundary rather
-  than maintain a second stealth-order cache in the WebSocket transport.
-  Bootstrap, list, export, catch-up, requested, runtime, and periodic
-  publication share that path, and the composed runtime product catalog
-  replaces per-request `products.json` reads.
+  Stage 7.2 typed operator mutations and atomic strategy maintenance. Every
+  operator mutation and runtime control now crosses `ExecutionCore`; strategy
+  edits are atomically admitted only in `RUNNING`/`PAUSED`; cancel and guarded
+  cleanup retain wind-down semantics; generic parent CRUD is replaced by one
+  root-only replacement-limit command; and the dashboard retains no orderbook,
+  bridge, manager, persistence, or runtime-controller capability.
 - Last updated (ET): 2026-11-29.
 - Completed implementation objective: public market-data Stage 6.3C. When no
   configured public replica supplies usable heartbeat/ticker evidence for more
@@ -67,6 +66,8 @@
   approval, implementation, validation, and closeout across sessions.
 - Stage 7.1 implementation base: local `prod` and `origin/prod` were at
   `f2778c59` when implementation began.
+- Stage 7.2 implementation base: local `prod` and `origin/prod` were at
+  `30823529` when implementation began.
 - Completed implementation objective: Execution Core stage 5.3. Typed
   projection and hook ports are injected into the engine and manager;
   `main.py` composes the existing dashboard publishers and registry
@@ -151,45 +152,44 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: modular-monolith checklist item 7, Stage 7.1 truthful
-  operator read projections.
-- Approved behavior: replace the transport-owned stealth-order cache with one
-  fresh detached manager snapshot; enrich root strategy fields through the
-  manager's injected persistence boundary and one bulk parent read; route
-  bootstrap, list, export, targeted catch-up, requested projections, and the
-  retained periodic safety publication through that same projection; and use
-  the composed runtime product catalog rather than rereading `products.json`
-  for each session.
-- Approved implementation boundary: an instance-owned operator projection
-  store composed by `main.py`; a typed enriched stealth query through
-  `ExecutionCore`, bridge, manager, and the existing database adapter; removal
-  of every dashboard stealth-cache mutation and dashboard parent-enrichment
-  database read; preservation of the current JSON-RPC shapes and transport
-  ordering; complete tests, living documentation, repository-graph
-  reconciliation, and one task-ending single-line commit.
-- Explicit non-goals: no operator mutation, runtime-control, cancellation,
-  cleanup, strategy-edit, WebSocket session/fanout, authentication, UI layout,
-  TypeScript/build-chain, CLI, database-schema, exchange, deployment,
-  bootstrap-script, reset, production-database, or Git-push change. Item 7
-  remains incomplete until later separately reviewed command and transport
-  stages.
-- Accepted behavior details: all hydrated logical stealth rows remain in the
-  backend projection and the supported UI retains its own visibility filtering;
-  the thirty-second task remains as a safety publication cadence but ceases to
-  own state; parent-enrichment failure remains fail-soft over the detached
-  manager snapshot; and projection notifications remain best effort and
-  non-replayable.
-- Approval: the operator approved the reviewed Stage 7.1 recommendation and
-  blast radius on 2026-11-29 after directing that prototype-UI architecture
-  must not define the application boundary.
-- Validation: the complete project gate passed with 1,927 tests, 17 skipped,
+- Completed objective: modular-monolith checklist item 7, Stage 7.2 typed
+  operator-command migration and generic parent-CRUD removal.
+- Approved behavior: every operator mutation and runtime lifecycle operation
+  reaches one explicit typed `ExecutionCore` method; originating work remains
+  `RUNNING`-only; root strategy maintenance is atomically admitted in
+  `RUNNING`/`PAUSED`; cancel and guarded cleanup remain wind-down work through
+  `DRAINING`; and shutdown drain-thread ownership belongs to
+  `RuntimeController`.
+- Approved strategy contract: original roots own strategy definitions while
+  children remain independent execution units. Target and replacement-limit
+  changes affect future planning only and never rewrite committed children,
+  fills, or the current replacement count. Root price-condition edits continue
+  to materialize eligible hidden/pending child thresholds under deterministic
+  locks.
+- Approved protocol break: remove `v1.strategy.update_parent` without an alias
+  and expose only `v1.strategy.update_replacement_limit`; no size, price,
+  status, or replacement-counter CRUD remains.
+- Approved implementation boundary: dashboard parsing/serialization and
+  projection ordering remain intact, while bridge/manager/persistence/runtime
+  reach-through is removed; existing manager ports and the explicit-client
+  adapter own persistence; both item-7 reverse imports and the obsolete
+  dashboard CRUD helper are deleted.
+- Explicit non-goals: no WebSocket session/fanout ownership, authentication,
+  UI redesign, TypeScript/build-chain, CLI, database schema/data migration,
+  exchange behavior, deployment, production-database, or Git-push change. The
+  known pre-reveal cancel/parent-projection hazard remains separately tracked.
+- Approval: the operator approved the reviewed Stage 7.2 recommendation,
+  focused blast radius, clean protocol break, and atomic maintenance guard on
+  2026-11-29.
+- Validation: the complete project gate passed with 1,949 tests, 17 skipped,
   and 11 external tests deselected. Repository-graph build/check passed with
-  205 semantic records and no mismatch. Python compilation and final diff
-  whitespace checks passed. No new frozen dependency or capability debt was
-  accepted.
-- Next gate: separately review Stage 7.2 typed operator-command migration and
-  removal of generic parent CRUD. Stage 7.3 transport ownership and Stage 7.4
-  item closeout remain later gates; no later stage is approved by this state.
+  206 semantic records and no mismatch. Changed-Python compilation, executable
+  schema parsing, and final diff whitespace checks passed. No new frozen
+  dependency or capability debt was accepted; both item-7 reverse imports were
+  retired.
+- Next gate: separately review Stage 7.3 instance-owned operator transport.
+  Stage 7.4 item closeout remains later; no later stage is approved by this
+  state.
 
 ## Completed Automation Checklist
 
@@ -349,10 +349,11 @@ are complete and validated.
    longer owns or mutates a competing stealth cache, and all read/publication
    paths share the composed runtime catalog and projection owner. The approved
    console Stage 1 framing and Stage 2A complete bidirectional
-   schema/producer-validation foundation remain present. Stage 7.2 typed
-   command migration and generic parent-CRUD removal, Stage 7.3 instance-owned
-   transport, and Stage 7.4 closeout remain separately gated, so the modular
-   boundary item is not complete.
+   schema/producer-validation foundation remain present. Stage 7.2 is complete:
+   every mutation/control crosses `ExecutionCore`, the maintenance/wind-down
+   guards are atomic, generic parent CRUD is removed, and item-7 import debt is
+   empty. Stage 7.3 instance-owned transport and Stage 7.4 closeout remain
+   separately gated, so the modular boundary item is not complete.
 8. Isolate reconciliation and historical auditing behind injected readers and
    explicit repair commands.
 9. Reassess process boundaries and durable messaging only after the in-process

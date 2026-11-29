@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Stage 1, Stage 2A, and outbound bootstrap notification barrier approved 2026-11-27 |
+| Operator approval | Stage 1, Stage 2A, outbound bootstrap notification barrier, and Stage 7.2 clean command-contract break approved through 2026-11-29 |
 | Checklist or objective | Normalize the operator transport and complete its bidirectional schema before TypeScript generation |
 | Last evidence review | 2026-11-29, current worktree |
-| Implementation | Stage 1 framing, Stage 2A bidirectional contracts and producer validation, response-first bootstrap notification gating, catch-up, and Stage 7.1 truthful read projections implemented |
+| Implementation | Stage 1 framing, Stage 2A bidirectional contracts and producer validation, response-first bootstrap notification gating/catch-up, Stage 7.1 truthful reads, and Stage 7.2 typed mutations implemented |
 
 ## Decision
 
@@ -29,7 +29,7 @@ supplied create `client_order_id` retain their own contracts.
 | Decode, inbound validation, method-correlated result validation, and framing | `operator_api/protocol.py` |
 | Explicit application dispatch and projection publication | `dashboard_server.py` |
 | Bounded operator state and fresh stealth/metrics reads | `operator_projection.py` |
-| Atomic originating-command admission | `ExecutionCore` |
+| Atomic originating, maintenance, and wind-down command guards | `ExecutionCore` and `RuntimeController` |
 | Lifecycle/persistence/exchange truth | Existing engine, manager, bridge, and persistence owners |
 | Browser correlation and presentation | Current retained pages; future unified console |
 
@@ -104,9 +104,18 @@ been selected or proven compatible yet. The living human-readable table is in
 `API_REFERENCE.md`.
 
 The originating set remains exactly single create, span create, import,
-Rehide, manual reprice, and move-revealed. This stage does not silently move
-the other retained dashboard mutations through `ExecutionCore`; that is
-separate modular-boundary work requiring its own review.
+Rehide, manual reprice, and move-revealed. Stage 7.2 moves every other retained
+mutation through explicit typed `ExecutionCore` commands without redefining
+that originating set. Price-condition, root-target, and root-replacement-limit
+edits are post-bootstrap maintenance accepted in `RUNNING` or `PAUSED`;
+managed cancel and guarded cleanup are wind-down work accepted until
+`STOPPED`. Runtime status/control also crosses the facade.
+
+The generic `v1.strategy.update_parent` method is retired without an alias.
+`v1.strategy.update_replacement_limit` exposes only the original root's future
+replacement ceiling; it cannot rewrite size, price, status, or the consumed
+replacement counter. Root target edits likewise affect future planning, while
+price-condition edits retain their existing eligible-child materialization.
 
 Runtime, stealth-order, ticker, and spread publications are server
 notifications and never command responses. Mutation handlers send the
@@ -173,8 +182,8 @@ Not in scope:
 - static asset serving;
 - operator authentication or remote exposure;
 - new order types or strategy-economic changes;
-- full extraction of application command handlers and WebSocket session/fanout
-  ownership from `dashboard_server.py`; or
+- extraction of WebSocket session/fanout ownership from
+  `dashboard_server.py`; or
 - replay/deduplication for generic requests.
 
 ## Acceptance Evidence
@@ -196,9 +205,14 @@ Not in scope:
 - Both retained pages bootstrap, correlate requests, use `client_order_id`, and
   contain no legacy `data.type`/ghost branches.
 - Runtime deployment health uses `v1.runtime.status`.
+- Every mutation and lifecycle control routes through `ExecutionCore`; strategy
+  maintenance is atomically restricted to `RUNNING`/`PAUSED`, while cancel and
+  cleanup retain wind-down admission through `DRAINING`.
+- The generic parent CRUD method is absent from enum, schema, and dispatch; the
+  replacement-limit method rejects extra CRUD fields.
 - Backup v2 round-trips `enable_hotpoint_replication`; explicit v1 and
   historical unversioned migration contracts are tested.
-- The complete non-external suite passed on 2026-11-27 with 1,893 tests,
+- The complete non-external suite passed on 2026-11-29 with 1,949 tests,
   17 skipped tests, and 11 external tests deselected. Python compilation,
   schema smoke checks, diff validation, living documentation, and the
   repository graph were reconciled in the same change.

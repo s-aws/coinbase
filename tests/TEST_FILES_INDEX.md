@@ -52,7 +52,7 @@ an explicit user request.
 | [test_stealth_continuous_hold_semantics.py](unit/test_stealth_continuous_hold_semantics.py) | 17 | Behavioral contracts for continuous price/spread reveal holds. |
 | [test_stealth_event_deadline_scheduler.py](unit/test_stealth_event_deadline_scheduler.py) | 21 | Focused tests for the manager/DB/REST-independent scheduler primitive. |
 | [test_stealth_hydration_completion.py](unit/test_stealth_hydration_completion.py) | 3 | Startup must distinguish an empty stealth table from failed hydration. |
-| [test_stealth_order_bridge_scheduler_contract.py](unit/test_stealth_order_bridge_scheduler_contract.py) | 75 | Focused contract tests for the event-driven stealth-order bridge. |
+| [test_stealth_order_bridge_scheduler_contract.py](unit/test_stealth_order_bridge_scheduler_contract.py) | 76 | Focused contract tests for the event-driven stealth-order bridge. |
 | [test_stealth_order_load_all_statuses.py](unit/test_stealth_order_load_all_statuses.py) | 4 | Test for verifying EXECUTED orders are loaded after engine restart. |
 | [test_stealth_order_manager.py](unit/test_stealth_order_manager.py) | 25 | Unit tests for StealthOrderManager. |
 | [test_stealth_order_persistence_adapter.py](unit/test_stealth_order_persistence_adapter.py) | 5 | Contracts for the stealth manager's typed persistence capabilities. |

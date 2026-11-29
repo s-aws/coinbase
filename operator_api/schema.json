@@ -42,7 +42,7 @@
         "v1.stealth.update_price_condition",
         "v1.stealth.clear_all",
         "v1.strategy.update_target",
-        "v1.strategy.update_parent"
+        "v1.strategy.update_replacement_limit"
       ]
     },
     "operatorNotificationMethod": {
@@ -246,7 +246,7 @@
         "v1.stealth.update_price_condition",
         "v1.stealth.clear_all",
         "v1.strategy.update_target",
-        "v1.strategy.update_parent"
+        "v1.strategy.update_replacement_limit"
       ],
       "properties": {
       "v1.session.bootstrap": {"$ref": "#/$defs/emptyParams"},
@@ -329,16 +329,12 @@
         },
         "additionalProperties": false
       },
-      "v1.strategy.update_parent": {
+      "v1.strategy.update_replacement_limit": {
         "type": "object",
-        "required": ["client_order_id", "size", "price", "max_order_replacement", "status"],
+        "required": ["parent_client_order_id", "max_order_replacements"],
         "properties": {
-          "client_order_id": {"$ref": "#/$defs/clientOrderId"},
-          "size": {"type": "number", "minimum": 0},
-          "price": {"type": "number", "minimum": 0},
-          "target_movement": {"type": ["number", "null"], "minimum": 0},
-          "max_order_replacement": {"type": "integer", "minimum": 0},
-          "status": {"type": "string", "minLength": 1}
+          "parent_client_order_id": {"$ref": "#/$defs/clientOrderId"},
+          "max_order_replacements": {"type": "integer", "minimum": 0}
         },
         "additionalProperties": false
       }
@@ -689,53 +685,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "parentOrderRecord": {
-      "type": "object",
-      "required": [
-        "id",
-        "target_movement",
-        "target_movement_type",
-        "max_order_replacement",
-        "current_order_replacement",
-        "client_order_id",
-        "product_id",
-        "side",
-        "size",
-        "price",
-        "status",
-        "parent_client_order_id",
-        "execution_owner_client_order_id",
-        "enable_hotpoint_replication",
-        "auto_placed_by_hotpoint",
-        "externally_created",
-        "created_at"
-      ],
-      "properties": {
-        "id": {"type": "integer"},
-        "client_order_id": {"$ref": "#/$defs/clientOrderId"},
-        "product_id": {"type": "string"},
-        "side": {"$ref": "#/$defs/orderSide"},
-        "size": {"type": "number"},
-        "price": {"type": "number"},
-        "status": {"type": "string"},
-        "target_movement": {"type": ["number", "null"]},
-        "target_movement_type": {
-          "oneOf": [
-            {"$ref": "#/$defs/targetMovementType"},
-            {"type": "null"}
-          ]
-        },
-        "max_order_replacement": {"type": "integer", "minimum": 0},
-        "current_order_replacement": {"type": "integer", "minimum": 0},
-        "parent_client_order_id": {"type": ["string", "null"]},
-        "execution_owner_client_order_id": {"type": ["string", "null"]},
-        "enable_hotpoint_replication": {"type": "boolean"},
-        "auto_placed_by_hotpoint": {"type": "boolean"},
-        "externally_created": {"type": "boolean"},
-        "created_at": {"type": "string"}
-      },
-      "additionalProperties": true
     },
     "importEntryNonObjectFailure": {
       "type": "object",
@@ -1233,18 +1182,17 @@
       },
       "additionalProperties": false
     },
-    "strategyUpdateParentResult": {
+    "strategyUpdateReplacementLimitResult": {
       "type": "object",
-      "required": ["outcome", "client_order_id", "order"],
+      "required": [
+        "outcome",
+        "parent_client_order_id",
+        "max_order_replacements"
+      ],
       "properties": {
         "outcome": {"const": "succeeded"},
-        "client_order_id": {"$ref": "#/$defs/clientOrderId"},
-        "order": {
-          "oneOf": [
-            {"$ref": "#/$defs/parentOrderRecord"},
-            {"type": "null"}
-          ]
-        }
+        "parent_client_order_id": {"$ref": "#/$defs/clientOrderId"},
+        "max_order_replacements": {"type": "integer", "minimum": 0}
       },
       "additionalProperties": false
     },
@@ -1268,7 +1216,7 @@
         "v1.stealth.update_price_condition",
         "v1.stealth.clear_all",
         "v1.strategy.update_target",
-        "v1.strategy.update_parent"
+        "v1.strategy.update_replacement_limit"
       ],
       "properties": {
         "v1.session.bootstrap": {"$ref": "#/$defs/sessionBootstrapResult"},
@@ -1288,7 +1236,7 @@
         "v1.stealth.update_price_condition": {"$ref": "#/$defs/stealthUpdatePriceConditionResult"},
         "v1.stealth.clear_all": {"$ref": "#/$defs/stealthClearAllResult"},
         "v1.strategy.update_target": {"$ref": "#/$defs/strategyUpdateTargetResult"},
-        "v1.strategy.update_parent": {"$ref": "#/$defs/strategyUpdateParentResult"}
+        "v1.strategy.update_replacement_limit": {"$ref": "#/$defs/strategyUpdateReplacementLimitResult"}
       },
       "additionalProperties": false
     },

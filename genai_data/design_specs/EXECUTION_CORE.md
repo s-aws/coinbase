@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5, 5.5, and 5.6 approved 2026-11-29 |
-| Checklist or objective | Modular-monolith boundary checklist item 5 |
-| Last evidence review | 2026-11-29, Stage 5.6 compatibility routing, composition, admission behavior, retained request/response shaping, dependency boundary, and stale manual consumers reviewed against source and tests |
-| Implementation | Stages 5.1-5.6 implemented; incomplete partial-fill strategy retired; durable terminal-follow-up checkpoint implemented separately; checklist item 5 complete |
+| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5, 5.5, 5.6, 7.1, and 7.2 approved 2026-11-29 |
+| Checklist or objective | Modular-monolith boundary checklist item 5 plus item-7 read and command slices |
+| Last evidence review | 2026-11-29, Stage 7.2 operator mutation routing, lifecycle guards, root strategy authority, persistence boundary, protocol break, and tests reviewed against the current worktree |
+| Implementation | Stages 5.1-5.6 and 7.1-7.2 implemented; checklist item 5 complete; item 7 remains open for transport ownership and closeout |
 
 > This spec records the implemented item-5 design. Current behavior is
 > established only by the implementation mapping and tests below. The
@@ -1000,11 +1000,63 @@ fanout, and all mutation behavior remain unchanged. The retained HTML pages
 are feature inventory for the planned redesign, not architectural authority.
 In particular, this stage does not endorse or preserve generic parent CRUD.
 
-Stage 7.1 does not complete checklist item 7. Typed command migration, removal
-of generic parent update behavior, and instance-owned WebSocket transport are
-separate Stages 7.2 and 7.3. The two item-7 persistence import debts therefore
-remain frozen until those mutation handlers move behind explicit application
-commands.
+At the Stage 7.1 checkpoint, typed command migration, removal of generic parent
+update behavior, and instance-owned WebSocket transport remained separate
+Stages 7.2 and 7.3. Stage 7.2 now completes the command migration described
+below; transport instance ownership remains Stage 7.3.
+
+## Stage 7.2 - Typed Operator Mutations and Atomic Maintenance
+
+Stage 7.2 is implemented as the approved operator-command boundary:
+
+- `dashboard_server.py` retains JSON-RPC parsing, response shaping, and
+  publication requests, but every mutation and runtime lifecycle action calls
+  one explicit typed `ExecutionCore` method. The transport receives no
+  orderbook, bridge, manager, persistence, or `RuntimeController` capability.
+- The six existing originating methods remain under the atomic
+  `application_command` guard and require `RUNNING`.
+- Price-condition, original-root target, and original-root replacement-limit
+  edits use `application_maintenance`. The state decision and in-flight
+  registration share the runtime state lock; only `RUNNING` and `PAUSED` are
+  accepted. A shutdown either drains an already-registered edit or rejects an
+  edit that did not start.
+- Managed cancel and guarded settled-state cleanup use
+  `application_wind_down`. They retain wind-down availability through
+  `DRAINING`, reject after `STOPPED`, and continue to treat exchange
+  cancellation acceptance as pending rather than terminal truth.
+- Runtime status, pause, resume, and shutdown also route through
+  `ExecutionCore`. `RuntimeController` owns the non-daemon drain thread and the
+  synchronous fallback if worker startup fails.
+- Root strategy definitions remain owned by the original root. Target and
+  replacement-limit edits affect future planning only: they do not rewrite
+  committed children or fills, and changing the maximum never changes
+  `current_order_replacement`. Price-condition edits continue to materialize
+  the root condition onto eligible hidden/pending children under deterministic
+  per-order action locks.
+- Generic `v1.strategy.update_parent` is removed as a clean protocol break with
+  no alias. Its only retained feature becomes the narrow
+  `v1.strategy.update_replacement_limit` contract; size, limit-price, status,
+  and replacement-counter CRUD are not exposed.
+- Persistence remains on the existing manager-owned ports and concrete
+  explicit-client adapter. Root-only SQL predicates prevent child strategy
+  writes, and persistence succeeds before the manager cache changes.
+- Guarded cleanup cancels active local strategies first and deletes only after
+  both local and durable unresolved-exposure checks pass. There is no global
+  kill switch and no database migration or existing-data rewrite.
+- The retained manager prototype receives only the minimum wire adaptation for
+  the new replacement-limit method. UI redesign, authentication, CLI,
+  TypeScript/build-chain work, deployment changes, and WebSocket
+  session/fanout ownership remain outside this stage.
+
+The known pre-reveal cancel/parent-projection hazard is not hidden inside this
+boundary change; it remains a separately tracked cancellation issue. Stage 7.2
+retires both item-7 persistence import debts and deletes the obsolete dashboard
+CRUD repository, but checklist item 7 remains open for Stage 7.3 transport
+instance ownership and Stage 7.4 closeout.
+
+Validation evidence: the complete local non-external gate passed 1,949 tests
+with 17 skipped and 11 external tests deselected. The cancellation publication,
+pipeline, and recovery stress regressions passed inside that gate.
 
 Relevant current navigation:
 

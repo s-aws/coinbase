@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -85,26 +85,3 @@ def test_pending_move_configuration_is_normalized_before_db_write():
         create_pending.call_args.kwargs["new_order_details"]["price"]
         == 105.0
     )
-
-
-def test_dashboard_parent_update_normalizes_before_repository_write():
-    import database.order_dashboard_helpers as helpers
-
-    db = MagicMock()
-    db.execute_update.return_value = 1
-    with patch.object(
-             helpers,
-             "get_parent_order",
-             return_value={"product_id": "TEST-USD", "side": "SELL"},
-         ), \
-         patch("database.database.PostgresDB", return_value=db):
-        result = helpers.update_parent_order(
-            "parent-id",
-            {"price": 101.9},
-            metadata_reader=lambda _product_id: {"price_increment": "5"},
-        )
-
-    assert result is True
-    query, params = db.execute_update.call_args.args
-    assert "price = %s" in query
-    assert params[0] == 105.0

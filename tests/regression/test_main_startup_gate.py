@@ -257,11 +257,6 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
     periodic.start.side_effect = lambda: events.append("periodic_started")
     monkeypatch.setattr(
         main,
-        "set_stealth_order_bridge",
-        lambda _bridge: events.append("bridge_published"),
-    )
-    monkeypatch.setattr(
-        main,
         "_install_shutdown_signal_handlers",
         lambda _controller: events.append("signals_installed"),
     )
@@ -304,7 +299,6 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
 
     assert events == [
         "signals_installed",
-        "bridge_published",
         "bridge_hydrated",
         "dashboard_exposed",
         "reconciled",
@@ -351,7 +345,6 @@ def test_admin_pause_during_reconciliation_survives_readiness(monkeypatch) -> No
     engine = Mock(name="engine")
     public_market_data = Mock(name="public_market_data")
 
-    monkeypatch.setattr(main, "set_stealth_order_bridge", Mock())
     monkeypatch.setattr(main, "start_dashboard_server", Mock())
     monkeypatch.setattr(main, "_install_shutdown_signal_handlers", Mock())
     monkeypatch.setattr(
@@ -394,7 +387,6 @@ def test_startup_failure_drains_every_started_component(monkeypatch) -> None:
     bridge.stop.side_effect = lambda: stop_order.append("stealth_bridge")
     engine.stop.side_effect = lambda: stop_order.append("order_engine")
 
-    monkeypatch.setattr(main, "set_stealth_order_bridge", Mock())
     monkeypatch.setattr(main, "start_dashboard_server", Mock())
     monkeypatch.setattr(main, "_install_shutdown_signal_handlers", Mock())
     monkeypatch.setattr(
@@ -439,7 +431,6 @@ def test_hydration_failure_never_exposes_dashboard_or_later_stages(
     reconcile = Mock(name="run_startup_reconciliation")
     periodic_factory = Mock(name="PeriodicReconciler")
 
-    monkeypatch.setattr(main, "set_stealth_order_bridge", Mock())
     monkeypatch.setattr(main, "start_dashboard_server", dashboard)
     monkeypatch.setattr(main, "_install_shutdown_signal_handlers", Mock())
     monkeypatch.setattr(main, "run_startup_reconciliation", reconcile)
@@ -475,7 +466,6 @@ def test_background_thread_start_failure_never_publishes_readiness(
     public_market_data = Mock(name="public_market_data")
     periodic = Mock(name="periodic")
 
-    monkeypatch.setattr(main, "set_stealth_order_bridge", Mock())
     monkeypatch.setattr(main, "start_dashboard_server", Mock())
     monkeypatch.setattr(main, "_install_shutdown_signal_handlers", Mock())
     monkeypatch.setattr(
@@ -549,7 +539,6 @@ def test_startup_exception_finishes_drain_even_if_state_is_already_draining(
     engine = Mock(name="engine")
     public_market_data = Mock(name="public_market_data")
 
-    monkeypatch.setattr(main, "set_stealth_order_bridge", Mock())
     monkeypatch.setattr(main, "start_dashboard_server", Mock())
     monkeypatch.setattr(main, "_install_shutdown_signal_handlers", Mock())
     monkeypatch.setattr(

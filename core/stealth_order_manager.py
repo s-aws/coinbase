@@ -512,11 +512,78 @@ class StealthOrderManager:
             order_references = dict(self.in_memory_orders)
         return deepcopy(order_references)
 
+    def snapshot_stealth_order(
+        self,
+        stealth_order_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Return one caller-owned logical-order snapshot from the cache."""
+
+        with self._get_orders_cache_lock():
+            order = self.in_memory_orders.get(stealth_order_id)
+            return deepcopy(order) if order is not None else None
+
     def clear_in_memory_orders(self) -> None:
         """Clear the structural order cache under its dedicated short lock."""
 
         with self._get_orders_cache_lock():
             self.in_memory_orders.clear()
+
+    def clear_settled_stealth_orders(
+        self,
+        *,
+        cancel_failures: int = 0,
+    ) -> Dict[str, Any]:
+        """Delete settled durable state and then publish an empty cache.
+
+        The creation lock makes the final in-memory eligibility check,
+        persistence guard, and cache publication one manager-owned strategy
+        boundary.  PostgreSQL repeats the unresolved-exposure check under its
+        table lock; local terminal status alone is never deletion authority.
+        """
+
+        with self._get_creation_lock():
+            current = self.snapshot_stealth_orders()
+            exchange_cancel_pending = any(
+                self.has_unresolved_exchange_exposure(order)
+                for order in current.values()
+            )
+            terminal_statuses = {
+                StealthOrderStatus.CANCELLED.value,
+                StealthOrderStatus.EXECUTED.value,
+                StealthOrderStatus.ERROR.value,
+            }
+            active = any(
+                order.get("status") not in terminal_statuses
+                for order in current.values()
+            )
+            if cancel_failures or exchange_cancel_pending or active:
+                return {
+                    "success": False,
+                    "blocked": True,
+                    "rows_deleted": 0,
+                    "exchange_cancel_pending": exchange_cancel_pending,
+                    "error": (
+                        "Resolve outstanding cancellations, then retry "
+                        "Clear All."
+                    ),
+                }
+
+            result = dict(
+                self._stealth_order_persistence
+                .clear_settled_stealth_orders()
+            )
+            result.setdefault("blocked", False)
+            result.setdefault(
+                "exchange_cancel_pending",
+                exchange_cancel_pending,
+            )
+            if not result.get("success"):
+                return result
+
+            with self._get_orders_cache_lock():
+                self.in_memory_orders.clear()
+                self._placed_order_index.clear()
+            return result
 
     # ------------------------------------------------------------------
     # Mutation claim API
@@ -997,6 +1064,22 @@ class StealthOrderManager:
                 and order.get("status") in editable_statuses
             ]
         return tuple(sorted({str(root_stealth_order_id), *child_ids}))
+
+    @staticmethod
+    def has_unresolved_exchange_exposure(order: Mapping[str, Any]) -> bool:
+        """Return whether local evidence still permits live exchange risk."""
+
+        state = order.get("anchor_repricing_state_json") or {}
+        return bool(
+            isinstance(state, Mapping)
+            and (
+                isinstance(state.get("pending_rearm"), Mapping)
+                or state.get("active_placement_client_order_id")
+                or state.get("active_exchange_order_id")
+            )
+            or safe_float(order.get("revealed_size"), default=0.0)
+            > safe_float(order.get("executed_size"), default=0.0)
+        )
 
     @staticmethod
     def is_operator_cancel_requested(order: Mapping[str, Any]) -> bool:
@@ -6748,12 +6831,8 @@ class StealthOrderManager:
         )
         pending_rearm = anchor_state.get("pending_rearm")
         has_live_exposure = bool(
-            isinstance(pending_rearm, Mapping)
-            or anchor_state.get("active_placement_client_order_id")
-            or anchor_state.get("active_exchange_order_id")
+            self.has_unresolved_exchange_exposure(order)
             or order.get("status") == StealthOrderStatus.REVEALED.value
-            or safe_float(order.get("revealed_size"), default=0.0)
-            > safe_float(order.get("executed_size"), default=0.0)
         )
         if order.get("status") == StealthOrderStatus.EXECUTED.value and not has_live_exposure:
             return False
@@ -7134,30 +7213,96 @@ class StealthOrderManager:
             )
         return enriched
     
-    def sync_target_movement_to_cache(self, stealth_order_id: str, target_movement: float, target_movement_type: str) -> bool:
-        """Sync target_movement changes to in-memory cache.
-        
-        Called after target_movement is updated in the database (order_parent table).
-        Updates the in-memory cache immediately so UI gets fresh data.
-        
-        Args:
-            stealth_order_id: The stealth order to update
-            target_movement: New target movement value
-            target_movement_type: New target movement type ('P' or 'A')
-            
-        Returns:
-            True if successful, False if order not found in cache
-        """
-        order = self.in_memory_orders.get(stealth_order_id)
-        if not order:
-            return False
-        
-        order['target_movement'] = target_movement
-        order['target_movement_type'] = target_movement_type
-        order['updated_at'] = datetime.utcnow()
-        self._notify_schedule_invalidated(stealth_order_id)
+    def update_root_target_movement(
+        self,
+        stealth_order_id: str,
+        *,
+        target_movement: float,
+        target_movement_type: TargetMovementType,
+    ) -> Dict[str, Any]:
+        """Persist and publish one root-owned future profit target."""
 
-        return True
+        if isinstance(target_movement, bool):
+            raise ValueError("target_movement must be a finite non-negative number")
+        movement = float(target_movement)
+        if not math.isfinite(movement) or movement < 0:
+            raise ValueError("target_movement must be a finite non-negative number")
+        if not isinstance(target_movement_type, TargetMovementType):
+            raise TypeError("target_movement_type must be a TargetMovementType")
+
+        with self._get_creation_lock():
+            order = self._get_stealth_order(stealth_order_id)
+            if order is None:
+                raise KeyError(f"Stealth order not found: {stealth_order_id}")
+            if order.get("parent_order_id"):
+                raise ValueError(
+                    "Strategy target updates require the original root "
+                    "client_order_id"
+                )
+            if not self._stealth_parent_persistence.update_root_target_movement(
+                stealth_order_id,
+                movement,
+                target_movement_type.value,
+            ):
+                raise StealthOrderPersistenceError(
+                    "Root target persistence rejected the strategy update: "
+                    f"{stealth_order_id}"
+                )
+
+            order["target_movement"] = movement
+            order["target_movement_type"] = target_movement_type.value
+            order["updated_at"] = datetime.utcnow()
+
+        self._notify_schedule_invalidated(stealth_order_id)
+        return {
+            "parent_client_order_id": stealth_order_id,
+            "target_movement": movement,
+            "target_movement_type": target_movement_type.value,
+        }
+
+    def update_root_replacement_limit(
+        self,
+        stealth_order_id: str,
+        *,
+        max_order_replacements: int,
+    ) -> Dict[str, Any]:
+        """Persist and publish one root-owned future replacement ceiling."""
+
+        if (
+            isinstance(max_order_replacements, bool)
+            or not isinstance(max_order_replacements, int)
+            or max_order_replacements < 0
+        ):
+            raise ValueError(
+                "max_order_replacements must be a non-negative integer"
+            )
+
+        with self._get_creation_lock():
+            order = self._get_stealth_order(stealth_order_id)
+            if order is None:
+                raise KeyError(f"Stealth order not found: {stealth_order_id}")
+            if order.get("parent_order_id"):
+                raise ValueError(
+                    "Replacement-limit updates require the original root "
+                    "client_order_id"
+                )
+            if not self._stealth_parent_persistence.update_root_replacement_limit(
+                stealth_order_id,
+                max_order_replacements,
+            ):
+                raise StealthOrderPersistenceError(
+                    "Root replacement-limit persistence rejected the strategy "
+                    f"update: {stealth_order_id}"
+                )
+
+            order["max_order_replacements"] = max_order_replacements
+            order["updated_at"] = datetime.utcnow()
+
+        self._notify_schedule_invalidated(stealth_order_id)
+        return {
+            "parent_client_order_id": stealth_order_id,
+            "max_order_replacements": max_order_replacements,
+        }
 
     def _persist_price_condition_for_order(
         self,
@@ -7234,10 +7379,27 @@ class StealthOrderManager:
     ) -> bool:
         """Serialize a root strategy edit against child creation."""
 
+        if isinstance(price_threshold, bool):
+            raise ValueError("price_threshold must be finite and positive")
+        threshold = float(price_threshold)
+        if not math.isfinite(threshold) or threshold <= 0:
+            raise ValueError("price_threshold must be finite and positive")
+        if (
+            hold_duration_seconds is not None
+            and (
+                isinstance(hold_duration_seconds, bool)
+                or not isinstance(hold_duration_seconds, int)
+                or hold_duration_seconds < 0
+            )
+        ):
+            raise ValueError(
+                "hold_duration_seconds must be a non-negative integer or None"
+            )
+
         with self._get_creation_lock():
             return self._update_price_condition_locked(
                 stealth_order_id,
-                price_threshold=price_threshold,
+                price_threshold=threshold,
                 hold_duration_seconds=hold_duration_seconds,
             )
 

@@ -37,6 +37,7 @@ from core.enums import (
     StealthSpanResultStatus,
     StealthOrderStatus,
     StealthWakePurpose,
+    TargetMovementType,
     TickerPublicationDisposition,
 )
 from core.execution_ports import SpanParentOrderReader
@@ -1622,7 +1623,7 @@ class StealthOrderBridge:
         *,
         price_threshold: float,
         hold_duration_seconds: Optional[int] = None,
-    ) -> bool:
+    ) -> Dict[str, Dict[str, Any]]:
         """Serialize a root strategy edit across affected execution units."""
 
         affected_snapshot = getattr(
@@ -1637,22 +1638,97 @@ class StealthOrderBridge:
         )
         if not isinstance(affected_ids, (list, tuple, set)) or not affected_ids:
             affected_ids = (str(stealth_order_id),)
-        # This is the only multi-order action-lock acquisition. Sorting makes
-        # the order deterministic if two operator edits race on the same root.
-        with ExitStack() as locks:
-            for affected_id in sorted(set(affected_ids)):
-                locks.enter_context(self._get_order_action_lock(affected_id))
-            updated = self.stealth_manager.update_price_condition(
+        locked_ids = {str(affected_id) for affected_id in affected_ids}
+        while True:
+            # This is the only multi-order action-lock acquisition. Sorting
+            # makes the order deterministic if two operator edits race on the
+            # same root. Child creation takes its new-SID action lock before
+            # the manager creation lock, so retain that order here. Once the
+            # creation lock is held, retry if a child appeared between the
+            # optimistic snapshot and lock acquisition.
+            retry_ids: Optional[set[str]] = None
+            with ExitStack() as locks:
+                for affected_id in sorted(locked_ids):
+                    locks.enter_context(
+                        self._get_order_action_lock(affected_id)
+                    )
+                with self.stealth_manager._get_creation_lock():
+                    current_ids = (
+                        affected_snapshot(stealth_order_id)
+                        if callable(affected_snapshot)
+                        else tuple(locked_ids)
+                    )
+                    current_ids = {
+                        str(affected_id) for affected_id in current_ids
+                    }
+                    if not current_ids.issubset(locked_ids):
+                        retry_ids = locked_ids | current_ids
+                    else:
+                        updated = self.stealth_manager.update_price_condition(
+                            stealth_order_id,
+                            price_threshold=price_threshold,
+                            hold_duration_seconds=hold_duration_seconds,
+                        )
+                        if not updated:
+                            if (
+                                self.stealth_manager.snapshot_stealth_order(
+                                    stealth_order_id
+                                )
+                                is None
+                            ):
+                                raise KeyError(
+                                    "Stealth order not found: "
+                                    f"{stealth_order_id}"
+                                )
+                            raise ValueError(
+                                "Price condition was not found or is not "
+                                f"editable: {stealth_order_id}"
+                            )
+                        conditions: Dict[str, Dict[str, Any]] = {}
+                        for affected_id in sorted(current_ids or locked_ids):
+                            order = (
+                                self.stealth_manager.snapshot_stealth_order(
+                                    affected_id
+                                )
+                            )
+                            if order is None:
+                                continue
+                            conditions[affected_id] = dict(
+                                order.get("reveal_condition_json") or {}
+                            )
+                        return conditions
+            if retry_ids is not None:
+                locked_ids = retry_ids
+
+    def update_root_target_movement(
+        self,
+        stealth_order_id: str,
+        *,
+        target_movement: float,
+        target_movement_type: TargetMovementType,
+    ) -> Dict[str, Any]:
+        """Serialize one root-owned target edit with lifecycle mutations."""
+
+        with self._get_order_action_lock(stealth_order_id):
+            return self.stealth_manager.update_root_target_movement(
                 stealth_order_id,
-                price_threshold=price_threshold,
-                hold_duration_seconds=hold_duration_seconds,
+                target_movement=target_movement,
+                target_movement_type=target_movement_type,
             )
-            if not updated:
-                raise ValueError(
-                    "Price condition was not found or is not editable: "
-                    f"{stealth_order_id}"
-                )
-            return True
+
+    def update_root_replacement_limit(
+        self,
+        stealth_order_id: str,
+        *,
+        max_order_replacements: int,
+    ) -> Dict[str, Any]:
+        """Serialize one root-owned replacement-ceiling edit."""
+
+        with self._get_order_action_lock(stealth_order_id):
+            return self.stealth_manager.update_root_replacement_limit(
+                stealth_order_id,
+                max_order_replacements=max_order_replacements,
+            )
 
     def publish_ticker_update(
         self,
@@ -2608,6 +2684,89 @@ class StealthOrderBridge:
             return self.stealth_manager.cancel_stealth_order(
                 stealth_order_id, reason, cancel_exchange=cancel_exchange
             )
+
+    def cancel_stealth_order_for_operator(
+        self,
+        stealth_order_id: str,
+        reason: str = "User cancelled",
+    ) -> Dict[str, Any]:
+        """Return committed local cancellation truth and exposure evidence."""
+
+        if not isinstance(stealth_order_id, str) or not stealth_order_id.strip():
+            raise ValueError("A non-empty client_order_id is required")
+        with self._get_order_action_lock(stealth_order_id):
+            accepted = self.stealth_manager.cancel_stealth_order(
+                stealth_order_id,
+                reason,
+            )
+            order = self.stealth_manager.snapshot_stealth_order(
+                stealth_order_id
+            )
+        pending = bool(
+            order is not None
+            and self.stealth_manager.has_unresolved_exchange_exposure(order)
+        )
+        message = (
+            "Automation stopped; exchange cancellation pending confirmation."
+            if accepted and pending
+            else "Order cancelled; automation stopped."
+            if accepted
+            else (
+                "Cancellation could not be completed; review the order's "
+                "current state."
+            )
+        )
+        result = {
+            "client_order_id": stealth_order_id,
+            "accepted": bool(accepted),
+            "exchange_cancel_pending": pending,
+            "order": order,
+            "message": message,
+        }
+        if not accepted:
+            result["error"] = (order or {}).get("failure_reason") or message
+        return result
+
+    def clear_all_stealth_orders(self) -> Dict[str, Any]:
+        """Stop active automation, then clear only fully settled state."""
+
+        cancelled_in_memory = 0
+        cancel_failures = 0
+        terminal_statuses = {
+            StealthOrderStatus.CANCELLED.value,
+            StealthOrderStatus.EXECUTED.value,
+            StealthOrderStatus.ERROR.value,
+        }
+        for stealth_order_id, order in self.get_stealth_orders().items():
+            if (
+                order.get("status") in terminal_statuses
+                and not self.stealth_manager.has_unresolved_exchange_exposure(
+                    order
+                )
+            ):
+                continue
+            try:
+                outcome = self.cancel_stealth_order_for_operator(
+                    stealth_order_id,
+                    "Clear All Orders (operator RPC)",
+                )
+                if outcome["accepted"]:
+                    cancelled_in_memory += 1
+                else:
+                    cancel_failures += 1
+            except Exception:
+                cancel_failures += 1
+                logger.exception(
+                    "Clear All failed to cancel %s",
+                    stealth_order_id,
+                )
+
+        result = self.stealth_manager.clear_settled_stealth_orders(
+            cancel_failures=cancel_failures,
+        )
+        result["in_memory_cancelled"] = cancelled_in_memory
+        result["in_memory_cancel_failures"] = cancel_failures
+        return result
     
     # ===================== PRIVATE METHODS =====================
     

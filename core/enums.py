@@ -771,7 +771,9 @@ class OperatorRpcMethod(str, Enum):
     STEALTH_UPDATE_PRICE_CONDITION = "v1.stealth.update_price_condition"
     STEALTH_CLEAR_ALL = "v1.stealth.clear_all"
     STRATEGY_UPDATE_TARGET = "v1.strategy.update_target"
-    STRATEGY_UPDATE_PARENT = "v1.strategy.update_parent"
+    STRATEGY_UPDATE_REPLACEMENT_LIMIT = (
+        "v1.strategy.update_replacement_limit"
+    )
 
 
 class OperatorNotificationMethod(str, Enum):

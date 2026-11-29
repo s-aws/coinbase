@@ -10,7 +10,6 @@ trading runtime. Browser endpoints remain documented in
 """
 import asyncio
 import json
-from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -22,11 +21,6 @@ from websockets.server import WebSocketServerProtocol
 DASHBOARD_SERVER_HOST = "localhost"
 DASHBOARD_SERVER_PORT = 8765
 DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS = 0.25
-
-# Transitional transport adapters installed explicitly by the process
-# composition root. Item 7 will replace these globals with an application
-# command/query facade; they must never construct their own runtime resources.
-ORDERBOOK = None
 
 # Use custom logging service
 from logging_service import get_logger
@@ -47,22 +41,20 @@ from core.enums import (
     TargetMovementType,
 )
 from core.execution_core import (
+    CancelStealthOrderRequest,
     CreateStealthOrderRequest,
     CreateStealthOrderSpanRequest,
     ExecutionCore,
     ImportStealthOrdersRequest,
     MoveRevealedStealthOrderRequest,
-    OriginatingCommandResult,
     RehideStealthOrderRequest,
     RepriceStealthOrderRequest,
+    ShutdownRuntimeRequest,
+    UpdatePriceConditionRequest,
+    UpdateRootReplacementLimitRequest,
+    UpdateRootTargetRequest,
 )
 from core.models import RepricingPolicy
-from core.exceptions import OrderCreationError
-from core.runtime_controller import (
-    get_runtime_controller,
-    validate_drain_timeout_seconds,
-)
-from calculation.formatter import safe_float
 from operator_api.protocol import (
     STEALTH_EXPORT_SCHEMA,
     STEALTH_EXPORT_VERSION,
@@ -74,19 +66,6 @@ from operator_api.protocol import (
     encode_success,
 )
 from operator_projection import OperatorProjectionStore
-
-# RPC methods that *originate* new work and therefore must route through an
-# explicit ``ExecutionCore`` command. Cancellations, queries, and admin commands
-# are intentionally excluded so the engine remains controllable and existing
-# positions can be wound down while paused or draining.
-_ORIGINATING_METHODS = frozenset({
-    OperatorRpcMethod.STEALTH_CREATE,
-    OperatorRpcMethod.STEALTH_CREATE_SPAN,
-    OperatorRpcMethod.STEALTH_REPRICE_NOW,
-    OperatorRpcMethod.STEALTH_REHIDE,
-    OperatorRpcMethod.STEALTH_MOVE_REVEALED,
-    OperatorRpcMethod.STEALTH_IMPORT,
-})
 
 # Stealth-order statuses considered "active" for export. Derived from the
 # canonical StealthOrderStatus enum by excluding terminal states (EXECUTED,
@@ -153,35 +132,28 @@ _pending_ticker_updates: Dict[str, Dict[str, Any]] = {}
 # Event loop reference (set when server starts)
 server_event_loop = None
 
-# Stealth order bridge reference (set during integration)
-stealth_order_bridge = None
 EXECUTION_CORE: Optional[ExecutionCore] = None
 
 
 def configure_runtime_dependencies(
     *,
-    orderbook: Any,
     execution_core: ExecutionCore,
     operator_projection: OperatorProjectionStore,
     state_publish_interval_seconds: float,
 ) -> None:
     """Install the live adapters owned and constructed by ``main.py``."""
 
-    if orderbook is None:
-        raise ValueError("orderbook is required")
     if execution_core is None:
         raise ValueError("execution_core is required")
     if operator_projection is None:
         raise ValueError("operator_projection is required")
     interval = max(0.01, float(state_publish_interval_seconds))
 
-    global ORDERBOOK
     global DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS
     global EXECUTION_CORE
     global OPERATOR_PROJECTION
     EXECUTION_CORE = execution_core
     OPERATOR_PROJECTION = operator_projection
-    ORDERBOOK = orderbook
     DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS = interval
 
 
@@ -191,14 +163,6 @@ def _require_operator_projection() -> OperatorProjectionStore:
     if OPERATOR_PROJECTION is None:
         raise RuntimeError("Operator projection is not initialized")
     return OPERATOR_PROJECTION
-
-
-def _product_metadata_reader(product_id: str) -> Dict[str, Any]:
-    """Read metadata through the explicitly installed runtime orderbook."""
-
-    if ORDERBOOK is None:
-        return {}
-    return ORDERBOOK.get_product_metadata(product_id)
 
 
 def _build_market_metrics_payload() -> Dict[str, Any]:
@@ -235,17 +199,17 @@ def _load_products_payload() -> Dict[str, Any]:
 
 
 def _runtime_status_payload() -> Dict[str, Any]:
-    """Return the authoritative RuntimeController status projection."""
+    """Return the application boundary's authoritative runtime projection."""
 
-    controller = get_runtime_controller()
+    status = _require_execution_core().runtime_status()
     return {
-        "engine_state": controller.state.value,
-        "is_admitting": controller.is_admitting(),
-        "is_stopping": controller.is_stopping(),
-        "startup_pause_pending": controller.startup_pause_pending(),
-        "inflight": controller.inflight_snapshot(),
-        "total_inflight": controller.total_inflight(),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "engine_state": status.state.value,
+        "is_admitting": status.is_admitting,
+        "is_stopping": status.is_stopping,
+        "startup_pause_pending": status.startup_pause_pending,
+        "inflight": dict(status.inflight),
+        "total_inflight": status.total_inflight,
+        "timestamp": status.captured_at.isoformat(),
     }
 
 
@@ -448,46 +412,6 @@ async def broadcast_state(websocket: WebSocketServerProtocol = None):
         await _async_broadcast_state()
 
 
-def _stealth_exchange_cancel_pending(order: Dict[str, Any]) -> bool:
-    """Exposure remains unresolved even when local automation has stopped."""
-    state = order.get("anchor_repricing_state_json") or {}
-    return bool(
-        isinstance(state.get("pending_rearm"), dict)
-        or state.get("active_placement_client_order_id")
-        or state.get("active_exchange_order_id")
-        or safe_float(order.get("revealed_size"), default=0.0)
-        > safe_float(order.get("executed_size"), default=0.0)
-    )
-
-
-def _cancel_managed_stealth_order(client_order_id: str, reason: str) -> Dict[str, Any]:
-    """Return committed local truth, never treating REST acceptance as final."""
-    if not isinstance(client_order_id, str) or not client_order_id.strip():
-        raise ValueError("A non-empty client_order_id is required")
-    if stealth_order_bridge is None:
-        raise RuntimeError("Stealth order system not initialized")
-    with stealth_order_bridge._get_order_action_lock(client_order_id):
-        accepted = stealth_order_bridge.cancel_stealth_order(client_order_id, reason)
-        current = stealth_order_bridge.stealth_manager._get_stealth_order(client_order_id)
-        order = deepcopy(current) if current is not None else None
-    pending = _stealth_exchange_cancel_pending(order) if order is not None else False
-    response = {
-        "client_order_id": client_order_id,
-        "accepted": bool(accepted),
-        "exchange_cancel_pending": pending,
-        "order": order,
-        "message": (
-            "Automation stopped; exchange cancellation pending confirmation."
-            if accepted and pending else
-            "Order cancelled; automation stopped." if accepted else
-            "Cancellation could not be completed; review the order's current state."
-        ),
-    }
-    if not accepted:
-        response["error"] = (order or {}).get("failure_reason") or response["message"]
-    return response
-
-
 def _create_stealth_order_request(
     order: Dict[str, Any],
     *,
@@ -534,8 +458,8 @@ def _create_stealth_order_request(
     )
 
 
-def _admitted_value(outcome: OriginatingCommandResult[Any]) -> Any:
-    """Return an admitted value or raise a structured application error."""
+def _admitted_value(outcome: Any) -> Any:
+    """Return a guarded value or raise a structured lifecycle error."""
 
     rejection = outcome.rejection
     if rejection is None:
@@ -543,8 +467,13 @@ def _admitted_value(outcome: OriginatingCommandResult[Any]) -> Any:
 
     if rejection.state is EngineState.STARTING:
         rejection_message = (
-            "Engine startup is still completing; new orders are not "
-            "being accepted yet."
+            "Engine startup is still completing; this command is not "
+            "accepted yet."
+        )
+    elif rejection.state in {EngineState.DRAINING, EngineState.STOPPED}:
+        rejection_message = (
+            f"Engine is {rejection.state.value}; shutdown has closed this "
+            "command boundary."
         )
     else:
         rejection_message = (
@@ -671,17 +600,6 @@ def _require_execution_core() -> ExecutionCore:
     return EXECUTION_CORE
 
 
-def _require_stealth_bridge():
-    if stealth_order_bridge is None:
-        raise _rpc_application_error(
-            "Stealth order system is not initialized",
-            reason=OperatorErrorReason.UNAVAILABLE,
-            code=OperatorRpcErrorCode.APPLICATION_FAILED,
-            data={"retryable": True},
-        )
-    return stealth_order_bridge
-
-
 async def _rpc_session_bootstrap(
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
@@ -727,10 +645,10 @@ async def _rpc_runtime_pause(
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     del params
-    controller = get_runtime_controller()
-    changed = controller.request_pause()
+    transition = _require_execution_core().pause_runtime()
+    changed = transition.accepted
     if changed:
-        if controller.state is EngineState.STARTING:
+        if transition.runtime.state is EngineState.STARTING:
             add_log_entry(
                 "WARNING",
                 "Engine pause requested during startup via operator RPC",
@@ -740,8 +658,10 @@ async def _rpc_runtime_pause(
     return _rpc_result(
         {
             "changed": changed,
-            "engine_state": controller.state.value,
-            "startup_pause_pending": controller.startup_pause_pending(),
+            "engine_state": transition.runtime.state.value,
+            "startup_pause_pending": (
+                transition.runtime.startup_pause_pending
+            ),
         },
         broadcast_runtime=True,
     )
@@ -751,15 +671,17 @@ async def _rpc_runtime_resume(
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     del params
-    controller = get_runtime_controller()
-    changed = controller.resume()
+    transition = _require_execution_core().resume_runtime()
+    changed = transition.accepted
     if changed:
         add_log_entry("INFO", "Engine resumed via operator RPC")
     return _rpc_result(
         {
             "changed": changed,
-            "engine_state": controller.state.value,
-            "startup_pause_pending": controller.startup_pause_pending(),
+            "engine_state": transition.runtime.state.value,
+            "startup_pause_pending": (
+                transition.runtime.startup_pause_pending
+            ),
         },
         broadcast_runtime=True,
     )
@@ -768,10 +690,11 @@ async def _rpc_runtime_resume(
 async def _rpc_runtime_shutdown(
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
-    controller = get_runtime_controller()
     try:
-        timeout = validate_drain_timeout_seconds(
-            params.get("timeout_seconds", 30.0)
+        result = _require_execution_core().shutdown_runtime(
+            ShutdownRuntimeRequest(
+                timeout_seconds=params.get("timeout_seconds", 30.0)
+            )
         )
     except ValueError as exc:
         raise _rpc_application_error(
@@ -787,37 +710,16 @@ async def _rpc_runtime_shutdown(
             },
         ) from exc
 
-    state_before = controller.state
-    controller.request_shutdown()
-
-    def _drain_worker() -> None:
-        try:
-            controller.drain_and_stop(timeout_seconds=timeout)
-        except Exception:
-            logger.exception("Drain worker raised")
-
-    try:
-        drain_thread = Thread(
-            target=_drain_worker,
-            daemon=False,
-            name="admin-shutdown-drain",
-        )
-        drain_thread.start()
-    except Exception:
-        logger.exception(
-            "Could not start admin drain worker; draining synchronously"
-        )
-        controller.drain_and_stop(timeout_seconds=timeout)
-
     add_log_entry(
         "WARNING",
-        f"Engine shutdown requested (timeout={timeout}s)",
+        "Engine shutdown requested "
+        f"(timeout={result.timeout_seconds}s)",
     )
     return _rpc_result(
         {
             "accepted": True,
-            "timeout_seconds": timeout,
-            "engine_state_before": state_before.value,
+            "timeout_seconds": result.timeout_seconds,
+            "engine_state_before": result.state_before.value,
         },
         outcome=OperatorOutcome.ACCEPTED_PENDING,
         broadcast_runtime=True,
@@ -1139,10 +1041,15 @@ async def _rpc_stealth_cancel(
 ) -> _RpcDispatchResult:
     client_order_id = params["client_order_id"]
     try:
-        response = _cancel_managed_stealth_order(
-            client_order_id,
-            "user_cancelled",
+        result = _admitted_value(
+            _require_execution_core().cancel_stealth_order(
+                CancelStealthOrderRequest(
+                    client_order_id=client_order_id,
+                )
+            )
         )
+    except OperatorRpcError:
+        raise
     except Exception as exc:
         raise _rpc_application_error(
             str(exc),
@@ -1154,14 +1061,23 @@ async def _rpc_stealth_cancel(
             },
         ) from exc
 
-    order = response.get("order")
+    response = {
+        "client_order_id": result.client_order_id,
+        "accepted": result.accepted,
+        "exchange_cancel_pending": result.exchange_cancel_pending,
+        "order": result.order,
+        "message": result.message,
+    }
+    if result.error is not None:
+        response["error"] = result.error
+    order = response["order"]
     if isinstance(order, dict):
         response["order"] = _normalize_stealth_orders_for_operator({
             client_order_id: order,
         })[client_order_id]
-    if not response["accepted"]:
+    if not result.accepted:
         raise _rpc_application_error(
-            response.get("error") or response["message"],
+            result.error or result.message,
             reason=OperatorErrorReason.PRECONDITION_FAILED,
             data={
                 **response,
@@ -1237,48 +1153,6 @@ async def _rpc_stealth_reprice_now(
 ) -> _RpcDispatchResult:
     client_order_id = params["client_order_id"]
     core = _require_execution_core()
-    bridge = _require_stealth_bridge()
-    manager = bridge.stealth_manager
-    order = manager.in_memory_orders.get(client_order_id)
-    if not order:
-        raise _rpc_application_error(
-            "Order not found",
-            reason=OperatorErrorReason.NOT_FOUND,
-            data={
-                "client_order_id": client_order_id,
-                "retryable": False,
-            },
-        )
-
-    policy = RepricingPolicy.from_dict(
-        order.get("anchor_repricing_policy_json")
-    )
-    if not policy.enabled:
-        raise _rpc_application_error(
-            "Anchor repricing is not enabled for this order",
-            reason=OperatorErrorReason.PRECONDITION_FAILED,
-            data={
-                "client_order_id": client_order_id,
-                "retryable": False,
-            },
-        )
-
-    active_statuses = {
-        StealthOrderStatus.HIDDEN.value,
-        StealthOrderStatus.PENDING.value,
-        StealthOrderStatus.TRIGGERED.value,
-        StealthOrderStatus.REVEALED.value,
-    }
-    if order.get("status") not in active_statuses:
-        raise _rpc_application_error(
-            f"Order status {order.get('status')} is not repriceable",
-            reason=OperatorErrorReason.PRECONDITION_FAILED,
-            data={
-                "client_order_id": client_order_id,
-                "retryable": False,
-            },
-        )
-
     try:
         processed = _admitted_value(
             core.reprice_stealth_order_now(
@@ -1289,6 +1163,24 @@ async def _rpc_stealth_reprice_now(
         )
     except OperatorRpcError:
         raise
+    except KeyError as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.NOT_FOUND,
+            data={
+                "client_order_id": client_order_id,
+                "retryable": False,
+            },
+        ) from exc
+    except ValueError as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.PRECONDITION_FAILED,
+            data={
+                "client_order_id": client_order_id,
+                "retryable": False,
+            },
+        ) from exc
     except Exception as exc:
         raise _rpc_application_error(
             str(exc),
@@ -1403,57 +1295,16 @@ async def _rpc_stealth_update_price_condition(
     client_order_id = params["client_order_id"]
     threshold = float(params["price_threshold"])
     hold_seconds = params.get("hold_duration_seconds")
-    bridge = _require_stealth_bridge()
-
     try:
-        from database.order import get_stealth_order_by_id
-
-        existing = get_stealth_order_by_id(client_order_id)
-        if not existing:
-            raise _rpc_application_error(
-                f"Stealth order not found: {client_order_id}",
-                reason=OperatorErrorReason.NOT_FOUND,
-                data={
-                    "client_order_id": client_order_id,
-                    "retryable": False,
-                },
+        result = _admitted_value(
+            _require_execution_core().update_price_condition(
+                UpdatePriceConditionRequest(
+                    client_order_id=client_order_id,
+                    price_threshold=threshold,
+                    hold_duration_seconds=hold_seconds,
+                )
             )
-        if (
-            str(existing.get("reveal_condition_type", "")).lower()
-            != "price"
-        ):
-            raise _rpc_application_error(
-                "Threshold updates are only supported for price "
-                "reveal conditions",
-                reason=OperatorErrorReason.PRECONDITION_FAILED,
-                data={
-                    "client_order_id": client_order_id,
-                    "retryable": False,
-                },
-            )
-
-        bridge.update_price_condition(
-            client_order_id,
-            price_threshold=threshold,
-            hold_duration_seconds=hold_seconds,
         )
-
-        manager = bridge.stealth_manager
-        affected_ids = manager.strategy_condition_order_ids(
-            client_order_id
-        )
-        if not isinstance(affected_ids, (list, tuple, set)):
-            affected_ids = (client_order_id,)
-
-        affected_conditions: dict[str, Any] = {}
-        for affected_id in affected_ids:
-            affected_order = manager.in_memory_orders.get(affected_id)
-            if not isinstance(affected_order, dict):
-                continue
-            affected_conditions[affected_id] = deepcopy(
-                affected_order.get("reveal_condition_json") or {}
-            )
-
         add_log_entry(
             "INFO",
             f"Stealth threshold updated: {client_order_id} -> "
@@ -1466,15 +1317,38 @@ async def _rpc_stealth_update_price_condition(
         )
         return _rpc_result(
             {
-                "client_order_id": client_order_id,
-                "price_threshold": threshold,
-                "hold_duration_seconds": hold_seconds,
-                "affected_conditions": affected_conditions,
+                "client_order_id": result.client_order_id,
+                "price_threshold": result.price_threshold,
+                "hold_duration_seconds": result.hold_duration_seconds,
+                "affected_conditions": {
+                    affected_id: dict(condition)
+                    for affected_id, condition in (
+                        result.affected_conditions.items()
+                    )
+                },
             },
             broadcast_stealth_orders=True,
         )
     except OperatorRpcError:
         raise
+    except KeyError as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.NOT_FOUND,
+            data={
+                "client_order_id": client_order_id,
+                "retryable": False,
+            },
+        ) from exc
+    except ValueError as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.PRECONDITION_FAILED,
+            data={
+                "client_order_id": client_order_id,
+                "retryable": False,
+            },
+        ) from exc
     except Exception as exc:
         logger.exception(
             "Failed to update stealth price condition for %s",
@@ -1494,36 +1368,21 @@ async def _rpc_stealth_update_price_condition(
 async def _rpc_strategy_update_target(
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
-    from database.order import update_parent_order_target_movement
-
     parent_client_order_id = params["parent_client_order_id"]
     target_movement = float(params["target_movement"])
     target_movement_type = TargetMovementType(
         params["target_movement_type"]
     )
     try:
-        success = update_parent_order_target_movement(
-            parent_order_id=parent_client_order_id,
-            target_movement=target_movement,
-            target_movement_type=target_movement_type.value,
+        result = _admitted_value(
+            _require_execution_core().update_root_target(
+                UpdateRootTargetRequest(
+                    parent_client_order_id=parent_client_order_id,
+                    target_movement=target_movement,
+                    target_movement_type=target_movement_type,
+                )
+            )
         )
-        if not success:
-            raise _rpc_application_error(
-                f"Failed to update parent order: "
-                f"{parent_client_order_id}",
-                reason=OperatorErrorReason.OPERATION_FAILED,
-                code=OperatorRpcErrorCode.APPLICATION_FAILED,
-                data={
-                    "parent_client_order_id": parent_client_order_id,
-                    "retryable": False,
-                },
-            )
-        if stealth_order_bridge:
-            stealth_order_bridge.stealth_manager.sync_target_movement_to_cache(
-                parent_client_order_id,
-                target_movement,
-                target_movement_type.value,
-            )
         add_log_entry(
             "INFO",
             "Parent order target_movement updated: "
@@ -1532,14 +1391,32 @@ async def _rpc_strategy_update_target(
         )
         return _rpc_result(
             {
-                "parent_client_order_id": parent_client_order_id,
-                "target_movement": target_movement,
-                "target_movement_type": target_movement_type.value,
+                "parent_client_order_id": result.parent_client_order_id,
+                "target_movement": result.target_movement,
+                "target_movement_type": result.target_movement_type.value,
             },
             broadcast_stealth_orders=True,
         )
     except OperatorRpcError:
         raise
+    except KeyError as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.NOT_FOUND,
+            data={
+                "parent_client_order_id": parent_client_order_id,
+                "retryable": False,
+            },
+        ) from exc
+    except ValueError as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.PRECONDITION_FAILED,
+            data={
+                "parent_client_order_id": parent_client_order_id,
+                "retryable": False,
+            },
+        ) from exc
     except Exception as exc:
         raise _rpc_application_error(
             f"Failed to update parent target movement: {exc}",
@@ -1557,94 +1434,50 @@ async def _rpc_stealth_clear_all(
 ) -> _RpcDispatchResult:
     del params
     try:
-        from database.order import clear_all_stealth_orders
-
-        cancelled_in_memory = 0
-        cancel_failures = 0
-        manager = None
-        if stealth_order_bridge is not None:
-            manager = stealth_order_bridge.stealth_manager
-            orders = stealth_order_bridge.get_stealth_orders()
-            for client_order_id, order in orders.items():
-                if (
-                    order.get("status") in _TERMINAL_STEALTH_STATUSES
-                    and not _stealth_exchange_cancel_pending(order)
-                ):
-                    continue
-                try:
-                    outcome = _cancel_managed_stealth_order(
-                        client_order_id,
-                        "Clear All Orders (operator RPC)",
-                    )
-                    if outcome["accepted"]:
-                        cancelled_in_memory += 1
-                    else:
-                        cancel_failures += 1
-                except Exception:
-                    cancel_failures += 1
-                    logger.exception(
-                        "Clear All failed to cancel %s",
-                        client_order_id,
-                    )
-
-        creation_context = (
-            manager._creation_lock
-            if manager is not None
-            else nullcontext()
+        result = _admitted_value(
+            _require_execution_core().clear_stealth_orders()
         )
-        with creation_context:
-            current = (
-                stealth_order_bridge.get_stealth_orders()
-                if manager is not None
-                else {}
-            )
-            pending = any(
-                _stealth_exchange_cancel_pending(row)
-                for row in current.values()
-            )
-            active = any(
-                row.get("status") not in _TERMINAL_STEALTH_STATUSES
-                for row in current.values()
-            )
-            blocked = bool(cancel_failures or pending or active)
-            if blocked:
+        if not result.success:
+            if result.blocked:
                 raise _rpc_application_error(
-                    "No records deleted. Resolve outstanding "
-                    "cancellations, then retry Clear All.",
+                    "No records deleted. " + result.message,
                     reason=OperatorErrorReason.PRECONDITION_FAILED,
                     data={
                         "cleared": False,
-                        "exchange_cancel_pending": pending,
-                        "in_memory_cancelled": cancelled_in_memory,
-                        "in_memory_cancel_failures": cancel_failures,
+                        "exchange_cancel_pending": (
+                            result.exchange_cancel_pending
+                        ),
+                        "in_memory_cancelled": (
+                            result.in_memory_cancelled
+                        ),
+                        "in_memory_cancel_failures": (
+                            result.in_memory_cancel_failures
+                        ),
                         "retryable": True,
                     },
                 )
-            result = clear_all_stealth_orders()
-            if not result["success"]:
-                raise _rpc_application_error(
-                    "Failed to clear orders: "
-                    f"{result.get('error', 'Unknown error')}",
-                    reason=OperatorErrorReason.OPERATION_FAILED,
-                    code=OperatorRpcErrorCode.APPLICATION_FAILED,
-                    data={"retryable": False},
-                )
-            if manager is not None:
-                manager.clear_in_memory_orders()
-                manager._placed_order_index.clear()
+            raise _rpc_application_error(
+                "Failed to clear orders: "
+                f"{result.error or result.message}",
+                reason=OperatorErrorReason.OPERATION_FAILED,
+                code=OperatorRpcErrorCode.APPLICATION_FAILED,
+                data={"retryable": False},
+            )
 
         add_log_entry(
             "INFO",
-            f"All stealth orders cleared - {result['rows_deleted']} "
-            f"DB rows, {cancelled_in_memory} in-memory cancelled, "
-            f"{cancel_failures} cancel failures",
+            f"All stealth orders cleared - {result.rows_deleted} "
+            f"DB rows, {result.in_memory_cancelled} in-memory cancelled, "
+            f"{result.in_memory_cancel_failures} cancel failures",
         )
         return _rpc_result(
             {
-                "rows_deleted": result["rows_deleted"],
-                "in_memory_cancelled": cancelled_in_memory,
-                "in_memory_cancel_failures": cancel_failures,
-                "message": result["message"],
+                "rows_deleted": result.rows_deleted,
+                "in_memory_cancelled": result.in_memory_cancelled,
+                "in_memory_cancel_failures": (
+                    result.in_memory_cancel_failures
+                ),
+                "message": result.message,
             },
             broadcast_stealth_orders=True,
         )
@@ -1660,58 +1493,62 @@ async def _rpc_stealth_clear_all(
         ) from exc
 
 
-async def _rpc_strategy_update_parent(
+async def _rpc_strategy_update_replacement_limit(
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
+    parent_client_order_id = params["parent_client_order_id"]
+    max_order_replacements = int(params["max_order_replacements"])
     try:
-        from database.order_dashboard_helpers import (
-            get_parent_order_by_client_id,
-            update_parent_order,
-        )
-
-        client_order_id = params["client_order_id"]
-        update_data = {
-            "size": float(params["size"]),
-            "price": float(params["price"]),
-            "target_movement": params.get("target_movement"),
-            "max_order_replacement": int(
-                params["max_order_replacement"]
-            ),
-            "status": params["status"],
-        }
-        if not update_parent_order(
-            client_order_id,
-            update_data,
-            metadata_reader=_product_metadata_reader,
-        ):
-            raise OrderCreationError(
-                "Parent order update failed boundary or persistence "
-                "validation",
-                client_order_id=client_order_id,
+        result = _admitted_value(
+            _require_execution_core().update_root_replacement_limit(
+                UpdateRootReplacementLimitRequest(
+                    parent_client_order_id=parent_client_order_id,
+                    max_order_replacements=max_order_replacements,
+                )
             )
-        updated_order = get_parent_order_by_client_id(client_order_id)
-        if isinstance(updated_order, dict):
-            updated_order = _normalize_stealth_orders_for_operator({
-                client_order_id: updated_order,
-            })[client_order_id]
+        )
         add_log_entry(
             "INFO",
-            f"Parent order updated: {client_order_id}",
+            "Parent replacement limit updated: "
+            f"{result.parent_client_order_id} = "
+            f"{result.max_order_replacements}",
         )
         return _rpc_result(
             {
-                "client_order_id": client_order_id,
-                "order": updated_order,
+                "parent_client_order_id": result.parent_client_order_id,
+                "max_order_replacements": (
+                    result.max_order_replacements
+                ),
             },
             broadcast_stealth_orders=True,
         )
+    except OperatorRpcError:
+        raise
+    except KeyError as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.NOT_FOUND,
+            data={
+                "parent_client_order_id": parent_client_order_id,
+                "retryable": False,
+            },
+        ) from exc
+    except ValueError as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.PRECONDITION_FAILED,
+            data={
+                "parent_client_order_id": parent_client_order_id,
+                "retryable": False,
+            },
+        ) from exc
     except Exception as exc:
         raise _rpc_application_error(
-            f"Failed to update order: {exc}",
+            f"Failed to update root replacement limit: {exc}",
             reason=OperatorErrorReason.OPERATION_FAILED,
             code=OperatorRpcErrorCode.APPLICATION_FAILED,
             data={
-                "client_order_id": params.get("client_order_id"),
+                "parent_client_order_id": parent_client_order_id,
                 "retryable": False,
             },
         ) from exc
@@ -1741,8 +1578,8 @@ _RPC_HANDLERS: Dict[OperatorRpcMethod, _RpcHandler] = {
     OperatorRpcMethod.STRATEGY_UPDATE_TARGET: (
         _rpc_strategy_update_target
     ),
-    OperatorRpcMethod.STRATEGY_UPDATE_PARENT: (
-        _rpc_strategy_update_parent
+    OperatorRpcMethod.STRATEGY_UPDATE_REPLACEMENT_LIMIT: (
+        _rpc_strategy_update_replacement_limit
     ),
 }
 
@@ -2335,18 +2172,6 @@ def start_dashboard_server(host: str = DASHBOARD_SERVER_HOST, port: int = DASHBO
     thread.start()
     logger.info("Dashboard server thread started")
     return thread
-
-
-def set_stealth_order_bridge(bridge):
-    """Set the stealth order bridge reference for retained WebSocket handlers.
-
-    The :mod:`main` composition root calls this after constructing the fully
-    wired bridge.  ``dashboard_server.py`` is not a supported standalone
-    runtime entrypoint.
-    """
-    global stealth_order_bridge
-    stealth_order_bridge = bridge
-    logger.info("Stealth order bridge registered with dashboard server")
 
 
 if __name__ == "__main__":

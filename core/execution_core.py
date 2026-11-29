@@ -10,6 +10,8 @@ from __future__ import annotations
 from contextlib import AbstractContextManager
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from types import MappingProxyType
 from typing import Any, Callable, Dict, Generic, Mapping, Optional, Protocol, TypeVar
 
 from core.enums import (
@@ -24,7 +26,10 @@ from core.enums import (
 from core.models import StealthMovePlan, StealthMoveResult
 from core.runtime_controller import (
     INFLIGHT_APPLICATION_COMMAND,
+    INFLIGHT_APPLICATION_MAINTENANCE,
+    INFLIGHT_APPLICATION_WIND_DOWN,
     EngineNotAdmittingError,
+    validate_drain_timeout_seconds,
 )
 
 
@@ -47,11 +52,41 @@ class RuntimeLifecyclePort(Protocol):
         """Resume a paused runtime and report whether it changed state."""
         ...
 
+    def startup_pause_pending(self) -> bool:
+        """Return whether startup will publish PAUSED."""
+        ...
+
+    def inflight_snapshot(self) -> Dict[str, int]:
+        """Return detached in-flight category counters."""
+        ...
+
+    def total_inflight(self) -> int:
+        """Return the total registered in-flight operation count."""
+        ...
+
+    def begin_shutdown_drain(self, timeout_seconds: float) -> EngineState:
+        """Close admission and start the runtime-owned drain worker."""
+        ...
+
     def track_admitted_inflight(
         self,
         category: str,
     ) -> AbstractContextManager[None]:
         """Atomically admit and register one originating operation."""
+        ...
+
+    def track_maintenance_inflight(
+        self,
+        category: str,
+    ) -> AbstractContextManager[None]:
+        """Atomically admit one RUNNING-or-PAUSED strategy mutation."""
+        ...
+
+    def track_inflight(
+        self,
+        category: str,
+    ) -> AbstractContextManager[None]:
+        """Register one wind-down operation until it completes."""
         ...
 
 
@@ -124,6 +159,47 @@ class StealthOrderCommandPort(Protocol):
         """Build and execute one manual revealed-order move."""
         ...
 
+    def cancel_stealth_order_for_operator(
+        self,
+        stealth_order_id: str,
+        reason: str,
+    ) -> Dict[str, Any]:
+        """Stop automation and return committed exposure evidence."""
+        ...
+
+    def clear_all_stealth_orders(self) -> Dict[str, Any]:
+        """Cancel active orders and clear only settled durable state."""
+        ...
+
+    def update_price_condition(
+        self,
+        stealth_order_id: str,
+        *,
+        price_threshold: float,
+        hold_duration_seconds: Optional[int] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Persist a root condition and return affected materializations."""
+        ...
+
+    def update_root_target_movement(
+        self,
+        stealth_order_id: str,
+        *,
+        target_movement: float,
+        target_movement_type: TargetMovementType,
+    ) -> Dict[str, Any]:
+        """Persist one root-owned target strategy edit."""
+        ...
+
+    def update_root_replacement_limit(
+        self,
+        stealth_order_id: str,
+        *,
+        max_order_replacements: int,
+    ) -> Dict[str, Any]:
+        """Persist one root-owned replacement-ceiling edit."""
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class RuntimeStatusSnapshot:
@@ -132,6 +208,10 @@ class RuntimeStatusSnapshot:
     state: EngineState
     is_admitting: bool
     is_stopping: bool
+    startup_pause_pending: bool
+    inflight: Mapping[str, int]
+    total_inflight: int
+    captured_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +220,22 @@ class RuntimeTransitionResult:
 
     accepted: bool
     runtime: RuntimeStatusSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class ShutdownRuntimeRequest:
+    """Validated operator-selected drain timeout."""
+
+    timeout_seconds: float = 30.0
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeShutdownResult:
+    """Acknowledgement that admission closed and runtime drain started."""
+
+    accepted: bool
+    timeout_seconds: float
+    state_before: EngineState
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +249,18 @@ class AdmissionRejection:
 @dataclass(frozen=True, slots=True)
 class OriginatingCommandResult(Generic[T]):
     """Typed admission outcome for one originating application command."""
+
+    value: Optional[T] = None
+    rejection: Optional[AdmissionRejection] = None
+
+    @property
+    def admitted(self) -> bool:
+        return self.rejection is None
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedCommandResult(Generic[T]):
+    """Typed outcome for maintenance and wind-down application commands."""
 
     value: Optional[T] = None
     rejection: Optional[AdmissionRejection] = None
@@ -228,6 +336,93 @@ class MoveRevealedStealthOrderResult:
 
 
 @dataclass(frozen=True, slots=True)
+class CancelStealthOrderRequest:
+    """Identity and audit reason for one operator cancellation."""
+
+    client_order_id: str
+    reason: str = "user_cancelled"
+
+
+@dataclass(frozen=True, slots=True)
+class CancelStealthOrderResult:
+    """Committed local stop plus remaining exchange-exposure evidence."""
+
+    client_order_id: str
+    accepted: bool
+    exchange_cancel_pending: bool
+    order: Optional[Dict[str, Any]]
+    message: str
+    error: Optional[str] = None
+
+
+@dataclass(frozen=True, slots=True)
+class UpdatePriceConditionRequest:
+    """Root price-condition values materialized onto eligible children."""
+
+    client_order_id: str
+    price_threshold: float
+    hold_duration_seconds: Optional[int] = None
+
+
+@dataclass(frozen=True, slots=True)
+class UpdatePriceConditionResult:
+    """Persisted root condition and affected execution materializations."""
+
+    client_order_id: str
+    price_threshold: float
+    hold_duration_seconds: Optional[int]
+    affected_conditions: Mapping[str, Mapping[str, Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateRootTargetRequest:
+    """Future target strategy owned by one original root."""
+
+    parent_client_order_id: str
+    target_movement: float
+    target_movement_type: TargetMovementType
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateRootTargetResult:
+    """Persisted future target strategy values."""
+
+    parent_client_order_id: str
+    target_movement: float
+    target_movement_type: TargetMovementType
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateRootReplacementLimitRequest:
+    """Future replacement ceiling owned by one original root."""
+
+    parent_client_order_id: str
+    max_order_replacements: int
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateRootReplacementLimitResult:
+    """Persisted replacement ceiling without execution-counter mutation."""
+
+    parent_client_order_id: str
+    max_order_replacements: int
+
+
+@dataclass(frozen=True, slots=True)
+class ClearStealthOrdersResult:
+    """Guarded destructive-cleanup outcome."""
+
+    success: bool
+    blocked: bool
+    rows_deleted: int
+    in_memory_cancelled: int
+    in_memory_cancel_failures: int
+    exchange_cancel_pending: bool
+    message: str
+    error: Optional[str] = None
+
+
+@dataclass(frozen=True, slots=True)
 class ImportStealthOrdersRequest:
     """Validated root orders imported under one admission registration."""
 
@@ -280,10 +475,17 @@ class ExecutionCore:
         state, is_admitting, is_stopping = (
             self._runtime_controller.lifecycle_snapshot()
         )
+        inflight = self._runtime_controller.inflight_snapshot()
         return RuntimeStatusSnapshot(
             state=state,
             is_admitting=is_admitting,
             is_stopping=is_stopping,
+            startup_pause_pending=(
+                self._runtime_controller.startup_pause_pending()
+            ),
+            inflight=MappingProxyType(dict(inflight)),
+            total_inflight=sum(inflight.values()),
+            captured_at=datetime.now(timezone.utc),
         )
 
     def pause_runtime(self) -> RuntimeTransitionResult:
@@ -302,6 +504,20 @@ class ExecutionCore:
         return RuntimeTransitionResult(
             accepted=accepted,
             runtime=self.runtime_status(),
+        )
+
+    def shutdown_runtime(
+        self,
+        request: ShutdownRuntimeRequest,
+    ) -> RuntimeShutdownResult:
+        """Validate, close admission, and start the runtime-owned drain."""
+
+        timeout = validate_drain_timeout_seconds(request.timeout_seconds)
+        state_before = self._runtime_controller.begin_shutdown_drain(timeout)
+        return RuntimeShutdownResult(
+            accepted=True,
+            timeout_seconds=timeout,
+            state_before=state_before,
         )
 
     def snapshot_stealth_orders(
@@ -344,6 +560,46 @@ class ExecutionCore:
                     category=exc.category,
                 )
             )
+
+    def _run_managed(
+        self,
+        operation: Callable[[], T],
+        *,
+        category: str,
+        guard: Callable[[str], AbstractContextManager[None]],
+    ) -> ManagedCommandResult[T]:
+        """Cross one runtime-owned guard and retain typed rejection evidence."""
+
+        try:
+            with guard(category):
+                return ManagedCommandResult(value=operation())
+        except EngineNotAdmittingError as exc:
+            return ManagedCommandResult(
+                rejection=AdmissionRejection(
+                    state=exc.state,
+                    category=exc.category,
+                )
+            )
+
+    def _run_maintenance(
+        self,
+        operation: Callable[[], T],
+    ) -> ManagedCommandResult[T]:
+        return self._run_managed(
+            operation,
+            category=INFLIGHT_APPLICATION_MAINTENANCE,
+            guard=self._runtime_controller.track_maintenance_inflight,
+        )
+
+    def _run_wind_down(
+        self,
+        operation: Callable[[], T],
+    ) -> ManagedCommandResult[T]:
+        return self._run_managed(
+            operation,
+            category=INFLIGHT_APPLICATION_WIND_DOWN,
+            guard=self._runtime_controller.track_inflight,
+        )
 
     def _create_stealth_order(
         self,
@@ -475,3 +731,142 @@ class ExecutionCore:
             return MoveRevealedStealthOrderResult(plan=plan, result=result)
 
         return self._run_originating(move)
+
+    def cancel_stealth_order(
+        self,
+        request: CancelStealthOrderRequest,
+    ) -> ManagedCommandResult[CancelStealthOrderResult]:
+        """Track one wind-down cancellation through committed local truth."""
+
+        def cancel() -> CancelStealthOrderResult:
+            raw = self._stealth_commands.cancel_stealth_order_for_operator(
+                request.client_order_id,
+                request.reason,
+            )
+            return CancelStealthOrderResult(
+                client_order_id=str(raw["client_order_id"]),
+                accepted=bool(raw["accepted"]),
+                exchange_cancel_pending=bool(
+                    raw["exchange_cancel_pending"]
+                ),
+                order=(
+                    deepcopy(dict(raw["order"]))
+                    if isinstance(raw.get("order"), Mapping)
+                    else None
+                ),
+                message=str(raw["message"]),
+                error=(
+                    str(raw["error"])
+                    if raw.get("error") is not None
+                    else None
+                ),
+            )
+
+        return self._run_wind_down(cancel)
+
+    def clear_stealth_orders(
+        self,
+    ) -> ManagedCommandResult[ClearStealthOrdersResult]:
+        """Track guarded cancellation and destructive settled-state cleanup."""
+
+        def clear() -> ClearStealthOrdersResult:
+            raw = self._stealth_commands.clear_all_stealth_orders()
+            success = bool(raw.get("success"))
+            error = (
+                str(raw["error"])
+                if raw.get("error") is not None
+                else None
+            )
+            return ClearStealthOrdersResult(
+                success=success,
+                blocked=bool(raw.get("blocked")),
+                rows_deleted=int(raw.get("rows_deleted") or 0),
+                in_memory_cancelled=int(
+                    raw.get("in_memory_cancelled") or 0
+                ),
+                in_memory_cancel_failures=int(
+                    raw.get("in_memory_cancel_failures") or 0
+                ),
+                exchange_cancel_pending=bool(
+                    raw.get("exchange_cancel_pending")
+                ),
+                message=str(
+                    raw.get("message")
+                    or error
+                    or "Stealth-order cleanup completed"
+                ),
+                error=error,
+            )
+
+        return self._run_wind_down(clear)
+
+    def update_price_condition(
+        self,
+        request: UpdatePriceConditionRequest,
+    ) -> ManagedCommandResult[UpdatePriceConditionResult]:
+        """Atomically admit one root-owned price-condition strategy edit."""
+
+        def update() -> UpdatePriceConditionResult:
+            conditions = self._stealth_commands.update_price_condition(
+                request.client_order_id,
+                price_threshold=request.price_threshold,
+                hold_duration_seconds=request.hold_duration_seconds,
+            )
+            detached = {
+                str(client_order_id): deepcopy(dict(condition))
+                for client_order_id, condition in conditions.items()
+            }
+            return UpdatePriceConditionResult(
+                client_order_id=request.client_order_id,
+                price_threshold=float(request.price_threshold),
+                hold_duration_seconds=request.hold_duration_seconds,
+                affected_conditions=MappingProxyType(detached),
+            )
+
+        return self._run_maintenance(update)
+
+    def update_root_target(
+        self,
+        request: UpdateRootTargetRequest,
+    ) -> ManagedCommandResult[UpdateRootTargetResult]:
+        """Atomically admit one original-root target strategy edit."""
+
+        def update() -> UpdateRootTargetResult:
+            raw = self._stealth_commands.update_root_target_movement(
+                request.parent_client_order_id,
+                target_movement=request.target_movement,
+                target_movement_type=request.target_movement_type,
+            )
+            return UpdateRootTargetResult(
+                parent_client_order_id=str(
+                    raw["parent_client_order_id"]
+                ),
+                target_movement=float(raw["target_movement"]),
+                target_movement_type=TargetMovementType(
+                    raw["target_movement_type"]
+                ),
+            )
+
+        return self._run_maintenance(update)
+
+    def update_root_replacement_limit(
+        self,
+        request: UpdateRootReplacementLimitRequest,
+    ) -> ManagedCommandResult[UpdateRootReplacementLimitResult]:
+        """Atomically admit one original-root replacement-ceiling edit."""
+
+        def update() -> UpdateRootReplacementLimitResult:
+            raw = self._stealth_commands.update_root_replacement_limit(
+                request.parent_client_order_id,
+                max_order_replacements=request.max_order_replacements,
+            )
+            return UpdateRootReplacementLimitResult(
+                parent_client_order_id=str(
+                    raw["parent_client_order_id"]
+                ),
+                max_order_replacements=int(
+                    raw["max_order_replacements"]
+                ),
+            )
+
+        return self._run_maintenance(update)

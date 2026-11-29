@@ -37,6 +37,7 @@ from core.execution_core import (
     ImportStealthOrdersResult,
     ImportedStealthOrderResult,
     OriginatingCommandResult,
+    RuntimeStatusSnapshot,
 )
 from operator_api.protocol import (
     STEALTH_EXPORT_SCHEMA,
@@ -199,28 +200,6 @@ def _product_catalog():
     }
 
 
-def _parent_order_record():
-    return {
-        "id": 1,
-        "target_movement": 0.002,
-        "target_movement_type": TargetMovementType.PERCENTAGE.value,
-        "max_order_replacement": 3,
-        "current_order_replacement": 0,
-        "client_order_id": "logical-order",
-        "product_id": "BTC-USD",
-        "side": OrderSide.BUY.value,
-        "size": 1.0,
-        "price": 100.0,
-        "status": "OPEN",
-        "parent_client_order_id": None,
-        "execution_owner_client_order_id": "logical-order",
-        "enable_hotpoint_replication": False,
-        "auto_placed_by_hotpoint": False,
-        "externally_created": False,
-        "created_at": TIMESTAMP,
-    }
-
-
 def _result_fixtures():
     runtime_status = _runtime_status()
     stealth_projection = _stealth_projection()
@@ -380,10 +359,10 @@ def _result_fixtures():
             "target_movement": 0.002,
             "target_movement_type": "P",
         },
-        OperatorRpcMethod.STRATEGY_UPDATE_PARENT: {
+        OperatorRpcMethod.STRATEGY_UPDATE_REPLACEMENT_LIMIT: {
             "outcome": "succeeded",
-            "client_order_id": "logical-order",
-            "order": _parent_order_record(),
+            "parent_client_order_id": "logical-order",
+            "max_order_replacements": 3,
         },
     }
 
@@ -542,6 +521,41 @@ def test_schema_enum_and_explicit_dispatch_have_the_same_method_inventory():
     assert set(
         schema_defs["operatorNotificationMethod"]["enum"]
     ) == expected_notifications
+
+
+def test_generic_parent_crud_is_removed_from_the_wire_contract():
+    replacement = decode_request(rpc_request(
+        OperatorRpcMethod.STRATEGY_UPDATE_REPLACEMENT_LIMIT,
+        {
+            "parent_client_order_id": "logical-order",
+            "max_order_replacements": 4,
+        },
+    ))
+    assert replacement.params == {
+        "parent_client_order_id": "logical-order",
+        "max_order_replacements": 4,
+    }
+
+    retired = _error_for(json.dumps({
+        "jsonrpc": "2.0",
+        "id": str(uuid4()),
+        "method": "v1.strategy.update_parent",
+        "params": {
+            "client_order_id": "logical-order",
+            "status": "EXECUTED",
+        },
+    }))
+    assert retired.code is OperatorRpcErrorCode.METHOD_NOT_FOUND
+
+    overbroad = _error_for(rpc_request(
+        OperatorRpcMethod.STRATEGY_UPDATE_REPLACEMENT_LIMIT,
+        {
+            "parent_client_order_id": "logical-order",
+            "max_order_replacements": 4,
+            "status": "EXECUTED",
+        },
+    ))
+    assert overbroad.code is OperatorRpcErrorCode.INVALID_PARAMS
 
 
 def test_schema_fixed_vocabularies_match_python_enums():
@@ -787,20 +801,23 @@ def test_method_result_validation_rejects_top_level_contract_drift(
 
 def test_runtime_status_returns_one_correlated_terminal_response():
     websocket = Mock(send=AsyncMock())
-    controller = Mock()
-    controller.state = EngineState.PAUSED
-    controller.is_admitting.return_value = False
-    controller.is_stopping.return_value = False
-    controller.startup_pause_pending.return_value = False
-    controller.inflight_snapshot.return_value = {}
-    controller.total_inflight.return_value = 0
+    core = Mock(name="execution_core")
+    core.runtime_status.return_value = RuntimeStatusSnapshot(
+        state=EngineState.PAUSED,
+        is_admitting=False,
+        is_stopping=False,
+        startup_pause_pending=False,
+        inflight={},
+        total_inflight=0,
+        captured_at=datetime.fromisoformat(TIMESTAMP),
+    )
     request_id = str(uuid4())
     pending_clients = {websocket}
 
     with patch.object(
         dashboard_server,
-        "get_runtime_controller",
-        return_value=controller,
+        "EXECUTION_CORE",
+        core,
     ), patch.object(
         dashboard_server,
         "connected_clients",

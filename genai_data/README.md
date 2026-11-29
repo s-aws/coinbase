@@ -106,8 +106,10 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
   fresh-state/required-table verification shared by deployment, test
   provisioning, and destructive reset recreation.
 - `dashboard_server.py` - embedded WebSocket state hub and operator command
-  transport; it receives runtime dependencies from `main.py` and is not a
-  standalone process entrypoint.
+  transport; it receives only `ExecutionCore`, the operator projection, and
+  publication timing from `main.py`, and is not a standalone process entrypoint.
+- `core/execution_core.py` - transport-neutral query, lifecycle-control,
+  originating, strategy-maintenance, and wind-down command boundary.
 - `core/order_engine.py` - event ingestion, order lifecycle, follow-up logic.
 - `core/execution_ports.py` - narrow persistence, projection, hook, and
   WebSocket client/factory capabilities injected by `main.py`, plus explicit

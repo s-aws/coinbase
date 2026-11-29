@@ -61,6 +61,8 @@ INFLIGHT_STEALTH_REVEAL = "stealth_reveal"
 INFLIGHT_DB_WRITE = "db_write"
 INFLIGHT_STOP_HOOK = "stop_hook"
 INFLIGHT_APPLICATION_COMMAND = "application_command"
+INFLIGHT_APPLICATION_MAINTENANCE = "application_maintenance"
+INFLIGHT_APPLICATION_WIND_DOWN = "application_wind_down"
 
 
 def validate_drain_timeout_seconds(value: object) -> float:
@@ -90,7 +92,7 @@ def validate_drain_timeout_seconds(value: object) -> float:
 
 
 class EngineNotAdmittingError(RuntimeError):
-    """Raised when work is rejected because the engine is not in RUNNING state.
+    """Raised when lifecycle state rejects one requested work category.
 
     Attributes:
         state: Current engine state at time of rejection.
@@ -99,7 +101,7 @@ class EngineNotAdmittingError(RuntimeError):
 
     def __init__(self, state: EngineState, category: str) -> None:
         super().__init__(
-            f"Engine refused {category!r}: state is {state.value} (not RUNNING)"
+            f"Engine refused {category!r}: state is {state.value}"
         )
         self.state = state
         self.category = category
@@ -333,6 +335,29 @@ class RuntimeController:
         finally:
             self._release_inflight(category)
 
+    @contextmanager
+    def track_maintenance_inflight(self, category: str) -> Iterator[None]:
+        """Atomically admit one post-bootstrap, non-stopping mutation.
+
+        Operator strategy maintenance is intentionally available while the
+        runtime is either RUNNING or PAUSED.  It must not race startup
+        hydration or begin after shutdown has closed the application boundary.
+        As with originating admission, the state decision and in-flight
+        registration share one lock boundary so draining either waits for the
+        accepted mutation or wins first and rejects it.
+        """
+
+        with self._state_lock:
+            state = self.state
+            if state not in (EngineState.RUNNING, EngineState.PAUSED):
+                raise EngineNotAdmittingError(state, category)
+            self._register_inflight_with_state_lock(category)
+
+        try:
+            yield
+        finally:
+            self._release_inflight(category)
+
     def inflight_snapshot(self) -> Dict[str, int]:
         """Return a copy of current in-flight counters (for status / drain logs)."""
         with self._inflight_lock:
@@ -535,6 +560,47 @@ class RuntimeController:
             self._state = EngineState.DRAINING
             logger.info(f"Engine state: {previous.value} -> DRAINING")
         return True
+
+    def begin_shutdown_drain(
+        self,
+        timeout_seconds: float = 30.0,
+    ) -> EngineState:
+        """Close admission and own one asynchronous drain request.
+
+        Runtime lifecycle thread ownership belongs here rather than in an
+        operator transport.  If the worker cannot be constructed or started,
+        the caller is held until the same drain completes synchronously; a
+        shutdown request is therefore never acknowledged without cleanup
+        having started.
+
+        Returns the effective state observed immediately before shutdown.
+        """
+
+        timeout = validate_drain_timeout_seconds(timeout_seconds)
+        with self._state_lock:
+            state_before = self.state
+            self.request_shutdown()
+
+        def _drain_worker() -> None:
+            try:
+                self.drain_and_stop(timeout_seconds=timeout)
+            except Exception:
+                logger.exception("Runtime shutdown drain worker raised")
+
+        try:
+            drain_thread = threading.Thread(
+                target=_drain_worker,
+                daemon=False,
+                name="admin-shutdown-drain",
+            )
+            drain_thread.start()
+        except Exception:
+            logger.exception(
+                "Could not start runtime shutdown worker; draining "
+                "synchronously"
+            )
+            self.drain_and_stop(timeout_seconds=timeout)
+        return state_before
 
     def request_shutdown_from_signal(self) -> None:
         """Close admission from a Python signal handler without taking locks.

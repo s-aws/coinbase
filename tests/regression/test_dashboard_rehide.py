@@ -35,9 +35,6 @@ STEALTH_ID = "cb95208b-31f6-46c6-8aeb-78390489ec86"
 def _invoke(bridge, *, state=EngineState.RUNNING, stealth_id=STEALTH_ID):
     websocket = Mock()
     websocket.send = AsyncMock()
-    controller = Mock()
-    controller.state = state
-    controller.is_admitting.return_value = state is EngineState.RUNNING
     cache = {
         "stealth_orders": {
             STEALTH_ID: {
@@ -70,9 +67,7 @@ def _invoke(bridge, *, state=EngineState.RUNNING, stealth_id=STEALTH_ID):
                 )
             )
     with (
-        patch.object(dashboard_server, "stealth_order_bridge", bridge),
         patch.object(dashboard_server, "EXECUTION_CORE", application_core),
-        patch.object(dashboard_server, "get_runtime_controller", return_value=controller),
         patch.object(dashboard_server, "add_log_entry"),
     ):
         asyncio.run(
@@ -167,7 +162,6 @@ def test_rehide_validation_persistence_readiness_and_admission_races_are_rejecti
 )
 def test_rehide_is_originating_work_and_cannot_run_outside_running(state):
     bridge = Mock()
-    assert OperatorRpcMethod.STEALTH_REHIDE in dashboard_server._ORIGINATING_METHODS
 
     response = _invoke(bridge, state=state)
 

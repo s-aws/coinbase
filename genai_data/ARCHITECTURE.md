@@ -535,6 +535,14 @@ within the drain timeout.
 Scheduler-owned reveal and anchor actions use `track_admitted_inflight` so the
 admission decision and inflight registration share one state-lock boundary:
 pause either wins first or the already-admitted action drains as existing work.
+Operator strategy maintenance uses the parallel atomic
+`track_maintenance_inflight` boundary: only `RUNNING` and `PAUSED` may register,
+and a concurrent shutdown either observes the registered operation and drains
+it or wins first and rejects it. Operator cancel and guarded cleanup are
+wind-down work tracked through `track_inflight`, so they remain available in
+`DRAINING` but cannot begin after `STOPPED`. Runtime status, pause, resume, and
+shutdown are exposed by `ExecutionCore`; `RuntimeController` owns construction
+and fallback execution of the non-daemon drain worker.
 
 ## Core Data Flows
 
@@ -794,9 +802,10 @@ daemon thread inside the canonical process. `main()` reads
 `DASHBOARD_SERVER_HOST` (falling back to `HOSTNAME`, then `localhost`) and
 integer `DASHBOARD_SERVER_PORT` (default `8765`) and passes both explicitly to
 `start_dashboard_server()`. The transport imports passively and receives the
-shared `OrderBook`, state-publish interval, `ExecutionCore`, instance-owned
-`OperatorProjectionStore`, and retained handler bridge from the composition
-root; it no longer configures `order.py` as a side effect. Direct script
+state-publish interval, `ExecutionCore`, and instance-owned
+`OperatorProjectionStore` from the composition root. It receives no orderbook,
+bridge, manager, persistence, or runtime-controller capability and no longer
+configures `order.py` as a side effect. Direct script
 execution exits with `python -m main` guidance. Browser clients choose their
 own endpoints; changing the listener does not reconfigure clients or serve
 HTML. See
@@ -805,13 +814,26 @@ HTML. See
 `dashboard_server.py` accepts only the methods declared by
 `OperatorRpcMethod` and `operator_api/schema.json`. One explicit dispatch map
 covers bootstrap, runtime control, single/span creation, managed
-cancel/Rehide/move/reprice, import/export, price/target/parent updates,
+cancel/Rehide/move/reprice, import/export, price/target/replacement-limit updates,
 active-order reads, and guarded cleanup. Caller UUIDs correlate exactly one
 terminal response; they do not provide generic idempotent replay. The adapter
 passes the originating method to `operator_api.protocol` so only a
 method-schema-valid handler result can be emitted as success. Notification
 builders are regression-checked against their method-specific schemas without
 adding validation work to the live ticker path.
+
+Every operator mutation crosses an explicit typed `ExecutionCore` method.
+Single/span create, import, Rehide, manual reprice, and move-revealed use the
+`application_command` origination guard and require `RUNNING`. Price-condition,
+root-target, and root-replacement-limit edits use the post-bootstrap
+`application_maintenance` guard and are accepted in `RUNNING` or `PAUSED`.
+Price-condition edits acquire affected execution-unit action locks in
+deterministic order, then recheck child membership under the manager creation
+lock; a child created in the snapshot-to-lock gap causes a release-and-retry.
+Cancel and guarded cleanup use the `application_wind_down` category and remain
+available through `DRAINING`. The retired generic
+`v1.strategy.update_parent` method has no alias; the supported replacement
+surface is the narrow `v1.strategy.update_replacement_limit` method.
 
 The only supported browser clients are `ui_stealth_orders_manager.html` and
 `ui_order_span_builder.html`. Hotpoint replication is an off-by-default

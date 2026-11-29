@@ -253,6 +253,10 @@ class StealthOrderPersistence(Protocol):
 
     def list_active_stealth_order_ids(self) -> List[str]: ...
 
+    def clear_settled_stealth_orders(self) -> Mapping[str, Any]:
+        """Delete all stealth rows only when durable exposure is settled."""
+        ...
+
     def upsert_stealth_reveal_event(
         self,
         *,
@@ -356,6 +360,23 @@ class StealthParentPersistence(Protocol):
         client_order_id: str,
         status: str,
     ) -> int: ...
+
+    def update_root_target_movement(
+        self,
+        client_order_id: str,
+        target_movement: float,
+        target_movement_type: str,
+    ) -> bool:
+        """Update only the original root strategy's profit target."""
+        ...
+
+    def update_root_replacement_limit(
+        self,
+        client_order_id: str,
+        max_order_replacements: int,
+    ) -> bool:
+        """Update only the root strategy's future replacement ceiling."""
+        ...
 
     def update_order_parent_execution_statuses(
         self,

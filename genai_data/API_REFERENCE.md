@@ -256,7 +256,7 @@ failure is logged, does not emit another response, and does not prevent a
 sibling requested projection from being attempted.
 
 Schema `date-time` fields are asserted as RFC 3339 values by the Python
-boundary. Stable product-metadata, dashboard engine-status, and updated-parent
+boundary. Stable product-metadata, dashboard engine-status, and strategy-update
 fields are typed while their explicitly extensible objects may retain additive
 telemetry. Span success requires matching outer `outcome` and inner `status`;
 a failed rung carries `error`. Managed cancel reports `succeeded` only when
@@ -291,15 +291,28 @@ before high-volume or remote clients are supported.
 | `v1.stealth.update_price_condition` | Update root price strategy and editable materializations |
 | `v1.stealth.clear_all` | Guarded cleanup after cancellations settle |
 | `v1.strategy.update_target` | Update root target movement |
-| `v1.strategy.update_parent` | Update supported parent projection fields |
+| `v1.strategy.update_replacement_limit` | Update the root replacement ceiling without changing its consumed count |
 
 The exact originating-work set is `v1.stealth.create`,
 `v1.stealth.create_span`, `v1.stealth.import`, `v1.stealth.rehide`,
 `v1.stealth.reprice_now`, and `v1.stealth.move_revealed`. Each delegates
 through one explicit `ExecutionCore` method and one atomic
-`application_command` admission/in-flight registration. Reads, managed
-cancellation, guarded cleanup, and runtime control retain their reviewed
-non-originating/wind-down contracts.
+`application_command` admission/in-flight registration and requires `RUNNING`.
+Price-condition, target, and replacement-limit edits use one atomic
+`application_maintenance` registration and are accepted only after bootstrap
+in `RUNNING` or `PAUSED`. Managed cancellation and guarded cleanup use
+`application_wind_down`; they remain available through `DRAINING` and are
+rejected after `STOPPED`. Status, pause, resume, and shutdown also enter through
+`ExecutionCore`; `RuntimeController` owns the asynchronous drain worker.
+
+The generic `v1.strategy.update_parent` protocol is removed without an alias.
+Target and replacement-limit updates accept only an original root
+`client_order_id`; they change future strategy planning and do not rewrite
+committed children, fills, or `current_order_replacement`. A price-condition
+edit remains root-owned while materializing the resulting threshold onto each
+eligible hidden/pending execution child under the existing per-order locks.
+Children remain independent execution units, not independent strategy
+definitions.
 
 All current clients must complete `v1.session.bootstrap` before enabling
 mutations. The server is still authoritative for races. Hotpoint replication
@@ -558,10 +571,14 @@ response shape for that rejection.
 - `check_admission(category)` gate
 - `track_inflight(category)` context manager
 - `track_admitted_inflight(category)` atomic admission/accounting context
+- `track_maintenance_inflight(category)` atomic post-bootstrap maintenance
+  admission/accounting context
 - `complete_startup()` sole `STARTING` readiness transition
 - `startup_pause_pending()` startup-latch inspection
 - `lifecycle_snapshot()` coherent `(state, is_admitting, is_stopping)` status
 - `request_pause()`, `resume()`, `request_shutdown()`
+- `begin_shutdown_drain(timeout_seconds)` runtime-owned asynchronous drain
+  startup with synchronous fallback
 - `request_shutdown_from_signal()` lock-free sticky signal-handler handoff
 - `drain_and_stop(timeout_seconds)`
 - `register_stop_hook(name, hook)` returns `True` when queued; while effective
@@ -574,8 +591,11 @@ response shape for that rejection.
   one bounded component only while state is `STARTING`
 
 `INFLIGHT_APPLICATION_COMMAND` is the shared category for the six explicit
-originating `ExecutionCore` commands. Autonomous reveal, anchor repricing, and
-Hotpoint placement retain their existing worker-specific registration paths.
+originating `ExecutionCore` commands. `INFLIGHT_APPLICATION_MAINTENANCE` covers
+the three strategy edits admitted atomically in `RUNNING`/`PAUSED`, and
+`INFLIGHT_APPLICATION_WIND_DOWN` covers managed cancel and guarded cleanup
+until `STOPPED`. Autonomous reveal, anchor repricing, and Hotpoint placement
+retain their existing worker-specific registration paths.
 
 `drain_and_stop()` is single-owner. Concurrent callers do not execute hooks a
 second time; they receive the owning drain's terminal `DrainResult`. Timeout

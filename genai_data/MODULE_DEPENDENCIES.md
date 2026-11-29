@@ -133,17 +133,22 @@ Stage 5.6 configures the retained `order.py` compatibility API directly from
 product-metadata reader. Span origination now uses the typed facade request and
 atomic application-command admission instead of a process-global bridge;
 optional price camouflage no longer reaches through the bridge to its manager.
-The dashboard retains its reviewed handler bridge pending item 7 but no longer
-propagates that capability into `order.py`. The item-5 debt group remains empty
-and the frozen totals do not change.
+The item-5 debt group remains empty.
 Stage 7.1 adds an instance-owned `OperatorProjectionStore` and routes all
 stealth read presentations through `ExecutionCore` to a detached manager
 snapshot. Canonical root enrichment now uses one bulk read on the manager's
 injected `StealthParentPersistence` after its cache lock is released. The
 dashboard no longer imports persistence for export/enrichment and no longer
-owns a competing stealth cache. The two frozen item-7 import edges remain
-because mutation handlers still import `database.order` and
-`database.order_dashboard_helpers`; command migration belongs to Stage 7.2.
+owns a competing stealth cache.
+Stage 7.2 routes every operator mutation and runtime lifecycle operation
+through explicit typed `ExecutionCore` methods. The transport retains only the
+core and projection capabilities; bridge/manager/runtime-controller
+reach-through is removed. Root target and replacement-limit persistence uses
+the existing manager ports and concrete database adapter, and guarded cleanup
+uses the same explicit-client persistence path. The generic parent CRUD helper
+and `database/order_dashboard_helpers.py` are removed. Both item-7 reverse
+imports are therefore retired, and the empty debt group remains as a
+regression sentinel.
 The separately approved terminal-follow-up checkpoint adds required
 `TerminalFollowUpPersistence` to `OrderEngine` and `StealthOrderManager`. The
 consumer-owned protocol and typed domain records stay in the execution/domain
@@ -153,7 +158,7 @@ transaction scope. The canonical helper owns the new atomic transaction, so no
 parallel repository or reverse import is introduced. Stage 5.4C.4 subsequently
 resolves the factual execution-progress boundary while retaining the same
 terminal-decision key.
-The frozen totals are three reverse imports, zero runtime import cycles, 19
+The frozen totals are one reverse import, zero runtime import cycles, 19
 broad constructor capabilities, and five reflection signatures.
 
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It
@@ -204,7 +209,8 @@ checklist item expected to retire them:
 
 - item 6: empty after Stage 6.2 extracted public-feed ownership; retained as a
   regression sentinel;
-- item 7: operator transport directly reading persistence;
+- item 7: empty after Stage 7.2 moved reads and commands behind explicit
+  application boundaries; retained as a regression sentinel;
 - item 8: reconciliation directly constructing persistence access.
 
 Allowed-direction edges may be added without expanding architectural debt.

@@ -1414,8 +1414,14 @@ def get_parent_order(
             )
 
 
-def update_parent_order_target_movement(parent_order_id: str, target_movement: Optional[float], target_movement_type: str = "P") -> bool:
-    """Update the target_movement and target_movement_type for a parent order.
+def update_parent_order_target_movement(
+    parent_order_id: str,
+    target_movement: Optional[float],
+    target_movement_type: str = "P",
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    """Update target configuration only for an original root order.
     
     Args:
         parent_order_id: UUID of the parent order
@@ -1443,11 +1449,17 @@ def update_parent_order_target_movement(parent_order_id: str, target_movement: O
         SET target_movement = %s,
             target_movement_type = %s
         WHERE client_order_id = %s
+          AND parent_order_id IS NULL
         """
-        
-        rows_affected = DB_CLIENT.execute_update(
+
+        client = db_client if db_client is not None else DB_CLIENT
+        rows_affected = client.execute_update(
             query,
-            (target_movement, target_movement_type if target_movement else None, parent_order_id)
+            (
+                target_movement,
+                target_movement_type if target_movement is not None else None,
+                parent_order_id,
+            )
         )
         
         return rows_affected > 0
@@ -2305,56 +2317,39 @@ def commit_terminal_follow_up_creation(
     )
 
 
-def update_order_parent_replacement_config(
+def update_root_order_replacement_limit(
     client_order_id: str,
-    max_order_replacement: int,
-    current_order_replacement: Optional[int] = None,
+    max_order_replacements: int,
+    *,
+    db_client: Optional[PostgresDB] = None,
 ) -> int:
-    """Update replacement configuration for a parent order.
-    
-    Updates max and/or current replacement counts. If current_order_replacement
-    is None, only updates max. If provided, updates both.
-    
-    Args:
-        client_order_id: The client-specified parent order ID.
-        max_order_replacement: New maximum replacement count.
-        current_order_replacement: Optional new current replacement count (default None).
-    
-    Returns:
-        Number of rows updated (0 or 1).
+    """Update only an original root's future replacement ceiling.
+
+    The accumulated replacement count is execution evidence and is never an
+    operator-editable configuration field.
     """
-    if current_order_replacement is None:
-        query = """
+
+    query = """
         UPDATE order_parent
         SET max_order_replacement = %s
         WHERE client_order_id = %s
-        """
-        params = (int(max_order_replacement), client_order_id)
-    else:
-        query = """
-        UPDATE order_parent
-        SET max_order_replacement = %s,
-            current_order_replacement = %s
-        WHERE client_order_id = %s
-        """
-        params = (
-            int(max_order_replacement),
-            int(current_order_replacement),
-            client_order_id,
-        )
-
-    result = DB_CLIENT.execute_update(query, params)
+          AND parent_order_id IS NULL
+    """
+    client = db_client if db_client is not None else DB_CLIENT
+    result = client.execute_update(
+        query,
+        (int(max_order_replacements), client_order_id),
+    )
     if result > 0:
         print(
-            f"Parent order replacement config updated: {client_order_id} "
-            f"-> max={int(max_order_replacement)}"
-            + (
-                f", current={int(current_order_replacement)}"
-                if current_order_replacement is not None else ""
-            )
+            f"Root order replacement limit updated: {client_order_id} "
+            f"-> max={int(max_order_replacements)}"
         )
     else:
-        logger.warning(f"No parent order found to update replacement config: {client_order_id}")
+        logger.warning(
+            "No root order found to update replacement limit: %s",
+            client_order_id,
+        )
     return result
 
 
@@ -2404,7 +2399,10 @@ STEALTH_TERMINAL_STATUSES = (
 )
 
 
-def clear_all_stealth_orders() -> Dict[str, Any]:
+def clear_all_stealth_orders(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> Dict[str, Any]:
     """
     Clear settled stealth orders only when no unresolved order remains.
     
@@ -2430,7 +2428,8 @@ def clear_all_stealth_orders() -> Dict[str, Any]:
         ...     print(f"Error: {result['error']}")
     """
     try:
-        with DB_CLIENT.get_cursor() as cursor:
+        client = db_client if db_client is not None else DB_CLIENT
+        with client.get_cursor() as cursor:
             # Hold the check and delete in one transaction; new/updated live
             # intent cannot slip between the safety check and history deletion.
             cursor.execute("LOCK TABLE stealth_orders IN SHARE ROW EXCLUSIVE MODE")

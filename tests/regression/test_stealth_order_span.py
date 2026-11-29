@@ -329,11 +329,7 @@ def test_dashboard_span_message_returns_one_aggregate_result():
         stealth_queries=bridge,
     )
 
-    with patch.object(dashboard_server, "stealth_order_bridge", bridge), patch.object(
-        dashboard_server,
-        "get_runtime_controller",
-        return_value=controller,
-    ), patch.object(
+    with patch.object(
         dashboard_server,
         "EXECUTION_CORE",
         execution_core,
@@ -361,4 +357,7 @@ def test_dashboard_span_message_returns_one_aggregate_result():
     assert rpc_result(payloads[0])["span"] == bridge.create_stealth_order_span.return_value
     bridge.create_stealth_order_span.assert_called_once_with(span_request)
     broadcast.assert_awaited_once_with()
-    assert OperatorRpcMethod.STEALTH_CREATE_SPAN in dashboard_server._ORIGINATING_METHODS
+    assert (
+        dashboard_server._RPC_HANDLERS[OperatorRpcMethod.STEALTH_CREATE_SPAN]
+        is dashboard_server._rpc_stealth_create_span
+    )

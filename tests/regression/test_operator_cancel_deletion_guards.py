@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 import database.order as order_db
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
 
 
 pytestmark = pytest.mark.regression
@@ -36,3 +37,56 @@ def test_shared_guard_protects_terminal_pending_and_identity_incomplete_exposure
     for term in ("s.status NOT IN", "pending_rearm", "active_placement_client_order_id",
                  "active_exchange_order_id", "s.revealed_size", "s.executed_size"):
         assert term in sql
+
+
+def test_strategy_writers_are_root_only_and_use_composed_database_client():
+    db = Mock()
+    db.execute_update.return_value = 1
+    persistence = DatabaseOrderPersistenceAdapter(db)
+
+    assert persistence.update_root_target_movement(
+        SID,
+        0.02,
+        "P",
+    ) is True
+    target_query, target_params = db.execute_update.call_args.args
+    assert "parent_order_id IS NULL" in target_query
+    assert target_params == (0.02, "P", SID)
+
+    db.execute_update.reset_mock()
+    assert persistence.update_root_target_movement(SID, 0.0, "A") is True
+    zero_target_query, zero_target_params = db.execute_update.call_args.args
+    assert "parent_order_id IS NULL" in zero_target_query
+    assert zero_target_params == (0.0, "A", SID)
+
+    db.execute_update.reset_mock()
+    assert order_db.update_parent_order_target_movement(
+        SID,
+        None,
+        "P",
+        db_client=db,
+    ) is True
+    clear_target_query, clear_target_params = db.execute_update.call_args.args
+    assert "parent_order_id IS NULL" in clear_target_query
+    assert clear_target_params == (None, None, SID)
+
+    db.execute_update.reset_mock()
+    assert persistence.update_root_replacement_limit(SID, 4) is True
+    replacement_query, replacement_params = db.execute_update.call_args.args
+    assert "parent_order_id IS NULL" in replacement_query
+    assert "current_order_replacement" not in replacement_query
+    assert replacement_params == (4, SID)
+
+
+def test_clear_adapter_uses_composed_database_client():
+    cursor = Mock(rowcount=2)
+    cursor.fetchone.return_value = (0,)
+    db = Mock()
+    db.get_cursor.return_value = nullcontext(cursor)
+    persistence = DatabaseOrderPersistenceAdapter(db)
+
+    result = persistence.clear_settled_stealth_orders()
+
+    assert result["success"] is True
+    assert result["rows_deleted"] == 2
+    db.get_cursor.assert_called_once_with()
