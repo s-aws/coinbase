@@ -28,6 +28,7 @@ from bridges.stealth_event_deadline_scheduler import (
 )
 from business.stealth_condition_evaluator import get_evaluator
 from core.enums import (
+    MarketContinuityCause,
     MarketEventMode,
     OrderStatus,
     RevealConditionType,
@@ -39,6 +40,7 @@ from core.enums import (
     TickerPublicationDisposition,
 )
 from core.execution_ports import SpanParentOrderReader
+from core.market_continuity import MarketContinuityBoundary
 from core.stealth_order_manager import StealthOrderManager
 from core.models import (
     MarketData,
@@ -1052,20 +1054,50 @@ class StealthOrderBridge:
             )
             raise first_error
 
+    @staticmethod
+    def _market_continuity_reason(
+        boundary: MarketContinuityBoundary,
+        product_id: str,
+    ) -> str:
+        """Describe exact and unknown evidence without conflating them."""
+
+        details = []
+        discarded_count = dict(boundary.discarded_event_counts).get(product_id)
+        if discarded_count:
+            details.append(
+                f"{discarded_count} {product_id} market events unavailable"
+            )
+        if boundary.aggregate_blind_interval_count:
+            gap_seconds = boundary.max_aggregate_blind_seconds
+            details.append(
+                f"{boundary.aggregate_blind_interval_count} aggregate public "
+                "feed blind interval(s), longest "
+                f"{gap_seconds:.3f}s; missing event count unknown"
+            )
+        if (
+            MarketContinuityCause.PUBLIC_FEED_CONTINUITY_OBSERVER_FAILURE
+            in boundary.causes
+        ):
+            details.append(
+                "public-feed continuity observation failed; missing event "
+                "count unknown"
+            )
+        if not details:
+            details.append(
+                "continuity unprovable: "
+                + ", ".join(cause.value for cause in boundary.causes)
+            )
+        return "Ordered market-event continuity reset (" + "; ".join(details) + ")"
+
     def _handle_market_event(self, event: MarketEvent) -> None:
         if not self._decisions_ready.is_set():
             return
 
         snapshot = dict(event.payload or {})
-        if event.mode == MarketEventMode.STALE_INVALIDATION:
-            self._handle_stale_market_invalidation(event, snapshot)
-            return
-        if event.continuity_reset:
+        boundary = event.continuity_boundary
+        if boundary is not None:
             reset_failures = []
-            reset_counts = event.continuity_reset_counts or (
-                (event.product_id, event.discarded_event_count),
-            )
-            for reset_product_id, discarded_count in reset_counts:
+            for reset_product_id in boundary.affected_product_ids:
                 if not self._decisions_ready.is_set():
                     return
                 for stealth_order_id in (
@@ -1090,13 +1122,12 @@ class StealthOrderBridge:
                         try:
                             self.stealth_manager.reset_continuous_condition(
                                 stealth_order_id,
-                                reason=(
-                                    "Ordered market-event continuity reset "
-                                    f"({discarded_count} {reset_product_id} "
-                                    "market events unavailable)"
+                                reason=self._market_continuity_reason(
+                                    boundary,
+                                    reset_product_id,
                                 ),
                                 market_data={
-                                    "source": "continuity_reset",
+                                    "source": boundary.causes[0].value,
                                     "time": snapshot.get("time"),
                                 },
                                 evaluation_time=snapshot.get("time"),
@@ -1129,6 +1160,9 @@ class StealthOrderBridge:
                 # The retained snapshot must not start/confirm a hold after a
                 # continuity boundary failed to persist for any affected SID.
                 raise first_error
+        if event.mode == MarketEventMode.STALE_INVALIDATION:
+            self._handle_stale_market_invalidation(event, snapshot)
+            return
         if not event.contains_market_snapshot:
             return
 
@@ -1674,11 +1708,15 @@ class StealthOrderBridge:
                         mode=MarketEventMode.STALE_INVALIDATION,
                     )
                 except MarketEventQueueFullError as error:
+                    stale_loss_boundary = MarketContinuityBoundary.exact_loss(
+                        MarketContinuityCause.STEALTH_MARKET_QUEUE_LOSS,
+                        {trading_product_id: 1},
+                    )
                     discarded = (
                         self.scheduler.replace_pending_market_events_for_recovery(
                             trading_product_id,
                             dict(market_data),
-                            additional_discarded_event_count=1,
+                            incoming_boundary=stale_loss_boundary,
                             contains_market_snapshot=False,
                         )
                     )
@@ -1738,18 +1776,45 @@ class StealthOrderBridge:
                     )
         return TickerPublicationDisposition.ACCEPTED
 
-    def publish_market_continuity_reset(
+    def publish_market_continuity_boundary(
         self,
-        product_id: str,
+        boundary: MarketContinuityBoundary,
         *,
-        discarded_event_count: int,
         event_time: Optional[Any] = None,
-    ) -> str:
-        """Publish a fail-closed marker for ticker loss upstream of this bridge."""
+    ) -> Tuple[str, ...]:
+        """Publish one typed fail-closed boundary through the ordered FIFO."""
 
-        trading_product_id = self._trading_product_resolver(product_id)
+        if not isinstance(boundary, MarketContinuityBoundary):
+            raise TypeError("boundary must be a MarketContinuityBoundary")
+
+        resolved_product_ids = []
+        product_mapping = {}
+        for product_id in boundary.affected_product_ids:
+            trading_product_id = self._trading_product_resolver(product_id)
+            product_mapping[product_id] = trading_product_id
+            if trading_product_id not in resolved_product_ids:
+                resolved_product_ids.append(trading_product_id)
+
+        resolved_counts: Dict[str, int] = {}
+        for product_id, count in boundary.discarded_event_counts:
+            trading_product_id = product_mapping[product_id]
+            resolved_counts[trading_product_id] = (
+                resolved_counts.get(trading_product_id, 0) + count
+            )
+        resolved_boundary = MarketContinuityBoundary(
+            causes=boundary.causes,
+            affected_product_ids=tuple(resolved_product_ids),
+            discarded_event_counts=tuple(resolved_counts.items()),
+            aggregate_blind_interval_count=(
+                boundary.aggregate_blind_interval_count
+            ),
+            max_aggregate_blind_seconds=(
+                boundary.max_aggregate_blind_seconds
+            ),
+        )
+        primary_product_id = resolved_boundary.affected_product_ids[0]
         marker = {
-            "product_id": trading_product_id,
+            "product_id": primary_product_id,
             "price": 0.0,
             "bid": 0.0,
             "ask": 0.0,
@@ -1758,36 +1823,35 @@ class StealthOrderBridge:
                 StealthOrderManager._parse_runtime_datetime(event_time)
                 or datetime.utcnow()
             ),
-            "source": "continuity_reset",
+            "source": resolved_boundary.causes[0].value,
         }
         try:
-            self.scheduler.publish_market_continuity_reset(
-                trading_product_id,
+            self.scheduler.publish_market_continuity_boundary(
+                resolved_boundary,
                 marker,
-                discarded_event_count=discarded_event_count,
             )
         except MarketEventQueueFullError as error:
             discarded = self.scheduler.replace_pending_market_events_for_recovery(
-                trading_product_id,
+                primary_product_id,
                 marker,
-                additional_discarded_event_count=discarded_event_count,
+                incoming_boundary=resolved_boundary,
                 contains_market_snapshot=False,
             )
             logger.error(
                 "Stealth market-event FIFO overflow while publishing an "
-                "upstream continuity reset for %s; discarded %d queued "
+                "upstream continuity boundary for %s; discarded %d queued "
                 "events: %s",
-                trading_product_id,
+                primary_product_id,
                 len(discarded),
                 error,
             )
         except SchedulerStoppedError:
             if self.running:
                 self._fail_closed_scheduler(
-                    "continuity-reset publication rejected for "
-                    f"{trading_product_id}"
+                    "continuity-boundary publication rejected for "
+                    f"{primary_product_id}"
                 )
-        return trading_product_id
+        return tuple(resolved_product_ids)
 
     def process_due_anchor_repricing(
         self,

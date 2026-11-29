@@ -12,6 +12,7 @@ from threading import Event
 from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Sequence
 
 from core.enums import TickerPublicationDisposition
+from core.market_continuity import MarketContinuityBoundary
 
 
 MarketDataWebSocketOpenCallback = Callable[[], None]
@@ -79,13 +80,12 @@ class MarketDataStrategySink(Protocol):
         event_time: Optional[Any] = None,
     ) -> TickerPublicationDisposition: ...
 
-    def publish_market_continuity_reset(
+    def publish_market_continuity_boundary(
         self,
-        product_id: str,
+        boundary: MarketContinuityBoundary,
         *,
-        discarded_event_count: int,
         event_time: Optional[Any] = None,
-    ) -> str: ...
+    ) -> tuple[str, ...]: ...
 
     def process_due_anchor_repricing(
         self,

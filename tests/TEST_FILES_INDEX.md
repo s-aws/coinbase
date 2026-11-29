@@ -12,7 +12,7 @@ an explicit user request.
 | [test_exceptions.py](test_exceptions.py) | 33 | Comprehensive tests for custom exception system. |
 | [test_lot_tracking_integration.py](test_lot_tracking_integration.py) | 5 | Integration tests for exact-ledger lot-based profit-aware execution. |
 
-## tests/unit (40 files)
+## tests/unit (42 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -29,9 +29,10 @@ an explicit user request.
 | [test_filled_followup_dedup.py](unit/test_filled_followup_dedup.py) | 1 | Unit test proving duplicate FILLED events do not create duplicate follow-up orders. |
 | [test_generate_order_ladder_random.py](unit/test_generate_order_ladder_random.py) | 15 | Unit tests for genai_tools.generate_order_ladder random expansion. |
 | [test_hotpoint_persistence_adapter.py](unit/test_hotpoint_persistence_adapter.py) | 6 | Strict typed Hotpoint history/decay mapping and atomic-finalization delegation. |
+| [test_market_continuity.py](unit/test_market_continuity.py) | 8 | Typed exact-versus-unknown continuity evidence and aggregate public-feed union-liveness contracts. |
 | [test_models.py](unit/test_models.py) | 19 | Unit tests for data models and state management. |
 | [test_order_calculator.py](unit/test_order_calculator.py) | 19 | Unit tests for OrderCalculator business logic. |
-| [test_order_engine_ticker_ingress.py](unit/test_order_engine_ticker_ingress.py) | 8 | Focused contracts for the public component's bounded ticker-ingress lane. |
+| [test_order_engine_ticker_ingress.py](unit/test_order_engine_ticker_ingress.py) | 9 | Focused contracts for the public component's bounded ticker-ingress lane. |
 | [test_order_event_stream.py](unit/test_order_event_stream.py) | 11 | Focused tests for exact-fill and stealth lifecycle event-stream auditing. |
 | [test_order_event_stream_persistence_adapter.py](unit/test_order_event_stream_persistence_adapter.py) | 4 | Contracts for event-stream operations on the execution persistence adapter. |
 | [test_order_helpers.py](unit/test_order_helpers.py) | 21 | Test the resolve_order_size and resolve_order_side helper functions. |
@@ -43,14 +44,15 @@ an explicit user request.
 | [test_placement_response.py](unit/test_placement_response.py) | 14 | Unit tests for the pure exchange-placement response classifier. |
 | [test_product_type_profitability_fix.py](unit/test_product_type_profitability_fix.py) | 8 | Regression tests for product-type-aware profitability validation (Option A). |
 | [test_profit_validator.py](unit/test_profit_validator.py) | 5 | Unit tests for ProfitValidator shared target-to-price helpers. |
+| [test_public_event_correlator.py](unit/test_public_event_correlator.py) | 8 | Bounded connection-aware occurrence correlation for redundant public feeds. |
 | [test_public_feed_health.py](unit/test_public_feed_health.py) | 5 | Bounded passive public-replica generation, sequence, heartbeat, and staleness observations. |
 | [test_span_parent_order_persistence_adapter.py](unit/test_span_parent_order_persistence_adapter.py) | 5 | Contracts for deterministic span parent-row persistence access. |
 | [test_stealth_condition_deadline_helpers.py](unit/test_stealth_condition_deadline_helpers.py) | 17 | Deterministic tests for production stealth-condition schedule helpers. |
 | [test_stealth_condition_transition_persistence.py](unit/test_stealth_condition_transition_persistence.py) | 3 | Fail-closed persistence contracts for stealth condition transitions. |
 | [test_stealth_continuous_hold_semantics.py](unit/test_stealth_continuous_hold_semantics.py) | 17 | Behavioral contracts for continuous price/spread reveal holds. |
-| [test_stealth_event_deadline_scheduler.py](unit/test_stealth_event_deadline_scheduler.py) | 20 | Focused tests for the manager/DB/REST-independent scheduler primitive. |
+| [test_stealth_event_deadline_scheduler.py](unit/test_stealth_event_deadline_scheduler.py) | 21 | Focused tests for the manager/DB/REST-independent scheduler primitive. |
 | [test_stealth_hydration_completion.py](unit/test_stealth_hydration_completion.py) | 3 | Startup must distinguish an empty stealth table from failed hydration. |
-| [test_stealth_order_bridge_scheduler_contract.py](unit/test_stealth_order_bridge_scheduler_contract.py) | 74 | Focused contract tests for the event-driven stealth-order bridge. |
+| [test_stealth_order_bridge_scheduler_contract.py](unit/test_stealth_order_bridge_scheduler_contract.py) | 75 | Focused contract tests for the event-driven stealth-order bridge. |
 | [test_stealth_order_load_all_statuses.py](unit/test_stealth_order_load_all_statuses.py) | 4 | Test for verifying EXECUTED orders are loaded after engine restart. |
 | [test_stealth_order_manager.py](unit/test_stealth_order_manager.py) | 25 | Unit tests for StealthOrderManager. |
 | [test_stealth_order_persistence_adapter.py](unit/test_stealth_order_persistence_adapter.py) | 5 | Contracts for the stealth manager's typed persistence capabilities. |

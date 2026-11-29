@@ -3,13 +3,18 @@
 ## Status
 
 - Last updated (ET): 2026-11-29.
+- Completed implementation objective: public market-data Stage 6.3C. When no
+  configured public replica supplies usable heartbeat/ticker evidence for more
+  than three seconds, one typed unknown-count all-product boundary is ordered
+  before the first admitted recovery ticker. Exact counts remain limited to
+  local FIFO discard; both bounded queues preserve merged evidence; and only
+  in-progress continuous price/spread holds reset.
 - Completed implementation objective: public market-data Stage 6.3B. The
   payload-only 120-180 second public deduplication buckets are replaced by one
   bounded, connection-aware 250 ms occurrence correlator while retaining three
   redundant public connections and normalized channel-plus-event payload
   identity. Same-source repeats and uncertain evidence are admitted; distinct
-  replica-generation copies inside one live cohort are suppressed. Stage 6.3C
-  remains unapproved.
+  replica-generation copies inside one live cohort are suppressed.
 - Stage 6.3B implementation base: local `prod` and `origin/prod` at
   `27780bc2` (`Observe redundant public feed health`), with a clean worktree.
 - Completed implementation objective: public market-data Stage 6.3A. Every
@@ -22,8 +27,8 @@
   parsing, cross-replica deduplication, bounded ticker ingress/recovery, ordered
   ticker effects, latest state, telemetry, metrics, and health. `OrderEngine`
   retains the authenticated private feed and execution lifecycle. Both owners
-  use one shared mechanical WebSocket runner; checklist item 6 is complete and
-  Stage 6.3 continuity semantics remain separately gated.
+  use one shared mechanical WebSocket runner; checklist item 6 is complete. At
+  that checkpoint, Stage 6.3 continuity semantics remained separately gated.
 - Completed implementation objective: public market-data Stage 6.1. The
   canonical runtime now composes one metrics tracker, one bounded telemetry
   recorder, and one database adapter; dashboard reads and history hydration
@@ -138,40 +143,41 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: public market-data Stage 6.3B connection-aware,
-  short-window occurrence correlation.
-- Implemented behavior: preserve three public replicas and normalized payload
-  hashing; admit the first occurrence, suppress only matching copies from
-  other `(replica_id, generation)` sources inside one non-refreshing 250 ms
-  cohort, and admit repeated identical payloads from the same source as new
-  evidence. Correlation state is lock-protected, bounded to 10,000 cohorts,
-  monotonic, process-local, and fail-open when identity or correlation is
-  uncertain.
-- Implemented boundary: add one market-data-owned correlator,
-  replace the component's generic `EventProcessor` usage, retire its bucket
-  rotation worker and constructor controls, expose bounded diagnostic counters,
-  update focused tests and living documentation, reconcile the repository
-  graph, run the complete local gate, and create one task commit.
-- Explicit non-goals: no aggregate blind-interval or strategy continuity
-  authority (Stage 6.3C); no reconnect/retry, ticker queue recovery,
-  readiness, order identity, schema, persistence, operator wire/UI/CLI,
-  deployment/bootstrap/reset, candle-backfill, production database, exchange,
+- Completed objective: public market-data Stage 6.3C aggregate blind-interval
+  continuity authority.
+- Approved behavior: keep replica health passive; add a separate bounded
+  aggregate continuity tracker; use one shared three-second monotonic
+  threshold; arm after initial usable feed evidence; infer no event count from
+  sequence or heartbeat gaps; atomically carry one typed all-product boundary
+  through public and stealth queue recovery; and reset in-progress continuous
+  price/spread holds before the first admitted recovery ticker.
+- Approved implementation boundary: one canonical typed boundary and enum;
+  aggregate feed tracking in the public component; canonical strategy-port,
+  bridge, and scheduler publication/recovery; focused coverage added to the
+  existing complete regression gate; living-documentation and repository-graph
+  reconciliation; and one task-ending single-line commit.
+- Explicit non-goals: no order-identity, database-schema, reconnect/retry,
+  startup-readiness, strategy-definition, UI, operator wire/CLI, deployment,
+  bootstrap, reset, candle-backfill, production-database, exchange-activity,
   or Git-push change.
-- Accepted risk: Coinbase supplies no cross-connection ticker event ID. A
-  matching event received only by a source absent from an earlier live cohort
-  is inherently ambiguous; the short window, bounded state, and fail-open
-  policy prefer possible duplicate leakage over long-lived evidence loss.
-- Approval: the operator approved the complete Stage 6.3B plan, including the
-  250 ms default and bounded occurrence-cohort model, on 2026-11-29.
-- Validation: the complete local non-external gate passed 1,908 tests with 17
-  skipped and 11 external tests deselected. Changed-Python compilation and
-  `git diff --check` passed. Repository-graph build/check reported 439 files,
-  8,974 symbols, 1,561 indexed tests, and 203 semantic records with no parse
-  findings, fatal errors, history-snapshot errors, or mismatches. The module
-  boundary remains 3/0/19/5 with item 6 empty.
-- Next gate: Stage 6.3C aggregate blind-interval/continuity authority remains
-  unapproved and requires a new focused investigation, blast-radius review,
-  recommendation, and operator decision before implementation.
+- Accepted limits: the boundary proves only that local market continuity was
+  unobservable, not how many Coinbase events were missed. Shorter gaps and
+  server-side ticker omissions while heartbeats continue remain undetectable.
+  A false positive restarts an uncommitted hold; `TRIGGERED` snapshots remain
+  immutable.
+- Approval: the operator approved the complete Stage 6.3C implementation plan,
+  including the three-second threshold, on 2026-11-29.
+- Validation: mandatory regression gate `1,136 passed, 17 skipped`; complete
+  non-external gate `1,924 passed, 17 skipped, 11 deselected`; changed-Python
+  compilation and `git diff --check` passed. Repository graph build/check
+  reports 442 files, 9,016 symbols, 1,574 indexed tests, and 204 semantic
+  records with no parse findings, fatal errors, or mismatches.
+- Closeout: implementation, tests, executable module zones, design spec,
+  living docs, graph semantics, and handoff are reconciled in the task-ending
+  commit. No production database or exchange endpoint was touched.
+- Next gate: modular-monolith checklist item 7. Begin with the required fresh
+  codebase review, focused evidence search, blast-radius recommendation, and
+  operator discussion before approving any operator-transport change.
 
 ## Completed Automation Checklist
 
@@ -201,8 +207,8 @@
 
 Items 1 through 6 are complete. The incomplete partial-fill strategy and
 synthetic execution-progress model are retired. Public-feed observation Stage
-6.3A and occurrence-correlation Stage 6.3B are complete; Stage 6.3C remains a
-separately gated behavioral review, not unfinished ownership work.
+6.3A, occurrence-correlation Stage 6.3B, and aggregate-continuity Stage 6.3C
+are complete and validated.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
    complete and validated; canonical product-type coverage is retained.
@@ -318,8 +324,12 @@ separately gated behavioral review, not unfinished ownership work.
    staleness evidence without admission or strategy authority. Complete and
    validated. Stage 6.3B replaces minute-scale payload buckets with bounded,
    connection-aware 250 ms occurrence correlation while preserving three
-   replicas; complete and validated. Aggregate-continuity Stage 6.3C remains
-   separately gated.
+   replicas; complete and validated. Stage 6.3C adds a separate three-second
+   aggregate union-liveness tracker, a typed exact-versus-unknown continuity
+   boundary, atomic preservation through both bounded queues, and ordered
+   reset of only in-progress continuous price/spread holds; complete and
+   validated. Passive replica counters retain no strategy or reconnect
+   authority, and item-6 debt remains empty.
 7. Separate operator WebSocket transport from application commands and read
    projections. The approved console Stage 1 framing and Stage 2A complete
    bidirectional schema/producer-validation foundation are present, but

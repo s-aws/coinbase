@@ -24,8 +24,10 @@ from bridges.stealth_event_deadline_scheduler import (
     MarketEvent,
     StealthEventDeadlineScheduler,
 )
+from core.market_continuity import MarketContinuityBoundary
 from core.enums import (
     EngineState,
+    MarketContinuityCause,
     MarketEventMode,
     OrderStatus,
     RevealConditionType,
@@ -42,6 +44,13 @@ from tests.stealth_persistence_fakes import (
     inert_stealth_persistence,
     terminal_follow_up_origin,
 )
+
+
+def _loss_boundary(counts: Mapping[str, int]) -> MarketContinuityBoundary:
+    return MarketContinuityBoundary.exact_loss(
+        MarketContinuityCause.PUBLIC_TICKER_QUEUE_LOSS,
+        counts,
+    )
 
 
 def _terminal_created(
@@ -504,13 +513,11 @@ def test_continuity_reset_rechecks_readiness_after_sid_lock_wait() -> None:
                 product_id="CONTRACT-A",
                 payload={
                     "time": datetime.utcnow(),
-                    "source": "continuity_reset",
+                    "source": "public_ticker_queue_loss",
                 },
                 published_monotonic=time.monotonic(),
                 contains_market_snapshot=False,
-                continuity_reset=True,
-                discarded_event_count=1,
-                continuity_reset_counts=(("CONTRACT-A", 1),),
+                continuity_boundary=_loss_boundary({"CONTRACT-A": 1}),
             ),
         ),
     )
@@ -528,6 +535,48 @@ def test_continuity_reset_rechecks_readiness_after_sid_lock_wait() -> None:
     assert manager.in_memory_orders["sid-a"]["status"] == (
         StealthOrderStatus.PENDING.value
     )
+    scheduler.stop()
+
+
+def test_unknown_count_feed_boundary_resets_all_continuous_products_only() -> None:
+    triggered = _pending_price_order("sid-triggered", "CONTRACT-A")
+    triggered["status"] = StealthOrderStatus.TRIGGERED.value
+    manager = FakeStealthManager((
+        _pending_price_order("sid-a", "CONTRACT-A"),
+        _pending_price_order("sid-b", "CONTRACT-B"),
+        _time_delay_order("sid-time", "CONTRACT-A"),
+        triggered,
+    ))
+    bridge, scheduler = _new_bridge(manager)
+    boundary = MarketContinuityBoundary.aggregate_blind_interval(
+        ("CONTRACT-A", "CONTRACT-B"),
+        evidence_gap_seconds=4.5,
+    )
+
+    bridge._handle_market_event(MarketEvent(
+        sequence=1,
+        product_id="CONTRACT-A",
+        payload={"time": datetime.utcnow()},
+        published_monotonic=time.monotonic(),
+        contains_market_snapshot=False,
+        continuity_boundary=boundary,
+    ))
+
+    assert manager.in_memory_orders["sid-a"]["status"] == (
+        StealthOrderStatus.HIDDEN.value
+    )
+    assert manager.in_memory_orders["sid-b"]["status"] == (
+        StealthOrderStatus.HIDDEN.value
+    )
+    assert manager.in_memory_orders["sid-time"]["status"] == (
+        StealthOrderStatus.HIDDEN.value
+    )
+    assert manager.in_memory_orders["sid-triggered"]["status"] == (
+        StealthOrderStatus.TRIGGERED.value
+    )
+    reset_actions = [action for action in manager.actions if action[0] == "reset"]
+    assert [action[1] for action in reset_actions] == ["sid-a", "sid-b"]
+    assert all("missing event count unknown" in action[2] for action in reset_actions)
     scheduler.stop()
 
 
@@ -1394,10 +1443,10 @@ def test_out_of_order_false_ticker_invalidates_only_the_existing_hold() -> None:
     assert accepted == TickerPublicationDisposition.ACCEPTED
     assert stale == TickerPublicationDisposition.STALE_INVALIDATION
     assert batch.market_events[0].mode == MarketEventMode.NORMAL
-    assert batch.market_events[0].continuity_reset is False
+    assert batch.market_events[0].continuity_boundary is None
     assert batch.market_events[0].payload["price"] == 102.0
     assert batch.market_events[1].mode == MarketEventMode.STALE_INVALIDATION
-    assert batch.market_events[1].continuity_reset is False
+    assert batch.market_events[1].continuity_boundary is None
     assert batch.market_events[1].contains_market_snapshot is False
     assert batch.market_events[1].payload["price"] == 99.0
     assert batch.market_events[1].payload["source"] == "ticker"
@@ -1566,8 +1615,10 @@ def test_stale_invalidation_overflow_uses_existing_continuity_recovery() -> None
     assert disposition == TickerPublicationDisposition.STALE_INVALIDATION
     assert recovery_event.mode == MarketEventMode.NORMAL
     assert recovery_event.contains_market_snapshot is False
-    assert recovery_event.continuity_reset is True
-    assert recovery_event.continuity_reset_counts == (("CONTRACT-A", 2),)
+    assert recovery_event.continuity_boundary is not None
+    assert recovery_event.continuity_boundary.discarded_event_counts == (
+        ("CONTRACT-A", 2),
+    )
     assert manager._market_cache["CONTRACT-A"]["price"] == 102.0
     assert manager.evaluated_market_prices == []
     assert manager.in_memory_orders["sid-pending"]["status"] == (
@@ -1674,7 +1725,7 @@ def test_fifo_overflow_replaces_backlog_and_resets_hold_before_newest_tick() -> 
         recovery_event = batch.market_events[0]
         assert recovery_event.product_id == "CONTRACT-A"
         assert recovery_event.payload["price"] == 90.0
-        assert recovery_event.continuity_reset is True
+        assert recovery_event.continuity_boundary is not None
         assert manager.evaluated_market_prices == [90.0]
 
         order = manager.in_memory_orders["sid-pending"]
@@ -1731,8 +1782,8 @@ def test_fifo_overflow_resets_every_product_whose_events_are_discarded() -> None
         recovery_event = batch.market_events[0]
         assert recovery_event.product_id == "CONTRACT-A"
         assert recovery_event.payload["price"] == 90.0
-        assert recovery_event.continuity_reset is True
-        assert recovery_event.continuity_reset_counts == (
+        assert recovery_event.continuity_boundary is not None
+        assert recovery_event.continuity_boundary.discarded_event_counts == (
             ("CONTRACT-B", 1),
             ("CONTRACT-A", 1),
         )
@@ -1856,9 +1907,7 @@ def test_continuity_reset_persistence_failure_resets_peers_then_latches(
         },
         published_monotonic=time.monotonic(),
         contains_market_snapshot=True,
-        continuity_reset=True,
-        discarded_event_count=1,
-        continuity_reset_counts=(("CONTRACT-A", 1),),
+        continuity_boundary=_loss_boundary({"CONTRACT-A": 1}),
     )
 
     try:
@@ -1982,12 +2031,10 @@ def test_websocket_execution_update_waits_for_continuity_reset_ownership() -> No
     event = MarketEvent(
         sequence=1,
         product_id="CONTRACT-A",
-        payload={"source": "continuity_reset", "time": datetime.utcnow()},
+        payload={"source": "public_ticker_queue_loss", "time": datetime.utcnow()},
         published_monotonic=time.monotonic(),
         contains_market_snapshot=False,
-        continuity_reset=True,
-        discarded_event_count=1,
-        continuity_reset_counts=(("CONTRACT-A", 1),),
+        continuity_boundary=_loss_boundary({"CONTRACT-A": 1}),
     )
 
     reset_thread = threading.Thread(

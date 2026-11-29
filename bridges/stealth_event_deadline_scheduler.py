@@ -30,7 +30,15 @@ import threading
 import time
 from typing import Any, Callable, Deque, Dict, Optional, Tuple, Union
 
-from core.enums import MarketEventMode, StealthWakePurpose
+from core.market_continuity import (
+    MarketContinuityBoundary,
+    merge_market_continuity_boundaries,
+)
+from core.enums import (
+    MarketContinuityCause,
+    MarketEventMode,
+    StealthWakePurpose,
+)
 
 
 class SchedulerStoppedError(RuntimeError):
@@ -55,9 +63,7 @@ class MarketEvent:
     published_monotonic: float
     mode: MarketEventMode = MarketEventMode.NORMAL
     contains_market_snapshot: bool = True
-    continuity_reset: bool = False
-    discarded_event_count: int = 0
-    continuity_reset_counts: Tuple[Tuple[str, int], ...] = ()
+    continuity_boundary: Optional[MarketContinuityBoundary] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,37 +228,27 @@ class StealthEventDeadlineScheduler:
                     published_monotonic=float(self._clock()),
                     mode=mode,
                     contains_market_snapshot=(mode == MarketEventMode.NORMAL),
-                    continuity_reset=False,
-                    discarded_event_count=0,
-                    continuity_reset_counts=(),
+                    continuity_boundary=None,
                 )
             )
             self._condition.notify_all()
             return sequence
 
-    def publish_market_continuity_reset(
+    def publish_market_continuity_boundary(
         self,
-        product_id: str,
+        boundary: MarketContinuityBoundary,
         payload: Any = None,
-        *,
-        discarded_event_count: int = 1,
     ) -> int:
-        """Append an explicit upstream-loss marker to the market FIFO.
+        """Append one typed continuity boundary to the market FIFO.
 
-        This is distinct from ordinary publication: the owner has proof that
-        one or more earlier events for ``product_id`` were lost before reaching
-        this scheduler.  Queue bounds still apply, allowing the bridge to use
-        the same loud whole-backlog recovery as ordinary overflow.
+        Exact local loss and unknown-count feed blindness use this same ordered
+        path. Queue bounds still apply, allowing the bridge to use the same
+        loud whole-backlog recovery as ordinary publication.
         """
 
-        if not isinstance(product_id, str) or not product_id.strip():
-            raise ValueError("product_id must be a non-empty string")
-        if (
-            isinstance(discarded_event_count, bool)
-            or not isinstance(discarded_event_count, int)
-            or discarded_event_count <= 0
-        ):
-            raise ValueError("discarded_event_count must be a positive integer")
+        if not isinstance(boundary, MarketContinuityBoundary):
+            raise TypeError("boundary must be a MarketContinuityBoundary")
+        product_id = boundary.affected_product_ids[0]
 
         with self._condition:
             self._require_running_locked()
@@ -272,11 +268,7 @@ class StealthEventDeadlineScheduler:
                     payload=payload,
                     published_monotonic=float(self._clock()),
                     contains_market_snapshot=False,
-                    continuity_reset=True,
-                    discarded_event_count=int(discarded_event_count),
-                    continuity_reset_counts=(
-                        (product_id, int(discarded_event_count)),
-                    ),
+                    continuity_boundary=boundary,
                 )
             )
             self._condition.notify_all()
@@ -287,7 +279,7 @@ class StealthEventDeadlineScheduler:
         product_id: str,
         payload: Any = None,
         *,
-        additional_discarded_event_count: int = 0,
+        incoming_boundary: Optional[MarketContinuityBoundary] = None,
         contains_market_snapshot: bool = True,
     ) -> Tuple[MarketEvent, ...]:
         """Atomically replace the queued backlog with one recovery event.
@@ -305,12 +297,11 @@ class StealthEventDeadlineScheduler:
         if not isinstance(product_id, str) or not product_id.strip():
             raise ValueError("product_id must be a non-empty string")
         if (
-            isinstance(additional_discarded_event_count, bool)
-            or not isinstance(additional_discarded_event_count, int)
-            or additional_discarded_event_count < 0
+            incoming_boundary is not None
+            and not isinstance(incoming_boundary, MarketContinuityBoundary)
         ):
-            raise ValueError(
-                "additional_discarded_event_count must be a non-negative integer"
+            raise TypeError(
+                "incoming_boundary must be a MarketContinuityBoundary"
             )
         if not isinstance(contains_market_snapshot, bool):
             raise TypeError("contains_market_snapshot must be a bool")
@@ -320,6 +311,7 @@ class StealthEventDeadlineScheduler:
             discarded = tuple(self._market_events)
             self._market_events.clear()
 
+            inherited_boundaries = []
             discarded_counts: Dict[str, int] = {}
 
             def add_discarded_count(
@@ -334,18 +326,8 @@ class StealthEventDeadlineScheduler:
                 )
 
             for event in discarded:
-                inherited_counts = event.continuity_reset_counts
-                if inherited_counts:
-                    for inherited_product_id, inherited_count in inherited_counts:
-                        add_discarded_count(
-                            inherited_product_id,
-                            inherited_count,
-                        )
-                elif event.continuity_reset:
-                    add_discarded_count(
-                        event.product_id,
-                        event.discarded_event_count,
-                    )
+                if event.continuity_boundary is not None:
+                    inherited_boundaries.append(event.continuity_boundary)
 
                 if event.contains_market_snapshot:
                     # The queued snapshot itself is also being discarded.  A
@@ -358,18 +340,24 @@ class StealthEventDeadlineScheduler:
                     # boundary, so overflow recovery must count it exactly.
                     add_discarded_count(event.product_id, 1)
 
-            add_discarded_count(
-                product_id,
-                additional_discarded_event_count,
+            exact_loss_boundary = None
+            if discarded_counts:
+                exact_loss_boundary = MarketContinuityBoundary.exact_loss(
+                    MarketContinuityCause.STEALTH_MARKET_QUEUE_LOSS,
+                    discarded_counts,
+                )
+            recovery_boundary = merge_market_continuity_boundaries(
+                *inherited_boundaries,
+                incoming_boundary,
+                exact_loss_boundary,
             )
 
             # One aggregate boundary preserves a hard queue bound even when
             # the discarded backlog spans more products than the configured
-            # capacity.  When present, the current publication is the sole
-            # retained market snapshot; every other affected product waits for
-            # its next tick after the bridge consumes its reset count.
+            # capacity. When present, the current publication is the sole
+            # retained market snapshot; every affected product waits for its
+            # next tick after the bridge consumes the typed boundary.
             sequence = self._new_sequence_locked()
-            reset_count_items = tuple(discarded_counts.items())
             self._market_events.append(
                 MarketEvent(
                     sequence=sequence,
@@ -377,9 +365,7 @@ class StealthEventDeadlineScheduler:
                     payload=payload,
                     published_monotonic=float(self._clock()),
                     contains_market_snapshot=contains_market_snapshot,
-                    continuity_reset=bool(reset_count_items),
-                    discarded_event_count=sum(discarded_counts.values()),
-                    continuity_reset_counts=reset_count_items,
+                    continuity_boundary=recovery_boundary,
                 )
             )
             self._condition.notify_all()

@@ -100,7 +100,8 @@ High-impact enums:
 - `OrderPlacementOutcome`, `CancelRequestOutcome`
 - `EventStreamType`, `EventSourceChannel`
 - `EngineState`, `WebSocketEventType`, `UserFeedPhase`,
-  `PublicFeedReplicaPhase`, `PublicFeedObservationType`
+  `PublicFeedReplicaPhase`, `PublicFeedObservationType`,
+  `MarketContinuityCause`
 - `OperatorRpcMethod`, `OperatorNotificationMethod`, `OperatorOutcome`,
   `OperatorErrorReason`, `OperatorRpcErrorCode`
 
@@ -116,7 +117,30 @@ inside an order row. `UserFeedPhase` is connection-generation state only:
 `AWAITING_SNAPSHOT`, `BOOTSTRAPPING`, `LIVE`, or `DESYNCHRONIZED`.
 `PublicFeedReplicaPhase` and `PublicFeedObservationType` describe passive,
 process-local public-feed diagnostics only; they carry no ticker-admission,
-reconnect, continuity-reset, or strategy authority.
+reconnect, continuity-boundary, or strategy authority.
+
+`MarketContinuityCause` describes why ordered market evidence became
+unprovable. `PUBLIC_TICKER_QUEUE_LOSS` and `STEALTH_MARKET_QUEUE_LOSS` require
+exact positive per-product counts proven by local discard. An
+`AGGREGATE_PUBLIC_FEED_BLIND_INTERVAL` carries interval count and longest
+monotonic duration but never a missing-event count.
+`PUBLIC_FEED_CONTINUITY_OBSERVER_FAILURE` is an unknown-count fail-closed cause.
+
+## Market Continuity Boundary (`core/market_continuity.py`)
+
+`MarketContinuityBoundary` is an immutable process-local value containing:
+
+- ordered, deduplicated `MarketContinuityCause` values;
+- ordered, deduplicated affected product IDs;
+- optional exact positive discard counts for affected products;
+- aggregate blind-interval count; and
+- longest observed aggregate blind duration.
+
+Construction rejects empty/invalid products and mismatched cause/evidence
+pairs. Merge sums exact counts and interval counts, retains the longest blind
+duration, and preserves the union of causes/products. It is ordered control
+evidence carried through bounded public and stealth FIFOs, not database truth,
+exchange execution evidence, or an order identifier.
 
 `EngineState.STARTING` is the initial fail-closed runtime state. It permits
 cancellation, fill handling, and DB completion but rejects originating work.

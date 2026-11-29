@@ -8,8 +8,9 @@ from unittest.mock import Mock
 
 import pytest
 
+import business.public_market_data as public_market_data_module
 from business.public_market_data import PublicMarketDataComponent
-from core.enums import PublicFeedReplicaPhase
+from core.enums import MarketContinuityCause, PublicFeedReplicaPhase
 
 
 pytestmark = pytest.mark.regression
@@ -161,6 +162,18 @@ def test_metrics_and_health_are_detached_component_reads() -> None:
     }
     assert health["replica_health"]["configured_replicas"] == 3
     assert health["replica_health"]["opened_replicas"] == 0
+    assert health["continuity"] == {
+        "enabled": True,
+        "blind_after_seconds": 3.0,
+        "armed": False,
+        "last_evidence_age_seconds": None,
+        "last_replica_id": None,
+        "last_channel": None,
+        "blind_interval_count": 0,
+        "monotonic_regression_count": 0,
+        "observation_failure_count": 0,
+        "pending_boundary": None,
+    }
     assert [
         replica["replica_id"]
         for replica in health["replica_health"]["replicas"]
@@ -194,7 +207,7 @@ def test_replica_gap_observation_does_not_change_ticker_admission() -> None:
     component.connect_to_websocket(2)
 
     assert component.event_queue["ticker"].qsize() == 2
-    component._strategy_sink.publish_market_continuity_reset.assert_not_called()
+    component._strategy_sink.publish_market_continuity_boundary.assert_not_called()
     replica = component.snapshot_health()["replica_health"]["replicas"][2]
     assert replica["phase"] == PublicFeedReplicaPhase.CLOSED.value
     assert replica["generation"] == 1
@@ -285,3 +298,115 @@ def test_health_observation_failure_cannot_drop_a_valid_ticker() -> None:
 
     assert component.event_queue["ticker"].qsize() == 1
     component.log_message.assert_called_once()
+
+
+def test_aggregate_blind_interval_is_ordered_before_recovery_ticker(
+    monkeypatch,
+) -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+    clock = [1.0]
+    monkeypatch.setattr(
+        public_market_data_module,
+        "monotonic",
+        lambda: clock[0],
+    )
+    generations = [
+        component._public_feed_health.begin_generation(
+            replica_id,
+            observed_monotonic=0.0,
+        )
+        for replica_id in range(3)
+    ]
+    component.on_message(
+        json.dumps({
+            "channel": "heartbeats",
+            "sequence_num": 1,
+            "events": [{"heartbeat_counter": "1"}],
+        }),
+        replica_id=0,
+        generation=generations[0],
+    )
+
+    clock[0] = 5.5
+    component.on_message(
+        json.dumps({
+            "channel": "ticker",
+            "timestamp": "2026-11-29T12:00:05Z",
+            "sequence_num": 2,
+            "events": [{
+                "type": "update",
+                "tickers": [{
+                    "product_id": "BTC-USDC",
+                    "price": "101",
+                    "best_bid": "100",
+                    "best_ask": "102",
+                }],
+            }],
+        }),
+        replica_id=1,
+        generation=generations[1],
+    )
+
+    queued = component.event_queue["ticker"].get_nowait()
+    component._process_ticker_event(queued)
+
+    boundary_call = (
+        component._strategy_sink.publish_market_continuity_boundary
+    )
+    boundary_call.assert_called_once()
+    boundary = boundary_call.call_args.args[0]
+    assert boundary.causes == (
+        MarketContinuityCause.AGGREGATE_PUBLIC_FEED_BLIND_INTERVAL,
+    )
+    assert boundary.discarded_event_counts == ()
+    assert boundary.max_aggregate_blind_seconds == 4.5
+    method_names = [call[0] for call in component._strategy_sink.method_calls]
+    assert method_names.index("publish_market_continuity_boundary") < (
+        method_names.index("publish_ticker_update")
+    )
+
+
+def test_continuity_observer_failure_becomes_fail_closed_boundary() -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+    component._public_feed_continuity.observe_usable_envelope = Mock(
+        side_effect=RuntimeError("synthetic observer failure")
+    )
+    generation = component._public_feed_health.begin_generation(
+        0,
+        observed_monotonic=0.0,
+    )
+
+    component.on_message(
+        json.dumps({
+            "channel": "ticker",
+            "timestamp": "2026-11-29T12:00:00Z",
+            "sequence_num": 1,
+            "events": [{
+                "type": "update",
+                "tickers": [{
+                    "product_id": "BTC-USDC",
+                    "price": "100",
+                    "best_bid": "99",
+                    "best_ask": "101",
+                }],
+            }],
+        }),
+        replica_id=0,
+        generation=generation,
+    )
+
+    queued = component.event_queue["ticker"].get_nowait()
+    component._process_ticker_event(queued)
+    boundary = (
+        component._strategy_sink.publish_market_continuity_boundary
+        .call_args.args[0]
+    )
+    assert boundary.causes == (
+        MarketContinuityCause.PUBLIC_FEED_CONTINUITY_OBSERVER_FAILURE,
+    )
+    assert boundary.discarded_event_counts == ()
+    assert component.snapshot_health()["continuity"][
+        "observation_failure_count"
+    ] == 1

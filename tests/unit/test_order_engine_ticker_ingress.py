@@ -8,9 +8,14 @@ from queue import Queue
 from types import SimpleNamespace
 
 import business.public_market_data as market_data_module
+from core.market_continuity import MarketContinuityBoundary
 from business.public_event_correlator import CrossReplicaEventCorrelator
 from business.public_market_data import PublicMarketDataComponent
-from core.enums import ChannelType, TickerPublicationDisposition
+from core.enums import (
+    ChannelType,
+    MarketContinuityCause,
+    TickerPublicationDisposition,
+)
 
 
 def _bare_ingress_engine(*, queue_size: int) -> PublicMarketDataComponent:
@@ -200,7 +205,7 @@ def test_full_ticker_queue_discards_backlog_with_exact_product_counts():
     ticker_queue.put_nowait(first)
     ticker_queue.put_nowait(second)
 
-    discarded_count, reset_counts = (
+    discarded_count, boundary = (
         engine._enqueue_ticker_event_with_recovery(
             ChannelType.TICKER.value,
             newest,
@@ -208,12 +213,16 @@ def test_full_ticker_queue_discards_backlog_with_exact_product_counts():
     )
 
     assert discarded_count == 2
-    assert reset_counts == {"BTC-USD": 2, "ETH-USD": 1}
+    assert boundary is not None
+    assert boundary.discarded_event_counts == (
+        ("BTC-USD", 2),
+        ("ETH-USD", 1),
+    )
     assert ticker_queue.qsize() == 1
     assert ticker_queue.get_nowait() is newest
     assert newest[
-        market_data_module._TICKER_CONTINUITY_RESET_COUNTS_KEY
-    ] == {"BTC-USD": 2, "ETH-USD": 1}
+        market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY
+    ] is boundary
     assert newest["tickers"][0]["product_id"] == "SOL-USD"
 
 
@@ -228,11 +237,11 @@ def test_repeated_ticker_overflow_preserves_prior_continuity_loss_counts():
         first_recovery,
     )
     assert first_recovery[
-        market_data_module._TICKER_CONTINUITY_RESET_COUNTS_KEY
-    ] == {"BTC-USD": 1}
+        market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY
+    ].discarded_event_counts == (("BTC-USD", 1),)
 
     second_recovery = _ticker_event("SOL-USD", "3")
-    discarded_count, reset_counts = (
+    discarded_count, boundary = (
         engine._enqueue_ticker_event_with_recovery(
             ChannelType.TICKER.value,
             second_recovery,
@@ -240,11 +249,47 @@ def test_repeated_ticker_overflow_preserves_prior_continuity_loss_counts():
     )
 
     assert discarded_count == 1
-    assert reset_counts == {"BTC-USD": 1, "ETH-USD": 1}
+    assert boundary is not None
+    assert boundary.discarded_event_counts == (
+        ("BTC-USD", 1),
+        ("ETH-USD", 1),
+    )
     assert second_recovery[
-        market_data_module._TICKER_CONTINUITY_RESET_COUNTS_KEY
-    ] == reset_counts
+        market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY
+    ] is boundary
     assert ticker_queue.get_nowait() is second_recovery
+
+
+def test_ticker_overflow_preserves_pending_unknown_feed_boundary() -> None:
+    engine = _bare_ingress_engine(queue_size=1)
+    engine.product_ids = ("BTC-USD", "ETH-USD")
+    engine._pending_market_continuity_boundary = (
+        MarketContinuityBoundary.aggregate_blind_interval(
+            engine.product_ids,
+            evidence_gap_seconds=4.25,
+        )
+    )
+    ticker_queue = engine.event_queue[ChannelType.TICKER.value]
+    ticker_queue.put_nowait(_ticker_event("BTC-USD", "1"))
+
+    discarded_count, boundary = engine._enqueue_ticker_event_with_recovery(
+        ChannelType.TICKER.value,
+        _ticker_event("ETH-USD", "2"),
+    )
+
+    assert discarded_count == 1
+    assert boundary is not None
+    assert boundary.causes == (
+        MarketContinuityCause.AGGREGATE_PUBLIC_FEED_BLIND_INTERVAL,
+        MarketContinuityCause.PUBLIC_TICKER_QUEUE_LOSS,
+    )
+    assert boundary.discarded_event_counts == (("BTC-USD", 1),)
+    assert boundary.max_aggregate_blind_seconds == 4.25
+    assert engine._pending_market_continuity_boundary is None
+    retained = ticker_queue.get_nowait()
+    assert retained[
+        market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY
+    ] is boundary
 
 
 def test_overflow_retains_newest_coinbase_envelope_not_latest_host_producer():
@@ -262,7 +307,7 @@ def test_overflow_retains_newest_coinbase_envelope_not_latest_host_producer():
         "2026-08-27T12:00:01Z"
     )
     older_current[market_data_module._TICKER_RECEIVED_MONOTONIC_KEY] = 101.0
-    discarded_count, reset_counts = (
+    discarded_count, boundary = (
         engine._enqueue_ticker_event_with_recovery(
             ChannelType.TICKER.value,
             older_current,
@@ -270,12 +315,13 @@ def test_overflow_retains_newest_coinbase_envelope_not_latest_host_producer():
     )
 
     assert discarded_count == 1
-    assert reset_counts == {"ETH-USD": 1}
+    assert boundary is not None
+    assert boundary.discarded_event_counts == (("ETH-USD", 1),)
     retained = ticker_queue.get_nowait()
     assert retained is newer
     assert retained[
-        market_data_module._TICKER_CONTINUITY_RESET_COUNTS_KEY
-    ] == {"ETH-USD": 1}
+        market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY
+    ] is boundary
     assert retained[
         market_data_module._TICKER_RECEIVED_MONOTONIC_KEY
     ] == 100.0
@@ -301,21 +347,13 @@ def test_ticker_worker_publishes_resets_before_retained_tick_and_forwards_time(
     calls = []
 
     class RecordingStealthBridge:
-        def publish_market_continuity_reset(
+        def publish_market_continuity_boundary(
             self,
-            product_id,
+            boundary,
             *,
-            discarded_event_count,
             event_time,
         ):
-            calls.append(
-                (
-                    "reset",
-                    product_id,
-                    discarded_event_count,
-                    event_time,
-                )
-            )
+            calls.append(("boundary", boundary, event_time))
 
         def publish_ticker_update(self, product_id, ticker, *, event_time):
             calls.append(("ticker", product_id, ticker, event_time))
@@ -352,32 +390,30 @@ def test_ticker_worker_publishes_resets_before_retained_tick_and_forwards_time(
 
     event_time = "2026-08-27T12:35:00Z"
     retained_ticker = _ticker_event("SOL-USD", "0")["tickers"][0]
+    boundary = MarketContinuityBoundary.exact_loss(
+        MarketContinuityCause.PUBLIC_TICKER_QUEUE_LOSS,
+        {"BTC-USD": 2, "ETH-USD": 1},
+    )
     engine.event_queue[ChannelType.TICKER.value].put_nowait(
         {
             "type": "update",
             "tickers": [retained_ticker],
             market_data_module._COINBASE_MESSAGE_TIMESTAMP_KEY: event_time,
             market_data_module._TICKER_RECEIVED_MONOTONIC_KEY: 111.222,
-            market_data_module._TICKER_CONTINUITY_RESET_COUNTS_KEY: {
-                "BTC-USD": 2,
-                "ETH-USD": 1,
-            },
+            market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY: boundary,
         }
     )
 
     engine.generate_process_event_worker(ChannelType.TICKER.value)()
 
-    assert calls[:2] == [
-        ("reset", "BTC-USD", 2, event_time),
-        ("reset", "ETH-USD", 1, event_time),
-    ]
-    assert calls[2] == (
+    assert calls[0] == ("boundary", boundary, event_time)
+    assert calls[1] == (
         "ticker",
         "SOL-USD",
         retained_ticker,
         event_time,
     )
-    assert calls[3] == (
+    assert calls[2] == (
         "anchor",
         "SOL-USD",
         retained_ticker,

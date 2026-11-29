@@ -2,11 +2,11 @@
 
 | Field | Value |
 |---|---|
-| Status | `ACCEPTED` |
-| Operator approval | Stages 6.1, 6.2, observation-only Stage 6.3A, and connection-aware Stage 6.3B approved on 2026-11-29; Stage 6.3C requires separate approval |
+| Status | `IMPLEMENTED` |
+| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29 |
 | Checklist or objective | Modular-monolith checklist item 6 |
-| Last evidence review | 2026-11-29 Stage 6.3B implementation and closeout based on `27780bc2` |
-| Implementation | Stages 6.1, 6.2, 6.3A, and 6.3B implemented and validated; Stage 6.3C not authorized |
+| Last evidence review | 2026-11-29 Stage 6.3C implementation and closeout based on `fa8af35d` |
+| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C implemented, reconciled, and validated |
 
 ## Problem
 
@@ -44,12 +44,11 @@ replace a newer live latest-price marker with older evidence.
 Checklist item 6 was delivered in separately reviewed stages. Stage 6.1
 created the instance-owned state and persistence foundation without moving
 public-feed ownership. Stage 6.2 performed the actual ownership extraction.
-Stage 6.3 is split into independently gated observation, deduplication, and
-aggregate-continuity stages. Observation-only Stage 6.3A is implemented.
-Connection-aware Stage 6.3B is implemented. Stage 6.3C remains unapproved.
-
-Stages 6.1, 6.2, 6.3A, and 6.3B are complete. Stage 6.3C remains separately
-gated and is not required to make the ownership boundary truthful.
+Stage 6.3 was split into independently gated observation, deduplication, and
+aggregate-continuity stages. Observation-only Stage 6.3A, connection-aware
+Stage 6.3B, and aggregate-continuity Stage 6.3C are implemented. The ownership
+boundary was already truthful after Stage 6.2; Stage 6.3C adds the separately
+approved strategy-safety behavior.
 
 ## Ownership and Invariants
 
@@ -67,6 +66,12 @@ gated and is not required to make the ownership boundary truthful.
   worker. It observes per-open generations, envelope sequences, heartbeat
   counters, message age, and bounded anomaly counters under one lock. Its
   snapshots and logs are diagnostics only.
+- `AggregatePublicFeedContinuityTracker` separately owns one bounded union-
+  liveness clock across configured public heartbeat and ticker envelopes. It
+  has no reconnect authority and does not reinterpret passive counter gaps.
+- `MarketContinuityBoundary` is the shared immutable domain value. It keeps
+  locally proven queue-loss counts separate from unknown-count aggregate feed
+  blindness and rejects contradictory cause/evidence combinations.
 - `OrderEngine` owns the single authenticated private connection,
   `UserFeedProcessor`, order lifecycle, and execution effects. It has no public
   subscription, parser, deduplicator, ticker queue, ticker cache, recorder, or
@@ -223,11 +228,81 @@ does not infer loss, reset strategy continuity, or change reconnect policy.
 
 ### Stage 6.3C: aggregate blind-interval boundary
 
-Separately define when evidence across all replicas proves an aggregate market
-blind interval and what one truthful strategy continuity boundary should carry.
-No missing event count may be fabricated from one replica's sequence gap. Stage
-6.3A gives observations no reset or strategy authority. This stage requires new
-investigation and explicit implementation approval.
+The canonical public configuration observes heartbeat and ticker envelopes
+from every replica through one monotonic union-liveness clock. The tracker arms
+on the first usable configured-channel envelope and emits one recovered blind
+interval only when the next usable envelope arrives more than three seconds
+after the previous union evidence. Startup before arming does not create a
+boundary. Per-replica sequence and heartbeat-counter anomalies remain passive
+Stage 6.3A diagnostics and never create a boundary.
+
+Recovery creates one all-product `MarketContinuityBoundary`. Its aggregate
+interval count and longest observed duration are truthful, but its missing
+event count is unknown. Exact per-product counts exist only for events the
+local public or stealth FIFO actually discards. A continuity-observer defect
+also creates an unknown-count fail-closed boundary; it cannot silently let a
+continuous hold survive an untrusted observer.
+
+The public ticker-ingress lock atomically merges a pending boundary into the
+next admitted ticker and preserves it through newest-envelope queue recovery.
+The ticker worker publishes that boundary once before any ticker in the
+retained envelope. The bridge resolves all products in one call, and the
+stealth FIFO carries or merges the immutable boundary through its own bounded
+recovery. Consumption resets only in-progress continuous price/spread
+conditions under the existing per-order locks. Time-delay definitions and
+already `TRIGGERED` snapshots are unchanged. A reset persistence failure keeps
+the existing peer-reset-then-latch-and-pause fail-closed behavior.
+
+This is continuity safety, not loss reconstruction. Heartbeats continuing
+while server-side ticker events are omitted, gaps of three seconds or less,
+and silence that has not yet recovered remain undetectable by this boundary.
+No sequence or heartbeat counter is converted into a market-event count.
+
+## Stage 6.3C Scope
+
+- One shared `MarketContinuityCause` enum and immutable, mergeable boundary
+  that distinguishes exact local queue loss from unknown-count feed evidence.
+- One fixed-size aggregate public-feed tracker using the existing shared
+  three-second health threshold and local monotonic time.
+- Atomic pending-boundary handoff through the public ticker queue, strategy
+  port, bridge product resolution, and stealth FIFO recovery.
+- Ordered continuous price/spread hold reset before the first admitted
+  recovery ticker reaches condition evaluation.
+- Detached continuity health, truthful diagnostics, focused unit/regression
+  coverage, living documentation, graph evidence, and one task-ending commit.
+
+## Stage 6.3C Non-Goals
+
+- No missing-event inference from Coinbase sequence or heartbeat counters and
+  no exact-loss claim for an aggregate blind interval.
+- No reconnect/retry, primary/failover selection, startup-readiness, public
+  deduplication, strategy-definition, reveal-decision, or trigger-state change.
+- No database/schema, persistence, order identity, operator wire/UI/CLI,
+  deployment, bootstrap, reset, candle-backfill, production-database,
+  exchange-activity, or Git-push change.
+- No claim that continuous market evidence is observable before recovery or
+  while heartbeat envelopes continue normally.
+
+## Stage 6.3C Acceptance Criteria
+
+1. The tracker arms without a startup reset, is thread-safe and bounded, and
+   emits one interval across concurrent recovery callbacks only after a union
+   evidence gap greater than three seconds.
+2. Per-replica sequence and heartbeat-counter observations remain passive and
+   never supply a missing market-event count or reconnect decision.
+3. Exact local FIFO loss and unknown-count aggregate blindness remain distinct
+   typed evidence when boundaries merge through repeated recovery.
+4. One pending boundary survives public and stealth queue overflow and is
+   consumed before the retained ticker reaches stealth condition evaluation.
+5. Only in-progress continuous price/spread holds reset; time-delay and
+   `TRIGGERED` state remain unchanged, and persistence failure still latches
+   and pauses fail closed.
+6. Existing public retry, startup, shutdown, side-effect ordering, schema,
+   persistence, deployment, reset, and candle-backfill behavior is unchanged.
+7. The complete local non-external gate, changed-Python compilation,
+   `git diff --check`, executable module boundary, and graph build/check pass.
+8. Code, tests, living docs, design spec, graph evidence, agent state, and one
+   single-line task commit are reconciled.
 
 ## Stage 6.3A Scope
 
@@ -331,7 +406,8 @@ investigation and explicit implementation approval.
 - Adding replica identity to the hash: makes every redundant copy unique and
   defeats the three-connection design.
 - Selecting one primary public socket: adds failover and aggregate-continuity
-  policy that belongs to separately gated Stage 6.3C.
+  policy that belonged to the then-separately gated Stage 6.3C; the implemented
+  stage instead preserves all configured replicas.
 
 ## Acceptance Criteria
 
@@ -516,7 +592,37 @@ zone and item 6 stays empty.
 No aggregate continuity authority, reconnect or retry policy, ticker recovery,
 side-effect order, strategy policy, schema, persistence, operator wire/UI/CLI,
 deployment, bootstrap, reset, candle backfill, production database, or exchange
-activity changed. Stage 6.3C remains unapproved and separately gated.
+activity changed. At that checkpoint, Stage 6.3C remained unapproved and
+separately gated.
+
+## Stage 6.3C Closeout
+
+All eight Stage 6.3C acceptance criteria are satisfied. One fixed-size
+aggregate tracker now detects a recovered union-liveness gap greater than three
+seconds across configured public heartbeat/ticker envelopes. It emits one
+typed all-product boundary with an unknown missing-event count. Exact positive
+counts remain limited to locally discarded public or stealth FIFO events, and
+the immutable model rejects contradictory cause/evidence combinations.
+
+The public ingress lock preserves pending evidence through newest-envelope
+recovery; the ticker worker publishes it before the retained snapshot; and the
+bridge plus scheduler retain it through their bounded FIFO. Consumption resets
+only in-progress continuous price/spread holds under existing per-order locks.
+Time-delay definitions, `TRIGGERED` state, reconnect ownership, readiness,
+deduplication, and ticker side-effect order are unchanged.
+
+The mandatory regression gate passed 1,136 tests with 17 skipped. The complete
+local non-external gate passed 1,924 tests with 17 skipped and 11 external tests
+deselected. Changed-Python compilation and `git diff --check` passed. Repository
+graph build/check reports 442 files, 9,016 symbols, 1,574 indexed tests, and 204
+semantic records with no parse findings, fatal errors, history-snapshot errors,
+or mismatches. The executable boundary remains three reverse imports, zero
+runtime import cycles, 19 broad constructor capabilities, and five reflection
+signatures; the market-data observer and shared domain value add no debt.
+
+No database/schema, persistence, order identity, reconnect/retry, startup,
+operator wire/UI/CLI, deployment, bootstrap, reset, candle backfill, production
+database, exchange activity, or Git-push behavior changed.
 
 ## Resolved Implementation Decision
 
@@ -531,6 +637,10 @@ as UTC. Aware timestamps retain their supplied timezone.
 - Public owner: `business/public_market_data.py::PublicMarketDataComponent`
 - Passive replica health:
   `business/public_feed_health.py::PublicFeedHealthTracker`
+- Aggregate feed continuity:
+  `business/market_continuity.py::AggregatePublicFeedContinuityTracker`
+- Shared typed continuity evidence:
+  `core/market_continuity.py::MarketContinuityBoundary`
 - Short-window redundant-event correlation:
   `business/public_event_correlator.py::CrossReplicaEventCorrelator`
 - Shared mechanical connection path:
@@ -547,6 +657,7 @@ as UTC. Aware timestamps retain their supplied timezone.
 - Regression coverage: `tests/regression/test_market_metrics_tracker.py`,
   `tests/regression/test_market_tick_recorder.py`,
   `tests/regression/test_public_market_data_component.py`,
+  `tests/unit/test_market_continuity.py`,
   `tests/unit/test_public_feed_health.py`,
   `tests/unit/test_public_event_correlator.py`,
   `tests/unit/test_order_engine_ticker_ingress.py`,

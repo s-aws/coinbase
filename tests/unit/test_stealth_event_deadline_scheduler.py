@@ -12,7 +12,12 @@ from bridges.stealth_event_deadline_scheduler import (
     SchedulerStoppedError,
     StealthEventDeadlineScheduler,
 )
-from core.enums import MarketEventMode, StealthWakePurpose
+from core.market_continuity import MarketContinuityBoundary
+from core.enums import (
+    MarketContinuityCause,
+    MarketEventMode,
+    StealthWakePurpose,
+)
 
 
 class FakeClock:
@@ -66,9 +71,7 @@ def test_stale_invalidation_uses_the_existing_market_fifo() -> None:
         MarketEventMode.NORMAL,
     ]
     assert events[1].contains_market_snapshot is False
-    assert events[1].continuity_reset is False
-    assert events[1].discarded_event_count == 0
-    assert events[1].continuity_reset_counts == ()
+    assert events[1].continuity_boundary is None
 
 
 def test_fake_clock_deadlines_fire_in_deadline_then_insertion_order() -> None:
@@ -402,9 +405,10 @@ def test_recovery_resets_only_products_with_discarded_events() -> None:
     recovery_event = batch.market_events[0]
     assert recovery_event.product_id == "PRODUCT-A"
     assert recovery_event.payload == 3
-    assert recovery_event.continuity_reset is True
-    assert recovery_event.discarded_event_count == 2
-    assert recovery_event.continuity_reset_counts == (("PRODUCT-B", 2),)
+    assert recovery_event.continuity_boundary is not None
+    assert recovery_event.continuity_boundary.discarded_event_counts == (
+        ("PRODUCT-B", 2),
+    )
 
 
 def test_repeated_recovery_remains_bounded_and_preserves_exact_loss_counts() -> None:
@@ -430,8 +434,8 @@ def test_repeated_recovery_remains_bounded_and_preserves_exact_loss_counts() -> 
     recovery_event = batch.market_events[0]
     assert recovery_event.product_id == "PRODUCT-C"
     assert recovery_event.payload == 3
-    assert recovery_event.discarded_event_count == 2
-    assert recovery_event.continuity_reset_counts == (
+    assert recovery_event.continuity_boundary is not None
+    assert recovery_event.continuity_boundary.discarded_event_counts == (
         ("PRODUCT-A", 1),
         ("PRODUCT-B", 1),
     )
@@ -439,10 +443,11 @@ def test_repeated_recovery_remains_bounded_and_preserves_exact_loss_counts() -> 
 
 def test_recovery_does_not_count_an_opaque_reset_marker_as_a_lost_tick() -> None:
     scheduler = StealthEventDeadlineScheduler(market_queue_limit=1)
-    scheduler.publish_market_continuity_reset(
-        "PRODUCT-A",
-        discarded_event_count=5,
+    boundary = MarketContinuityBoundary.exact_loss(
+        MarketContinuityCause.PUBLIC_TICKER_QUEUE_LOSS,
+        {"PRODUCT-A": 5},
     )
+    scheduler.publish_market_continuity_boundary(boundary)
 
     scheduler.replace_pending_market_events_for_recovery(
         "PRODUCT-B",
@@ -453,8 +458,33 @@ def test_recovery_does_not_count_an_opaque_reset_marker_as_a_lost_tick() -> None
     assert len(batch.market_events) == 1
     recovery_event = batch.market_events[0]
     assert recovery_event.contains_market_snapshot is True
-    assert recovery_event.discarded_event_count == 5
-    assert recovery_event.continuity_reset_counts == (("PRODUCT-A", 5),)
+    assert recovery_event.continuity_boundary is not None
+    assert recovery_event.continuity_boundary.discarded_event_counts == (
+        ("PRODUCT-A", 5),
+    )
+
+
+def test_recovery_preserves_unknown_count_feed_boundary() -> None:
+    scheduler = StealthEventDeadlineScheduler(market_queue_limit=1)
+    boundary = MarketContinuityBoundary.aggregate_blind_interval(
+        ("PRODUCT-A", "PRODUCT-B"),
+        evidence_gap_seconds=4.0,
+    )
+    scheduler.publish_market_continuity_boundary(boundary)
+
+    scheduler.replace_pending_market_events_for_recovery(
+        "PRODUCT-C",
+        {"price": 2},
+    )
+    recovery_event = scheduler.run_due().market_events[0]
+
+    assert recovery_event.continuity_boundary is not None
+    assert recovery_event.continuity_boundary.discarded_event_counts == ()
+    assert recovery_event.continuity_boundary.affected_product_ids == (
+        "PRODUCT-A",
+        "PRODUCT-B",
+    )
+    assert recovery_event.continuity_boundary.max_aggregate_blind_seconds == 4.0
 
 
 def test_recovery_counts_discarded_stale_invalidation_as_one_observation() -> None:
@@ -472,8 +502,10 @@ def test_recovery_counts_discarded_stale_invalidation_as_one_observation() -> No
     recovery_event = scheduler.run_due().market_events[0]
 
     assert recovery_event.mode == MarketEventMode.NORMAL
-    assert recovery_event.continuity_reset is True
-    assert recovery_event.continuity_reset_counts == (("PRODUCT-A", 1),)
+    assert recovery_event.continuity_boundary is not None
+    assert recovery_event.continuity_boundary.discarded_event_counts == (
+        ("PRODUCT-A", 1),
+    )
 
 
 def test_enum_purpose_is_required_instead_of_magic_string() -> None:

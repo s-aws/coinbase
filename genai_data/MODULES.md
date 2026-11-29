@@ -281,8 +281,17 @@ Includes:
 - `RepricingPolicy`
 - typed dicts (`MarketData`, `RepricingState`)
 
+### `core/market_continuity.py`
+Immutable shared continuity evidence. `MarketContinuityBoundary` validates that
+exact per-product discard counts appear only with local FIFO-loss causes and
+that aggregate duration/count evidence appears only with the aggregate blind-
+interval cause. Merging preserves cause order, sums exact counts and interval
+counts, retains the longest blind duration, and never manufactures an exchange
+event count.
+
 ### `core/enums.py`
-Canonical enum source for statuses, policies, lifecycle events, channels, and runtime states.
+Canonical enum source for statuses, policies, lifecycle events, channels,
+continuity causes, and runtime states.
 
 ### `core/constants.py`
 Shared constants and fee helpers (`get_derivatives_per_side_fee`,
@@ -352,9 +361,11 @@ can act. Due deadlines have priority over the bounded one-event-at-a-time
 market dispatch. A live ticker may atomically claim a due active or
 worker-captured anchor wake from this same heap; this is not a parallel timer.
 Overflow recovery remains within the configured queue bound by using one
-aggregate continuity boundary with exact per-product loss counts. The event's
-intrinsic snapshot flag, not its opaque payload, identifies a retained ticker.
-The heap is disposable derived state, never lifecycle truth.
+typed aggregate continuity boundary. It sums exact per-product local loss
+counts while retaining unknown-count feed-blindness evidence through repeated
+recovery. The event's intrinsic snapshot flag, not its opaque payload,
+identifies a retained ticker. The heap is disposable derived state, never
+lifecycle truth.
 
 ## `business/` (Business Logic)
 
@@ -423,15 +434,18 @@ latter subsystem and cancel/re-entry distance policy are absent here.
 ### Telemetry and Metrics
 - `business/public_market_data.py`: instance-owned public connection fan-out,
   parsing, short-window cross-replica correlation, bounded ingress/recovery,
-  latest ticker state, ordered strategy/projection effects, telemetry, metrics,
-  and lifecycle
+  aggregate blind-interval detection, typed continuity handoff, latest ticker
+  state, ordered strategy/projection effects, telemetry, metrics, and lifecycle
 - `business/public_event_correlator.py`: lock-protected, 250 ms
   channel-plus-payload occurrence cohorts keyed by connection generation;
   bounded and fail-open with detached diagnostic counters
 - `business/public_feed_health.py`: fixed-size, lock-protected public replica
   generations, passive sequence/heartbeat anomaly evidence, monotonic
   age/staleness, and detached diagnostic snapshots; it has no admission,
-  reconnect, continuity-reset, or strategy authority
+  reconnect, continuity-boundary, or strategy authority
+- `business/market_continuity.py`: fixed-size aggregate union-liveness tracker;
+  after arming, a recovered gap greater than three seconds produces truthful
+  unknown-count evidence without reusing per-replica counter diagnostics
 - `business/market_data_ports.py`: narrow public WebSocket,
   strategy/projection, and persistence contracts owned by market-data consumers
 - `business/market_tick_recorder.py`: instance-owned per-product throttle,

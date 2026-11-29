@@ -44,6 +44,7 @@ expiry month strings.
 | `RevealConditionType` | `PRICE_THRESHOLD=price`, `CUMULATIVE_VOLUME=cumulative_volume`, `TIME_DELAY=time_delay`, `SPREAD=spread`, `PRODUCT_RATIO=product_ratio`, `COMPOSITE=composite` |
 | `StealthWakePurpose` | `CONDITION_HOLD=condition_hold`, `TIME_DELAY=time_delay`, `ADMISSION_RETRY=admission_retry`, `ANCHOR_REPRICE=anchor_reprice`, `COMPATIBILITY_RECHECK=compatibility_recheck` |
 | `MarketEventMode` | `NORMAL=normal`, `STALE_INVALIDATION=stale_invalidation` |
+| `MarketContinuityCause` | `AGGREGATE_PUBLIC_FEED_BLIND_INTERVAL=aggregate_public_feed_blind_interval`, `PUBLIC_FEED_CONTINUITY_OBSERVER_FAILURE=public_feed_continuity_observer_failure`, `PUBLIC_TICKER_QUEUE_LOSS=public_ticker_queue_loss`, `STEALTH_MARKET_QUEUE_LOSS=stealth_market_queue_loss` |
 | `TickerPublicationDisposition` | `ACCEPTED=accepted`, `STALE_INVALIDATION=stale_invalidation` |
 | `RepricingReferenceSource` | `LAST_TRADE=last_trade`, `MIDPOINT=midpoint`, `TOP_OF_BOOK=top_of_book` |
 | `RepricingDistanceType` | `PERCENT=P`, `ABSOLUTE=A` |

@@ -179,8 +179,13 @@ reflection debt. Stage 6.3B similarly classifies
 `business.public_event_correlator` as market data. The component replaces its
 domain `EventProcessor` dependency and rotation worker with one same-zone,
 bounded 250 ms occurrence correlator; no reverse edge, cycle, broad constructor
-capability, or reflection debt is added. Aggregate-gap policy remains
-separately gated as Stage 6.3C.
+capability, or reflection debt is added. Stage 6.3C classifies the pure
+aggregate observer in `business.market_continuity` as market data and the
+shared immutable `core.market_continuity` evidence contract as domain. Public
+market data and execution bridges can therefore share the typed boundary
+without either execution importing a market-data owner or market data
+importing execution. No reverse edge, cycle, broad constructor capability, or
+reflection debt is added; item 6 remains empty.
 
 These directions describe the target modular monolith. Existing reverse edges
 are exact debt entries rather than broad package exemptions. Items 4 and 5

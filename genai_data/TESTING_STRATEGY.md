@@ -26,7 +26,7 @@ repository does not provide a parallel test runner.
 
 ## Current Inventory (2026-11-29)
 
-- `tests/unit/`: 40 test files
+- `tests/unit/`: 42 test files
 - `tests/integration/`: 7 test files
 - `tests/regression/`: 84 test files
 - `tests/e2e/`: 2 test files
@@ -47,6 +47,8 @@ Examples:
 - strict typed Hotpoint persistence mapping and malformed-row rejection
 - WebSocket factory freshness, retry ownership, and SDK-close translation
 - bounded passive public-replica sequence/heartbeat health
+- aggregate public-feed union-liveness, typed exact-versus-unknown continuity
+  evidence, concurrent recovery, and out-of-order monotonic observations
 - stealth policy normalization
 - bridge cleanup retry after bounded scheduler joins or stop exceptions
 
@@ -89,6 +91,9 @@ Examples include:
 - stable public replica IDs, per-open observation generations, fixed-size
   sequence/heartbeat health, and anomaly evidence with unchanged ticker
   admission
+- aggregate public-feed blind-interval recovery ordered before the next ticker,
+  fail-closed observer defects, and preserved boundaries through both bounded
+  queue-recovery paths without fabricating a missing-event count
 - authenticated user-channel topology, connection-generation sequence fencing,
   PATCH/UPDATE pagination and live dispatch, fail-closed malformed/overflow
   handling at both queue boundaries, whole-envelope atomic admission, initial
@@ -268,4 +273,4 @@ For Hotpoint persistence or decay changes, also prove that:
 
 ---
 
-Last reconciled with checkout: 2026-11-28
+Last reconciled with checkout: 2026-11-29

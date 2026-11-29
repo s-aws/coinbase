@@ -18,6 +18,7 @@ import threading
 from time import monotonic
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from business.market_continuity import AggregatePublicFeedContinuityTracker
 from business.market_data_ports import (
     MarketDataProjectionSink,
     MarketDataStrategySink,
@@ -32,12 +33,20 @@ from business.public_feed_health import (
 )
 from business.public_event_correlator import CrossReplicaEventCorrelator
 from calculation.formatter import safe_float
-from core.enums import ChannelType, TickerPublicationDisposition
+from core.enums import (
+    ChannelType,
+    MarketContinuityCause,
+    TickerPublicationDisposition,
+)
+from core.market_continuity import (
+    MarketContinuityBoundary,
+    merge_market_continuity_boundaries,
+)
 from logging_service import get_logger
 
 
 _COINBASE_MESSAGE_TIMESTAMP_KEY = "_coinbase_message_timestamp"
-_TICKER_CONTINUITY_RESET_COUNTS_KEY = "_ticker_continuity_reset_counts"
+_MARKET_CONTINUITY_BOUNDARY_KEY = "_market_continuity_boundary"
 _TICKER_RECEIVED_MONOTONIC_KEY = "_ticker_received_monotonic"
 _PRIVATE_CHANNELS = frozenset({
     ChannelType.USER.value,
@@ -69,7 +78,7 @@ class PublicMarketDataComponent:
         deduplication_window_seconds: float = 0.250,
         deduplication_max_active_cohorts: int = 10_000,
         queue_maxsize: int = 10_000,
-        heartbeat_stale_after_seconds: float = 5.0,
+        heartbeat_stale_after_seconds: float = 3.0,
     ) -> None:
         if websocket_client_builder is None:
             raise ValueError(
@@ -131,6 +140,15 @@ class PublicMarketDataComponent:
             observed_channels=self.public_channels,
             heartbeat_stale_after_seconds=heartbeat_stale_after_seconds,
         )
+        self._public_feed_continuity = AggregatePublicFeedContinuityTracker(
+            replica_count=self.websocket_connection_count,
+            observed_channels=self.public_channels,
+            blind_after_seconds=heartbeat_stale_after_seconds,
+        )
+        self._pending_market_continuity_boundary: Optional[
+            MarketContinuityBoundary
+        ] = None
+        self._continuity_observation_failure_count = 0
 
         self._lifecycle_lock = threading.RLock()
         self._stop_cleanup_lock = threading.Lock()
@@ -290,6 +308,101 @@ class PublicMarketDataComponent:
             except Exception:
                 pass
 
+    def _observe_market_continuity(
+        self,
+        *,
+        replica_id: Optional[int],
+        generation: Optional[int],
+        envelope: Any,
+        received_monotonic: float,
+    ) -> None:
+        """Atomically convert aggregate feed silence into pending evidence."""
+
+        tracker = getattr(self, "_public_feed_continuity", None)
+        if tracker is None or not isinstance(envelope, dict):
+            return
+        if (
+            isinstance(replica_id, bool)
+            or not isinstance(replica_id, int)
+            or isinstance(generation, bool)
+            or not isinstance(generation, int)
+            or generation <= 0
+        ):
+            return
+        channel = envelope.get("channel")
+        if (
+            not isinstance(channel, str)
+            or channel not in self.event_queue
+            or not isinstance(envelope.get("events"), list)
+        ):
+            return
+
+        diagnostic = None
+        with self._ticker_ingress_lock:
+            try:
+                blind_interval = tracker.observe_usable_envelope(
+                    replica_id=replica_id,
+                    channel=channel,
+                    observed_monotonic=received_monotonic,
+                )
+            except Exception as error:
+                self._continuity_observation_failure_count += 1
+                product_ids = tuple(getattr(self, "product_ids", ()))
+                if product_ids:
+                    failure_boundary = (
+                        MarketContinuityBoundary.continuity_observer_failure(
+                            product_ids
+                        )
+                    )
+                    self._pending_market_continuity_boundary = (
+                        merge_market_continuity_boundaries(
+                            self._pending_market_continuity_boundary,
+                            failure_boundary,
+                        )
+                    )
+                diagnostic = self.build_event_log_payload(
+                    "public_feed_continuity_observation_failed",
+                    replica_id=replica_id,
+                    generation=generation,
+                    channel=channel,
+                    error=str(error),
+                )
+            else:
+                if blind_interval is None:
+                    return
+                product_ids = tuple(getattr(self, "product_ids", ()))
+                if product_ids:
+                    blind_boundary = (
+                        MarketContinuityBoundary.aggregate_blind_interval(
+                            product_ids,
+                            evidence_gap_seconds=(
+                                blind_interval.evidence_gap_seconds
+                            ),
+                        )
+                    )
+                    self._pending_market_continuity_boundary = (
+                        merge_market_continuity_boundaries(
+                            self._pending_market_continuity_boundary,
+                            blind_boundary,
+                        )
+                    )
+                diagnostic = self.build_event_log_payload(
+                    "aggregate_public_feed_blind_interval_recovered",
+                    replica_id=replica_id,
+                    generation=generation,
+                    channel=channel,
+                    evidence_gap_seconds=(
+                        blind_interval.evidence_gap_seconds
+                    ),
+                    missing_event_count=None,
+                )
+
+        if diagnostic is not None:
+            try:
+                self.log_message("warning", diagnostic)
+            except Exception:
+                pass
+
     @staticmethod
     def _ticker_products_in_event(event: Dict[str, Any]) -> List[str]:
         tickers = event.get("tickers") if isinstance(event, dict) else None
@@ -322,14 +435,34 @@ class PublicMarketDataComponent:
         self,
         channel: str,
         queued_event: Dict[str, Any],
-    ) -> tuple[int, Dict[str, int]]:
+    ) -> tuple[int, Optional[MarketContinuityBoundary]]:
         """Enqueue a ticker or replace a full backlog with one reset boundary."""
 
         ticker_queue = self.event_queue[channel]
         with self._ticker_ingress_lock:
+            pending_boundary = getattr(
+                self,
+                "_pending_market_continuity_boundary",
+                None,
+            )
+            inherited_current_boundary = queued_event.get(
+                _MARKET_CONTINUITY_BOUNDARY_KEY
+            )
+            if not isinstance(
+                inherited_current_boundary,
+                MarketContinuityBoundary,
+            ):
+                inherited_current_boundary = None
+            attached_boundary = merge_market_continuity_boundaries(
+                inherited_current_boundary,
+                pending_boundary,
+            )
+            if attached_boundary is not None:
+                queued_event[_MARKET_CONTINUITY_BOUNDARY_KEY] = (
+                    attached_boundary
+                )
             try:
                 ticker_queue.put_nowait(queued_event)
-                return 0, {}
             except Full:
                 discarded_events = []
                 while True:
@@ -357,46 +490,56 @@ class PublicMarketDataComponent:
                 )
                 retained_event = candidates[retained_index]
 
-                reset_counts: Dict[str, int] = {}
+                inherited_boundaries = []
+                discarded_counts: Dict[str, int] = {}
                 for candidate_index, discarded_event in enumerate(candidates):
-                    inherited_reset_counts = (
-                        discarded_event.get(
-                            _TICKER_CONTINUITY_RESET_COUNTS_KEY,
-                            {},
-                        )
+                    inherited_boundary = (
+                        discarded_event.get(_MARKET_CONTINUITY_BOUNDARY_KEY)
                         if isinstance(discarded_event, dict)
-                        else {}
+                        else None
                     )
-                    if isinstance(inherited_reset_counts, dict):
-                        for product_id, inherited_count in (
-                            inherited_reset_counts.items()
-                        ):
-                            if (
-                                product_id
-                                and isinstance(inherited_count, int)
-                                and not isinstance(inherited_count, bool)
-                                and inherited_count > 0
-                            ):
-                                normalized_product_id = str(product_id)
-                                reset_counts[normalized_product_id] = (
-                                    reset_counts.get(normalized_product_id, 0)
-                                    + inherited_count
-                                )
+                    if isinstance(
+                        inherited_boundary,
+                        MarketContinuityBoundary,
+                    ):
+                        inherited_boundaries.append(inherited_boundary)
                     if candidate_index == retained_index:
                         continue
                     for product_id in self._ticker_products_in_event(
                         discarded_event
                     ):
-                        reset_counts[product_id] = (
-                            reset_counts.get(product_id, 0) + 1
+                        discarded_counts[product_id] = (
+                            discarded_counts.get(product_id, 0) + 1
                         )
-                if reset_counts:
-                    retained_event[_TICKER_CONTINUITY_RESET_COUNTS_KEY] = (
-                        reset_counts
+
+                exact_loss_boundary = None
+                if discarded_counts:
+                    exact_loss_boundary = MarketContinuityBoundary.exact_loss(
+                        MarketContinuityCause.PUBLIC_TICKER_QUEUE_LOSS,
+                        discarded_counts,
+                    )
+                recovery_boundary = merge_market_continuity_boundaries(
+                    *inherited_boundaries,
+                    exact_loss_boundary,
+                )
+                if recovery_boundary is not None:
+                    retained_event[_MARKET_CONTINUITY_BOUNDARY_KEY] = (
+                        recovery_boundary
+                    )
+                else:
+                    retained_event.pop(
+                        _MARKET_CONTINUITY_BOUNDARY_KEY,
+                        None,
                     )
 
                 ticker_queue.put_nowait(retained_event)
-                return len(discarded_events), reset_counts
+                if pending_boundary is not None:
+                    self._pending_market_continuity_boundary = None
+                return len(discarded_events), recovery_boundary
+            else:
+                if pending_boundary is not None:
+                    self._pending_market_continuity_boundary = None
+                return 0, attached_boundary
 
     def on_message(
         self,
@@ -413,6 +556,12 @@ class PublicMarketDataComponent:
             json_msg = json.loads(msg)
             envelope_decoded = True
             self._observe_public_envelope(
+                replica_id=replica_id,
+                generation=generation,
+                envelope=json_msg,
+                received_monotonic=ticker_envelope_received_monotonic,
+            )
+            self._observe_market_continuity(
                 replica_id=replica_id,
                 generation=generation,
                 envelope=json_msg,
@@ -458,7 +607,7 @@ class PublicMarketDataComponent:
 
                 try:
                     if channel == ChannelType.TICKER.value:
-                        discarded_count, reset_counts = (
+                        discarded_count, recovery_boundary = (
                             self._enqueue_ticker_event_with_recovery(
                                 channel,
                                 queued_event,
@@ -471,7 +620,11 @@ class PublicMarketDataComponent:
                                     "ticker_event_queue_recovered",
                                     channel=channel,
                                     discarded_event_count=discarded_count,
-                                    continuity_reset_counts=reset_counts,
+                                    continuity_boundary=(
+                                        recovery_boundary.snapshot()
+                                        if recovery_boundary is not None
+                                        else None
+                                    ),
                                 ),
                             )
                     else:
@@ -537,19 +690,14 @@ class PublicMarketDataComponent:
         except (KeyError, TypeError, ValueError):
             ticker_received_monotonic = monotonic()
 
-        continuity_reset_counts = event.get(
-            _TICKER_CONTINUITY_RESET_COUNTS_KEY,
-            {},
+        continuity_boundary = event.get(
+            _MARKET_CONTINUITY_BOUNDARY_KEY,
         )
-        if isinstance(continuity_reset_counts, dict):
-            for reset_product_id, discarded_count in (
-                continuity_reset_counts.items()
-            ):
-                self._strategy_sink.publish_market_continuity_reset(
-                    str(reset_product_id),
-                    discarded_event_count=int(discarded_count),
-                    event_time=message_timestamp,
-                )
+        if isinstance(continuity_boundary, MarketContinuityBoundary):
+            self._strategy_sink.publish_market_continuity_boundary(
+                continuity_boundary,
+                event_time=message_timestamp,
+            )
 
         with self.ticker_lock:
             self.log_message(
@@ -859,9 +1007,23 @@ class PublicMarketDataComponent:
             deduplication_health = self._deduplicator.snapshot()
         except Exception:
             deduplication_health = {"available": False}
+        observed_monotonic = monotonic()
         replica_health = self._public_feed_health.snapshot(
-            observed_monotonic=monotonic(),
+            observed_monotonic=observed_monotonic,
         )
+        with self._ticker_ingress_lock:
+            continuity_health = self._public_feed_continuity.snapshot(
+                observed_monotonic=observed_monotonic,
+            )
+            continuity_health["observation_failure_count"] = (
+                self._continuity_observation_failure_count
+            )
+            pending_boundary = self._pending_market_continuity_boundary
+            continuity_health["pending_boundary"] = (
+                pending_boundary.snapshot()
+                if pending_boundary is not None
+                else None
+            )
         return {
             "started": started,
             "stopping": stopping,
@@ -876,4 +1038,5 @@ class PublicMarketDataComponent:
             "recorder": recorder_health,
             "deduplication": deduplication_health,
             "replica_health": replica_health,
+            "continuity": continuity_health,
         }

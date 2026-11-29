@@ -231,7 +231,15 @@ interval policy were separately gated as Stages 6.3B and 6.3C. Approved Stage
 occurrence correlator. Channel plus event payload remains the normalized hash;
 replica/generation identifies a source inside one cohort, so another replica's
 near-simultaneous copy is suppressed while a same-source repeat opens a new
-admitted occurrence. Stage 6.3C remains separately gated.
+admitted occurrence.
+Stage 6.3C is now implemented as a separate authority from passive replica
+health. One aggregate union-liveness tracker arms after initial usable public
+evidence and, after more than three seconds without any configured heartbeat
+or ticker envelope, orders one unknown-count all-product continuity boundary
+before the first admitted recovery ticker. Exact counts remain limited to
+locally discarded queue events. This resets only in-progress continuous
+price/spread holds; it does not change reconnect, readiness, deduplication,
+strategy definitions, or already-triggered state.
 The separately approved terminal-origination checkpoint adds required
 `TerminalFollowUpPersistence` without authorizing factual-progress or hotpoint
 work. Ordinary terminal events use `(source placement client_order_id,
@@ -361,9 +369,11 @@ The decision scheduler owns one `Condition`, an ordered bounded market-event
 FIFO, and one monotonic generational deadline heap. It has no DB, REST, or
 lifecycle authority. Market-event overflow is explicit and fail-closed:
 one bounded aggregate boundary carries exact loss counts for every discarded
-product and, when applicable, the single retained newest snapshot. An
-intrinsic event field distinguishes snapshots from control-only resets; payload
-shape is not semantic. If the worker stops unexpectedly or an authoritative
+product while preserving any unknown-count aggregate feed boundary and, when
+applicable, the single retained newest snapshot. The typed boundary retains its
+cause/evidence distinction through repeated recovery. An intrinsic event field
+distinguishes snapshots from control-only boundaries; payload shape is not
+semantic. If the worker stops unexpectedly or an authoritative
 runtime schedule cannot be rebuilt, the bridge clears readiness, terminally
 stops the scheduler, emits one diagnostic, and pauses originating work. A
 later operator resume is paused again on the next rejected publication;
@@ -374,8 +384,8 @@ backlog cannot starve time/admission/anchor wakes.
 
 `PublicMarketDataComponent` treats its bounded ticker queue as an explicit
 continuity boundary. On overflow it serializes producers, retains the newest
-envelope, carries forward any earlier recovery counts, and records exact loss
-counts per product. Its ticker worker publishes those reset markers before the
+envelope, carries forward any earlier typed boundary, and records exact loss
+counts per product. Its ticker worker publishes one merged boundary before the
 retained snapshot reaches the stealth scheduler. Coinbase's top-level message
 timestamp travels with that envelope; it is not expected on each ticker row.
 The local monotonic receipt time is sampled at public `on_message` entry,
@@ -399,8 +409,20 @@ and heartbeat counter baselines, anomaly totals, and monotonic age/staleness.
 Reconnect opens reset only per-generation baselines. The published Coinbase
 material does not give a sufficiently consistent sequence-scope contract, so
 gaps, duplicates, regressions, and stale heartbeats are diagnostics only. They
-cannot reject an event, request reconnect, or publish a strategy continuity
-reset.
+cannot reject an event, request reconnect, or directly publish a strategy
+continuity boundary.
+
+Separately, `AggregatePublicFeedContinuityTracker` retains only the latest
+usable union evidence across configured heartbeat and ticker channels. It uses
+the same three-second monotonic threshold as the health projection, arms
+without a startup reset, and emits only when a later envelope proves a
+recovered blind interval. That evidence carries an interval count and maximum
+duration but no fabricated missing-event count. The component atomically
+attaches the pending all-product boundary to the next admitted recovery ticker
+and preserves it through both bounded queues. An observer defect produces the
+same unknown-count fail-closed ordering. Shorter gaps, unrecovered silence, and
+ticker omissions while heartbeats continue remain outside what this mechanism
+can observe.
 
 `PeriodicReconciler.start()` starts:
 - deep exchange-vs-local audit loop (`15m` default)

@@ -492,6 +492,19 @@ class MarketEventMode(str, Enum):
     STALE_INVALIDATION = "stale_invalidation"
 
 
+class MarketContinuityCause(str, Enum):
+    """Why ordered market continuity can no longer be proven."""
+
+    AGGREGATE_PUBLIC_FEED_BLIND_INTERVAL = (
+        "aggregate_public_feed_blind_interval"
+    )
+    PUBLIC_FEED_CONTINUITY_OBSERVER_FAILURE = (
+        "public_feed_continuity_observer_failure"
+    )
+    PUBLIC_TICKER_QUEUE_LOSS = "public_ticker_queue_loss"
+    STEALTH_MARKET_QUEUE_LOSS = "stealth_market_queue_loss"
+
+
 class TickerPublicationDisposition(str, Enum):
     """Result of publishing one ticker through the stealth decision lane."""
 
