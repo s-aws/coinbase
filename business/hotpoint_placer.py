@@ -7,10 +7,10 @@ Sequence:
 3. Normalize price through the canonical runtime ``price_increment`` boundary
    and size to ``base_increment`` / ``base_min_size`` of the product.
 4. Submit a GTC limit via ``REST_CLIENT.limit_order_gtc``.
-5. On success: insert ``order_parent`` row with
-   ``auto_placed_by_hotpoint=TRUE``, ``enable_hotpoint_replication=FALSE``,
-   ``parent_order_id=NULL`` (auto-placed orders are their own roots; they do
-   not inherit chain membership), then commit the rate-limiter slot.
+5. On success: atomically commit the ``order_parent`` root and accepted
+   execution identity through the injected Hotpoint persistence capability.
+   Auto-placed roots carry ``auto_placed_by_hotpoint=TRUE`` and
+   ``enable_hotpoint_replication=FALSE`` so they cannot cascade.
 6. Before exchange acceptance, failures roll back the slot. After confirmed
    acceptance, local persistence failure commits the slot and is reported as
    a local-finalization error; the live order must not be resubmitted.
@@ -25,6 +25,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Callable, Dict, Optional
 
 from business.hotpoint_detector import HotpointTriggerEvent
@@ -34,9 +35,11 @@ from calculation.price_validation import normalize_price_for_product
 from core.enums import (
     HotpointPlacementPolicy,
     OrderPlacementOutcome,
-    OrderStatus,
+    OrderSide,
     PriceRoundingPolicy,
 )
+from core.execution_ports import HotpointPersistence
+from core.models import HotpointAcceptedPlacement
 
 logger = logging.getLogger(__name__)
 
@@ -83,8 +86,7 @@ def place_hotpoint_order(
     product_meta: Dict[str, Any],
     policy: HotpointPlacementPolicy,
     rest_client: Any,
-    insert_order_parent_fn: Callable[..., Optional[int]],
-    record_accepted_execution_fn: Optional[Callable[..., bool]] = None,
+    hotpoint_persistence: HotpointPersistence,
     request_pause_callback: Optional[Callable[[], Any]] = None,
     log_callback: Optional[Callable[[str, Any], None]] = None,
     now_epoch: Optional[float] = None,
@@ -102,11 +104,7 @@ def place_hotpoint_order(
         policy: Pricing policy.
         rest_client: Object exposing ``limit_order_gtc(...)``. In tests this
             is a Mock.
-        insert_order_parent_fn: Callable matching
-            :func:`database.order.insert_order_parent`. Injected so tests
-            can supply a stub without DB I/O.
-        record_accepted_execution_fn: Required production callback that stores
-            the accepted client/exchange identity for exact reconciliation.
+        hotpoint_persistence: Required atomic local-finalization capability.
         request_pause_callback: Runtime safety callback used when accepted
             identity persistence fails after the exchange side effect.
         log_callback: Optional ``(level, msg_or_payload) -> None`` for
@@ -282,43 +280,25 @@ def place_hotpoint_order(
                 error=failure_reason,
             )
 
-        # 6. Persist.
+        # 6. Atomically persist the local root and accepted execution identity.
         try:
-            inserted_parent_id = insert_order_parent_fn(
-                client_order_id=client_order_id,
-                product_id=event.product_id,
-                side=event.side,
-                size=submitted_size,
-                price=submitted_price,
-                target_movement=0.0,
-                target_movement_type="P",
-                max_order_replacement=0,
-                current_order_replacement=0,
-                status=OrderStatus.PENDING.value,
-                parent_order_id=None,
-                enable_hotpoint_replication=False,
-                auto_placed_by_hotpoint=True,
-            )
-            if inserted_parent_id is None:
-                raise RuntimeError("order_parent insert returned no row id")
-            if record_accepted_execution_fn is not None:
-                identity_persisted = record_accepted_execution_fn(
+            locally_committed = hotpoint_persistence.commit_accepted_hotpoint_placement(
+                HotpointAcceptedPlacement(
                     client_order_id=client_order_id,
-                    root_client_order_id=client_order_id,
-                    exchange_order_id=placement.exchange_order_id,
+                    exchange_order_id=str(placement.exchange_order_id),
                     product_id=event.product_id,
-                    side=event.side,
-                    intended_size=submitted_size,
+                    side=OrderSide(event.side),
+                    size=Decimal(str(submitted_size)),
+                    price=Decimal(str(submitted_price)),
                 )
-                if identity_persisted is not True:
-                    raise RuntimeError(
-                        "accepted execution identity was not persisted"
-                    )
+            )
+            if locally_committed is not True:
+                raise RuntimeError("accepted Hotpoint placement was not committed")
         except Exception as e:
             # Order is already on the exchange. We MUST still commit the
             # rate-limiter slot (the placement is real) and surface the
-            # failure loudly. The reconciler will eventually pick the row
-            # up when the WS user-channel emits the placement.
+            # failure loudly. There is no partial local parent-only commit;
+            # operator recovery starts from the proven exchange acceptance.
             log("error", {
                 "event": "hotpoint_db_insert_failed",
                 "client_order_id": client_order_id,
@@ -340,7 +320,17 @@ def place_hotpoint_order(
                 now=now_epoch,
             )
             if request_pause_callback is not None:
-                request_pause_callback()
+                try:
+                    request_pause_callback()
+                except Exception as pause_error:
+                    log("error", {
+                        "event": "hotpoint_pause_request_failed",
+                        "client_order_id": client_order_id,
+                        "exchange_order_id": placement.exchange_order_id,
+                        "error": (
+                            f"{type(pause_error).__name__}: {pause_error}"
+                        ),
+                    })
             return HotpointPlacementResult(
                 status=STATUS_DB_INSERT_FAILED,
                 client_order_id=client_order_id,

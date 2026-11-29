@@ -1,6 +1,6 @@
 # Test Files Index
 
-Generated from the current checkout on 2026-11-28. Module summaries
+Generated from the current checkout on 2026-11-29. Module summaries
 describe test intent, not measured coverage. Case counts vary with parametrization.
 Run the complete gate from [README.md](README.md); focused selections require
 an explicit user request.
@@ -12,7 +12,7 @@ an explicit user request.
 | [test_exceptions.py](test_exceptions.py) | 33 | Comprehensive tests for custom exception system. |
 | [test_lot_tracking_integration.py](test_lot_tracking_integration.py) | 5 | Integration tests for exact-ledger lot-based profit-aware execution. |
 
-## tests/unit (37 files)
+## tests/unit (38 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -27,6 +27,7 @@ an explicit user request.
 | [test_fill_ledger_persistence_adapter.py](unit/test_fill_ledger_persistence_adapter.py) | 4 | Contracts for authoritative fill-ledger reads on the concrete persistence adapter. |
 | [test_filled_followup_dedup.py](unit/test_filled_followup_dedup.py) | 1 | Unit test proving duplicate FILLED events do not create duplicate follow-up orders. |
 | [test_generate_order_ladder_random.py](unit/test_generate_order_ladder_random.py) | 15 | Unit tests for genai_tools.generate_order_ladder random expansion. |
+| [test_hotpoint_persistence_adapter.py](unit/test_hotpoint_persistence_adapter.py) | 6 | Strict typed Hotpoint history/decay mapping and atomic-finalization delegation. |
 | [test_models.py](unit/test_models.py) | 19 | Unit tests for data models and state management. |
 | [test_order_calculator.py](unit/test_order_calculator.py) | 19 | Unit tests for OrderCalculator business logic. |
 | [test_order_engine_ticker_ingress.py](unit/test_order_engine_ticker_ingress.py) | 8 | Focused contracts for OrderEngine's bounded ticker-ingress lane. |
@@ -77,7 +78,7 @@ an explicit user request.
 | [test_configuration_cloudflare_fallback.py](regression/test_configuration_cloudflare_fallback.py) | 3 | Regression coverage for transient malformed Coinbase gateway responses. |
 | [test_core_functionality.py](regression/test_core_functionality.py) | 10 | Regression tests - Critical path tests that must always pass before deployment. |
 | [test_create_limit_order_span_smoke.py](regression/test_create_limit_order_span_smoke.py) | 8 | Smoke tests for order.create_limit_order_span. |
-| [test_cross_source_reconciliation.py](regression/test_cross_source_reconciliation.py) | 14 | Authoritative REST execution convergence, exact-fill persistence, retry, quarantine, and drift-routing contracts. |
+| [test_cross_source_reconciliation.py](regression/test_cross_source_reconciliation.py) | 16 | Authoritative REST execution convergence, exact-fill persistence, atomic Hotpoint acceptance, retry, quarantine, and drift-routing contracts. |
 | [test_dashboard_move_revealed_handler.py](regression/test_dashboard_move_revealed_handler.py) | 6 | Regression tests for the move_revealed_stealth_order dashboard |
 | [test_dashboard_rehide.py](regression/test_dashboard_rehide.py) | 6 | Manual Rehide uses the bridge and reports intent, never inferred exchange truth. |
 | [test_dashboard_startup_admission.py](regression/test_dashboard_startup_admission.py) | 9 | Dashboard admission remains fail-closed through runtime startup. |
@@ -93,12 +94,12 @@ an explicit user request.
 | [test_follow_up_claim_api.py](regression/test_follow_up_claim_api.py) | 12 | Regression: follow-up claim API must work after the OrderBook v2 cleanup. |
 | [test_follow_up_creation_retreat_wiring.py](regression/test_follow_up_creation_retreat_wiring.py) | 7 | Regression: create_follow_up_stealth_order actually applies the |
 | [test_follow_up_retreat.py](regression/test_follow_up_retreat.py) | 14 | Regression: RepricingPolicy.compute_follow_up_price (post-fill |
-| [test_hotpoint_decay_sweeper.py](regression/test_hotpoint_decay_sweeper.py) | 8 | Tests for business.hotpoint_decay_sweeper. |
+| [test_hotpoint_decay_sweeper.py](regression/test_hotpoint_decay_sweeper.py) | 10 | Exchange-ID cancellation and requested/rejected/indeterminate decay outcomes. |
 | [test_hotpoint_detector.py](regression/test_hotpoint_detector.py) | 14 | Tests for business.hotpoint_detector. |
-| [test_hotpoint_engine_integration.py](regression/test_hotpoint_engine_integration.py) | 8 | Exact post-commit Hotpoint dispatch and suppression integration. |
+| [test_hotpoint_engine_integration.py](regression/test_hotpoint_engine_integration.py) | 10 | Exact post-commit Hotpoint dispatch, strict startup hydration, and suppression integration. |
 | [test_hotpoint_opt_in_plumbing.py](regression/test_hotpoint_opt_in_plumbing.py) | 3 | Regression: enable_hotpoint_replication is plumbed end-to-end. |
-| [test_hotpoint_placer.py](regression/test_hotpoint_placer.py) | 14 | Tests for business.hotpoint_placer. |
-| [test_hotpoint_rate_limiter.py](regression/test_hotpoint_rate_limiter.py) | 12 | Tests for business.hotpoint_rate_limiter. |
+| [test_hotpoint_placer.py](regression/test_hotpoint_placer.py) | 15 | Accepted placement atomic-finalization, pause, and slot-safety contracts. |
+| [test_hotpoint_rate_limiter.py](regression/test_hotpoint_rate_limiter.py) | 13 | Per-bucket caps, hydration, quarantine, and epoch-clock expiry. |
 | [test_product_type_resolution.py](regression/test_product_type_resolution.py) | 5 | Canonical product-type resolution must not depend on month substrings. |
 | [test_list_fills_param_mapping.py](regression/test_list_fills_param_mapping.py) | 3 | Regression: 2026-04-30 list_fills parameter-name mismatch. |
 | [test_list_orders_param_mapping.py](regression/test_list_orders_param_mapping.py) | 3 | Regression coverage for paginated startup open-order reconciliation. |

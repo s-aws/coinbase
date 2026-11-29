@@ -44,6 +44,7 @@ Examples:
 - orderbook and claim-ledger behavior
 - fee/profit/size calculations
 - exact fill-ledger reads and event-stream projection
+- strict typed Hotpoint persistence mapping and malformed-row rejection
 - stealth policy normalization
 - bridge cleanup retry after bounded scheduler joins or stop exceptions
 
@@ -62,6 +63,9 @@ Examples include:
   two-connection cancellation-cap serialization, filled cap bypass, atomic
   rollback, and post-commit hydration recovery
 - confirmed revealed rearm, manual Rehide, and move/reprice placement safety
+- atomic Hotpoint root/execution-identity rollback, strict empty-versus-error
+  startup hydration, epoch-clock expiry, exchange-ID decay cancellation, and
+  non-terminal cancel-response classification
 - durable operator cancellation, stopped-source follow-up suppression, and
   guarded deletion of unresolved exposure
 - composite reveal-threshold offsets and manual-edit invalidation
@@ -224,6 +228,17 @@ For ordinary terminal follow-up changes, also prove that:
 - external ownership is durable before the no-follow-up decision; and
 - an unpublishable committed child releases the process-local claim for retry;
   a publishable decision discards that claim so memory stays bounded.
+
+For Hotpoint persistence or decay changes, also prove that:
+
+- accepted parent and execution identity commit or roll back together;
+- post-acceptance local failure consumes the slot and requests pause;
+- empty restart history is valid, while failed or malformed history disables
+  only Hotpoint work;
+- persisted and runtime rate-limit timestamps use the same epoch clock;
+- Coinbase cancellation receives the exchange ID, never `client_order_id`;
+  and
+- cancel response classification does not claim terminal lifecycle truth.
 
 ## Pre-Merge Checklist
 

@@ -139,6 +139,40 @@ class ExecutionWorkItem:
 
 
 @dataclass(frozen=True, slots=True)
+class HotpointAcceptedPlacement:
+    """Accepted Hotpoint placement committed to local ownership atomically."""
+
+    client_order_id: str
+    exchange_order_id: str
+    product_id: str
+    side: OrderSide
+    size: Decimal
+    price: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class HotpointPlacementHistory:
+    """One persisted Hotpoint placement used to rebuild the rate limiter."""
+
+    client_order_id: str
+    product_id: str
+    side: OrderSide
+    price: Decimal
+    epoch_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
+class HotpointDecayCandidate:
+    """One resting Hotpoint order eligible for cooled-bucket evaluation."""
+
+    client_order_id: str
+    exchange_order_id: str
+    product_id: str
+    side: OrderSide
+    price: Decimal
+
+
+@dataclass(frozen=True, slots=True)
 class ManualMoveCommitResult:
     """Result of the atomic manual cancelled-parent move transaction."""
 

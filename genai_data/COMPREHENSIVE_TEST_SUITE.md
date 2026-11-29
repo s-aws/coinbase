@@ -1,6 +1,6 @@
 # Comprehensive Test Suite
 
-Reconciled with the `prod` checkout on 2026-11-28. Current source and tests
+Reconciled with the `prod` checkout on 2026-11-29. Current source and tests
 remain the evidence for runtime behavior.
 
 ## Overview
@@ -10,9 +10,9 @@ non-external validation gate. The suite is designed to protect
 concurrency safety, ID discipline, and stealth/follow-up lifecycle behavior
 with a simple, repeatable execution policy.
 
-## Current Inventory (2026-11-28)
+## Current Inventory (2026-11-29)
 
-- `tests/unit/`: 37 test files
+- `tests/unit/`: 38 test files
 - `tests/integration/`: 7 test files
 - `tests/regression/`: 83 test files
 - `tests/e2e/`: 2 test files
@@ -50,6 +50,7 @@ test cases unless the user explicitly requests them.
 - fee regime adaptation and profit validation
 - size validation and increment quantization
 - authoritative fill-ledger reads and exact-fill event projection
+- strict typed Hotpoint persistence mapping and malformed evidence rejection
 - condition evaluators and stealth manager helpers
 
 ### Integration coverage highlights
@@ -69,6 +70,9 @@ test cases unless the user explicitly requests them.
   and drain correctness
 - startup admission rejection across dashboard, stealth reveal, and hotpoint
   placement origins
+- atomic Hotpoint parent/execution finalization and rollback, strict restart
+  hydration, epoch-clock expiry, exchange-ID decay cancellation, and truthful
+  non-terminal cancel-response outcomes
 - atomic Execution Core admission for all six operator-originated strategy
   commands, including transition-wins, admitted-work-finishes, drain wait, and
   exception-release cases

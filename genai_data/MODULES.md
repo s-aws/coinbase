@@ -1,6 +1,6 @@
 # Modules Reference
 
-Reconciled with the `prod` checkout on 2026-11-28. Current source and tests
+Reconciled with the `prod` checkout on 2026-11-29. Current source and tests
 remain the evidence for runtime behavior.
 
 This file maps current code ownership by module.
@@ -25,6 +25,9 @@ Use it to find the single canonical behavior path before editing.
 - Concrete execution persistence adapter: `database/execution_persistence.py`
 - Authoritative REST execution reconciliation and exact fill reads:
   `business/execution_reconciliation.py`, `business/fill_ledger.py`
+- Hotpoint detection, rate limiting, placement, and decay:
+  `business/hotpoint_detector.py`, `business/hotpoint_rate_limiter.py`,
+  `business/hotpoint_placer.py`, `business/hotpoint_decay_sweeper.py`
 - Durable execution/observation persistence:
   `database/execution_persistence.py`, `database/order.py`
 - Size/profit/price calculation helpers: `calculation/*`
@@ -140,7 +143,7 @@ Responsibilities:
   pause and suppress origination without suppressing compatibility observation/audit ingest
 - durable first-decision handling for filled/cancelled terminal paths, with
   exact replay and post-commit cache hydration
-- fill progress delta ingestion and persistence fan-out
+- provisional observation ingestion and exact REST reconciliation dispatch
 - ownership classification (`local`, `external`, `unknown`)
 - order/position/status/log/ticker/spread publication through an injected
   projection sink
@@ -162,9 +165,11 @@ The engine no longer imports the dashboard or integration registry modules.
 
 ### `core/execution_ports.py`
 Consumer-owned structural protocols for execution persistence, the projection
-sink, and four hook capabilities. `StealthOrderPersistence`,
-`StealthParentPersistence`, and `TerminalFollowUpPersistence` are required
-manager dependencies; the terminal capability is also required by the engine.
+sink, and four hook capabilities. `EngineParentPersistence`,
+`ExecutionReconciliationPersistence`, `HotpointPersistence`, and
+`TerminalFollowUpPersistence` are required engine dependencies.
+`StealthOrderPersistence`, `StealthParentPersistence`, and
+`TerminalFollowUpPersistence` are required manager dependencies.
 The retained
 stateless no-op implementations apply only to hooks/projections for headless
 tests or deliberately isolated embedding. These ports define only the member
@@ -350,6 +355,19 @@ The heap is disposable derived state, never lifecycle truth.
   identity, provisional observation merge/audit, exact fill commit, retry,
   quarantine, effect acknowledgement, and exact fill reads.
 
+### Hotpoint
+- `business/hotpoint_detector.py`: monotonic in-memory qualifying-fill windows
+  and bucket trigger events.
+- `business/hotpoint_rate_limiter.py`: per-product/side/bucket placement cap.
+  Runtime and restart-hydrated placement timestamps use Unix epoch seconds.
+- `business/hotpoint_placer.py`: runtime-admitted GTC placement followed by
+  required atomic local finalization. Confirmed exchange acceptance plus local
+  failure consumes the slot, requests pause, and is never resubmitted.
+- `business/hotpoint_decay_sweeper.py`: typed cooled-bucket candidate scanning;
+  exchange cancellation receives the exchange ID and never the internal ID.
+- `business/cancellation_response.py`: shared requested/rejected/indeterminate
+  cancellation-response classifier. It does not establish terminal status.
+
 ### Order Lifecycle and Strategy
 - `business/event_processor.py`
 - `business/move_manager.py`: cancelled-parent move lifecycle. It consumes
@@ -412,10 +430,11 @@ functions for core trading tables.
 ### `database/execution_persistence.py`
 Concrete structural adapter composed by `main.py`. Its span parent-row,
 fill-ledger, event-audit, cancelled-move, stealth-state, stealth-parent, and
-terminal-follow-up methods delegate to canonical `database.order` functions
-with one explicit client and add no SQL, lock, or transaction scope. The
-canonical terminal helper itself owns the atomic child/lineage/cancellation-
-count/decision transaction. Event-stream storage
+terminal-follow-up methods, plus strict typed Hotpoint reads, delegate to
+canonical `database.order` functions with one explicit client and add no SQL,
+lock, or transaction scope. Canonical helpers own both the atomic terminal
+child/lineage/cancellation-count/decision transaction and the atomic accepted
+Hotpoint root/execution-identity transaction. Event-stream storage
 initialization retains its five existing helper calls and partial-failure
 behavior. Approved persistence ports extend this one adapter rather than
 introduce parallel implementations.

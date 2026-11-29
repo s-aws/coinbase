@@ -12,9 +12,8 @@ restart during a hot period does not reset the counter to zero or bypass
 the placement cap.
 
 The limiter does **not** persist counters of its own — `order_parent`
-is the source of truth. New successful placements call
-:meth:`HotpointRateLimiter.record_placement` synchronously after the
-DB insert.
+is the source of truth. Runtime and hydrated placement timestamps both use
+Unix epoch seconds so restart-loaded entries age out in the same clock domain.
 """
 
 from __future__ import annotations
@@ -72,7 +71,7 @@ class HotpointRateLimiter:
         # is insufficient when the configured cap is greater than one.
         self._quarantined_until: Dict[_BucketKey, float] = {}
         self._lock = threading.RLock()
-        self._clock = clock or time.monotonic
+        self._clock = clock or time.time
 
     # ------------------------------------------------------------------
     # Public API

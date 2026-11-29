@@ -80,6 +80,7 @@ def build_order_engine_test_double() -> OrderEngine:
         orderbook=orderbook,
         parent_persistence=parent_persistence,
         execution_reconciliation_persistence=Mock(),
+        hotpoint_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=cancelled_move_persistence,
         terminal_follow_up_persistence=terminal_persistence,

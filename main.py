@@ -246,6 +246,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         orderbook=orderbook,
         parent_persistence=execution_persistence,
         execution_reconciliation_persistence=execution_persistence,
+        hotpoint_persistence=execution_persistence,
         event_stream_persistence=execution_persistence,
         cancelled_move_persistence=execution_persistence,
         terminal_follow_up_persistence=execution_persistence,

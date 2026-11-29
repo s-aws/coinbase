@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import pytest
 
@@ -74,11 +74,15 @@ def _build_engine():
     subscription.channels = ["user"]
 
     execution_persistence = Mock()
-    execution_persistence.record_accepted_execution.return_value = True
+    hotpoint_persistence = Mock()
+    hotpoint_persistence.commit_accepted_hotpoint_placement.return_value = True
+    hotpoint_persistence.list_recent_hotpoint_placements.return_value = []
+    hotpoint_persistence.list_open_hotpoint_decay_candidates.return_value = []
     engine = OrderEngine(
         orderbook=orderbook,
         parent_persistence=db_module,
         execution_reconciliation_persistence=execution_persistence,
+        hotpoint_persistence=hotpoint_persistence,
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
         terminal_follow_up_persistence=Mock(),
@@ -132,6 +136,50 @@ def test_subsystem_initialised_at_engine_construction():
     assert not hasattr(engine, "is_hotpoint_auto_place_enabled")
 
 
+def test_empty_persistence_hydration_is_safe_and_starts_decay_worker():
+    engine = _build_engine()
+    engine._commit_startup_activation = Mock()
+
+    engine._start_hotpoint_background()
+
+    engine.hotpoint_persistence.list_recent_hotpoint_placements.assert_called_once()
+    assert engine._hotpoint_detector is not None
+    assert engine._hotpoint_rate_limiter is not None
+    assert engine._hotpoint_decay_sweeper is not None
+    engine._commit_startup_activation.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "unsafe_result",
+    [RuntimeError("database unavailable"), [{"malformed": True}]],
+)
+def test_unsafe_persistence_hydration_disables_only_hotpoint_origination(
+    unsafe_result,
+):
+    engine = _build_engine()
+    engine._commit_startup_activation = Mock()
+    engine.log_message = Mock()
+    if isinstance(unsafe_result, Exception):
+        (
+            engine.hotpoint_persistence
+            .list_recent_hotpoint_placements.side_effect
+        ) = unsafe_result
+    else:
+        (
+            engine.hotpoint_persistence
+            .list_recent_hotpoint_placements.return_value
+        ) = unsafe_result
+
+    engine._start_hotpoint_background()
+
+    assert engine._hotpoint_detector is None
+    assert engine._hotpoint_rate_limiter is None
+    assert engine._hotpoint_policy is None
+    assert engine._hotpoint_decay_sweeper is None
+    engine._commit_startup_activation.assert_not_called()
+    assert not engine._shutdown_event.is_set()
+
+
 # ----------------------------------------------------------------------------
 # Opt-in gate â€” only flagged parents feed the detector
 # ----------------------------------------------------------------------------
@@ -182,19 +230,12 @@ def test_three_fills_from_optin_parent_trigger_placement():
             "client_order_id": kwargs["client_order_id"],
         },
     }
-    fake_insert = Mock(return_value=1)
-
     engine.rest_client = fake_rest
-    with patch("database.order.insert_order_parent", fake_insert):
-        for _ in range(3):
-            engine._maybe_dispatch_hotpoint(_fill(price=100.0))
+    for _ in range(3):
+        engine._maybe_dispatch_hotpoint(_fill(price=100.0))
 
     fake_rest.limit_order_gtc.assert_called_once()
-    fake_insert.assert_called_once()
-    submitted_kwargs = fake_insert.call_args.kwargs
-    assert submitted_kwargs["auto_placed_by_hotpoint"] is True
-    assert submitted_kwargs["enable_hotpoint_replication"] is False
-    assert submitted_kwargs["parent_order_id"] is None
+    engine.hotpoint_persistence.commit_accepted_hotpoint_placement.assert_called_once()
 
 
 def test_starting_trigger_is_skipped_and_later_fill_can_place_when_ready(
@@ -216,26 +257,29 @@ def test_starting_trigger_is_skipped_and_later_fill_can_place_when_ready(
             "client_order_id": kwargs["client_order_id"],
         },
     }
-    fake_insert = Mock(return_value=1)
-
     engine.rest_client = fake_rest
-    with patch("database.order.insert_order_parent", fake_insert):
-        for _ in range(3):
-            engine._maybe_dispatch_hotpoint(_fill(price=100.0))
-
-        fake_rest.limit_order_gtc.assert_not_called()
-        fake_insert.assert_not_called()
-        assert runtime_controller.total_inflight() == 0
-
-        assert runtime_controller.complete_startup() is True
-        # Readiness does not replay a consumed startup trigger. A later fill
-        # is required to produce the next detector event.
-        fake_rest.limit_order_gtc.assert_not_called()
-        fake_insert.assert_not_called()
+    for _ in range(3):
         engine._maybe_dispatch_hotpoint(_fill(price=100.0))
 
+    fake_rest.limit_order_gtc.assert_not_called()
+    (
+        engine.hotpoint_persistence
+        .commit_accepted_hotpoint_placement.assert_not_called()
+    )
+    assert runtime_controller.total_inflight() == 0
+
+    assert runtime_controller.complete_startup() is True
+    # Readiness does not replay a consumed startup trigger. A later fill
+    # is required to produce the next detector event.
+    fake_rest.limit_order_gtc.assert_not_called()
+    (
+        engine.hotpoint_persistence
+        .commit_accepted_hotpoint_placement.assert_not_called()
+    )
+    engine._maybe_dispatch_hotpoint(_fill(price=100.0))
+
     fake_rest.limit_order_gtc.assert_called_once()
-    fake_insert.assert_called_once()
+    engine.hotpoint_persistence.commit_accepted_hotpoint_placement.assert_called_once()
 
 
 # ----------------------------------------------------------------------------

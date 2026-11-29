@@ -1,6 +1,6 @@
 # Module Dependency Contract
 
-Reconciled with the current checkout on 2026-11-28. Current source and tests
+Reconciled with the current checkout on 2026-11-29. Current source and tests
 remain the evidence for runtime behavior.
 
 ## Purpose and Authority
@@ -54,7 +54,7 @@ contract therefore classifies modules, with exact overrides, into these zones:
 | domain | shared vocabulary and calculation/policy code | domain, logging |
 | logging | shared logging adapter | logging |
 
-Stages 5.1-5.4C.3 place `core.execution_core` and `core.execution_ports` in the
+Stages 5.1-5.4C.5 place `core.execution_core` and `core.execution_ports` in the
 execution zone. The facade depends on
 domain enums/models, the runtime admission contract, and consumer-owned stealth
 command/query protocols; `main.py` supplies the shared runtime controller and
@@ -109,8 +109,16 @@ capabilities. `business.execution_reconciliation` owns exact REST orchestration
 in the execution zone; `database.execution_persistence` delegates observation,
 fill, retry, quarantine, effect, and read operations to canonical
 `database.order` helpers. The engine no longer imports a progress tracker,
-synthetic fill writer, or fill reconciler. Hotpoint persistence remains
-assigned to stage 5.4C.5.
+synthetic fill writer, or fill reconciler. At that checkpoint, Hotpoint
+persistence remained assigned to stage 5.4C.5.
+Stage 5.4C.5 adds required `HotpointPersistence`, typed placement/history/
+decay records, and a narrow decay cancellation client. `OrderEngine` no longer
+imports `database.order`; `main.py` supplies the same explicit-client adapter.
+The canonical database helper atomically inserts the accepted Hotpoint root
+and execution identity, while strict adapter hydration distinguishes empty
+success from unavailable or malformed evidence. The decay worker retains the
+internal ID for correlation but sends only the exchange ID to Coinbase. Its
+typed cancellation client removes one broad capability record.
 The separately approved terminal-follow-up checkpoint adds required
 `TerminalFollowUpPersistence` to `OrderEngine` and `StealthOrderManager`. The
 consumer-owned protocol and typed domain records stay in the execution/domain
@@ -120,7 +128,7 @@ transaction scope. The canonical helper owns the new atomic transaction, so no
 parallel repository or reverse import is introduced. Stage 5.4C.4 subsequently
 resolves the factual execution-progress boundary while retaining the same
 terminal-decision key.
-The frozen totals are 10 reverse imports, zero runtime import cycles, 26 broad
+The frozen totals are nine reverse imports, zero runtime import cycles, 25 broad
 constructor capabilities, and six reflection signatures.
 
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It
@@ -137,7 +145,7 @@ empty group remains in the machine contract so regression is visible. The
 remaining edges are grouped by the later checklist item expected to retire
 them:
 
-- item 5: direct execution-to-database/exchange/integration/dashboard edges;
+- item 5: the remaining direct execution-to-exchange edge;
 - item 6: market-data persistence and direct venue ownership;
 - item 7: operator transport directly reading persistence;
 - item 8: reconciliation directly constructing persistence access.

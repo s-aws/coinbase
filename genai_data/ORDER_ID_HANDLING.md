@@ -1,6 +1,6 @@
 # Order ID Handling
 
-Reconciled with the `prod` checkout on 2026-11-28. These are the internal ID
+Reconciled with the `prod` checkout on 2026-11-29. These are the internal ID
 rules and current implementation boundaries.
 
 ## Critical Rule
@@ -45,6 +45,8 @@ Used for:
 - exchange queries/cancel/reporting
 - mapping exchange events back to internal orders when needed
 - reconciliation and forensic evidence
+- Hotpoint decay cancellation; the typed candidate carries both IDs, but the
+  raw Coinbase `cancel_orders` call receives only this exchange identifier
 
 Never use `order_id` as the canonical in-memory or DB parent key.
 
@@ -134,6 +136,11 @@ order observations keyed internally by `client_order_id`; never synthesize a
 fill ID from cumulative quantity. A repeated `exchange_entry_id` must match all
 stored immutable fill fields or the placement is quarantined.
 
+Hotpoint acceptance commits its internal root identity and accepted exchange
+identity in one local transaction. Restart history and decay selection remain
+keyed internally, but a missing exchange ID makes a decay candidate unsafe; it
+must not fall back to sending `client_order_id` to Coinbase.
+
 ## Parent/Child Lineage Contract
 
 - Parent and child lineage is always keyed by `client_order_id`.
@@ -170,6 +177,10 @@ stored immutable fill fields or the placement is quarantined.
   - Use `order_id` (or whichever exchange field is explicitly required). For
     managed dashboard cancellation, resolve client ownership through the bridge
     rather than calling the legacy direct helper.
+
+- Need to cancel an auto-placed Hotpoint order after its bucket cools?
+  - Log/track the typed candidate by `client_order_id`, but pass its accepted
+    exchange `order_id` to Coinbase. Never substitute one for the other.
 
 - Need to retry the exact same manual cancelled-parent command?
   - Reuse its `manual_move_command_id`; never reuse the replacement

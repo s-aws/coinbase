@@ -25,6 +25,7 @@ from core.enums import (
     OrderStatus,
     StealthLifecycleEvent,
     StealthOrderStatus,
+    TargetMovementType,
     TerminalFollowUpDecision,
 )
 from core.exceptions import DatabaseConnectionError, OrderPersistenceError, DatabaseTransactionError
@@ -33,6 +34,7 @@ from core.models import (
     AuthoritativeFill,
     ExecutionObservationCommit,
     ExecutionWorkItem,
+    HotpointAcceptedPlacement,
     ManualMoveCommitResult,
     OrderExecutionObservation,
     ReconciliationPassCommit,
@@ -4208,18 +4210,20 @@ def _execution_work_item(row: Dict[str, Any]) -> ExecutionWorkItem:
     )
 
 
-def record_accepted_execution(
+def _accepted_execution_values(
     *,
     client_order_id: str,
-    root_client_order_id: str,
     exchange_order_id: str,
     product_id: str,
     side: str,
     intended_size: Any,
-    db_client: Optional[PostgresDB] = None,
-) -> bool:
-    """Persist the internal/exchange identity immediately after acceptance."""
+) -> tuple[Decimal, str]:
+    """Validate accepted placement fields shared by all persistence paths."""
 
+    if not str(client_order_id).strip():
+        raise DatabaseTransactionError(
+            "Accepted execution client identity is missing"
+        )
     try:
         accepted_size = Decimal(str(intended_size))
     except (InvalidOperation, TypeError, ValueError) as exc:
@@ -4244,128 +4248,246 @@ def record_accepted_execution(
             "Accepted execution side is invalid",
             client_order_id=client_order_id,
         ) from exc
+    return accepted_size, accepted_side
 
-    client = db_client if db_client is not None else DB_CLIENT
-    with client.get_cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT client_order_id, parent_order_id, product_id, side
-              FROM order_parent
-             WHERE client_order_id = %s
-             FOR UPDATE
-            """,
-            (client_order_id,),
-        )
-        parent = cursor.fetchone()
-        if parent is None:
-            raise DatabaseTransactionError(
-                "Accepted execution has no order_parent row",
-                client_order_id=client_order_id,
-            )
-        effective_root = str(parent[1] or parent[0])
-        if effective_root != str(root_client_order_id):
-            raise DatabaseTransactionError(
-                "Accepted execution root identity mismatch",
-                client_order_id=client_order_id,
-            )
+
+def _record_accepted_execution_with_cursor(
+    cursor,
+    *,
+    client_order_id: str,
+    root_client_order_id: str,
+    exchange_order_id: str,
+    product_id: str,
+    accepted_side: str,
+    accepted_size: Decimal,
+) -> Optional[str]:
+    """Record accepted identity in an existing transaction.
+
+    Returns a validation error instead of raising a domain exception so an
+    enclosing multi-write operation can explicitly roll back before surfacing
+    the error outside ``PostgresDB.get_cursor``.
+    """
+
+    cursor.execute(
+        """
+        SELECT client_order_id, parent_order_id, product_id, side
+          FROM order_parent
+         WHERE client_order_id = %s
+         FOR UPDATE
+        """,
+        (client_order_id,),
+    )
+    parent = cursor.fetchone()
+    if parent is None:
+        return "accepted execution has no order_parent row"
+    effective_root = str(parent[1] or parent[0])
+    if effective_root != str(root_client_order_id):
+        return "accepted execution root identity mismatch"
+    if (
+        str(parent[2]) != str(product_id)
+        or str(parent[3]) != accepted_side
+    ):
+        return "accepted execution product/side identity mismatch"
+
+    cursor.execute(
+        f"""
+        SELECT {_EXECUTION_STATE_SELECT}
+          FROM order_execution_state
+         WHERE client_order_id = %s
+         FOR UPDATE
+        """,
+        (client_order_id,),
+    )
+    existing_raw = cursor.fetchone()
+    if existing_raw is not None:
+        existing = _execution_state_row(cursor, existing_raw)
+        stored_exchange_id = existing.get("exchange_order_id")
         if (
-            str(parent[2]) != str(product_id)
-            or str(parent[3]) != accepted_side
+            stored_exchange_id is not None
+            and str(stored_exchange_id) != str(exchange_order_id)
         ):
-            raise DatabaseTransactionError(
-                "Accepted execution product/side identity mismatch",
-                client_order_id=client_order_id,
-            )
-
-        cursor.execute(
-            f"""
-            SELECT {_EXECUTION_STATE_SELECT}
-              FROM order_execution_state
-             WHERE client_order_id = %s
-             FOR UPDATE
-            """,
-            (client_order_id,),
-        )
-        existing_raw = cursor.fetchone()
-        if existing_raw is not None:
-            existing = _execution_state_row(cursor, existing_raw)
-            stored_exchange_id = existing.get("exchange_order_id")
-            if (
-                stored_exchange_id is not None
-                and str(stored_exchange_id) != str(exchange_order_id)
-            ):
-                raise DatabaseTransactionError(
-                    "Accepted execution exchange identity conflict",
-                    client_order_id=client_order_id,
-                )
-            if (
-                str(existing["root_client_order_id"])
-                != str(root_client_order_id)
-                or str(existing["product_id"]) != str(product_id)
-                or str(existing["side"]) != accepted_side
-            ):
-                raise DatabaseTransactionError(
-                    "Accepted execution immutable identity conflict",
-                    client_order_id=client_order_id,
-                )
-            stored_size = Decimal(existing["intended_size"])
-            if stored_size > 0 and stored_size != accepted_size:
-                raise DatabaseTransactionError(
-                    "Accepted execution intended-size identity conflict",
-                    client_order_id=client_order_id,
-                )
-            cursor.execute(
-                """
-                UPDATE order_execution_state
-                   SET exchange_order_id = %s,
-                       intended_size = %s,
-                       sync_status = CASE
-                           WHEN sync_status = 'QUARANTINED'
-                           THEN sync_status
-                           ELSE 'PENDING'
-                       END,
-                       sync_reason = CASE
-                           WHEN sync_status = 'QUARANTINED'
-                           THEN sync_reason
-                           ELSE %s
-                       END,
-                       next_attempt_at = CASE
-                           WHEN sync_status = 'QUARANTINED'
-                           THEN next_attempt_at
-                           ELSE CURRENT_TIMESTAMP
-                       END,
-                       updated_at = CURRENT_TIMESTAMP
-                 WHERE client_order_id = %s
-                """,
-                (
-                    exchange_order_id,
-                    accepted_size,
-                    ExecutionReconciliationReason.ACCEPTED_PLACEMENT.value,
-                    client_order_id,
-                ),
-            )
-            return True
-
+            return "accepted execution exchange identity conflict"
+        if (
+            str(existing["root_client_order_id"])
+            != str(root_client_order_id)
+            or str(existing["product_id"]) != str(product_id)
+            or str(existing["side"]) != accepted_side
+        ):
+            return "accepted execution immutable identity conflict"
+        stored_size = Decimal(existing["intended_size"])
+        if stored_size > 0 and stored_size != accepted_size:
+            return "accepted execution intended-size identity conflict"
         cursor.execute(
             """
-            INSERT INTO order_execution_state (
-                client_order_id, root_client_order_id, exchange_order_id,
-                product_id, side, intended_size, sync_status, sync_reason,
-                next_attempt_at
-            ) VALUES (%s, %s, %s, %s, %s, %s, 'PENDING', %s,
-                      CURRENT_TIMESTAMP)
+            UPDATE order_execution_state
+               SET exchange_order_id = %s,
+                   intended_size = %s,
+                   sync_status = CASE
+                       WHEN sync_status = 'QUARANTINED'
+                       THEN sync_status
+                       ELSE 'PENDING'
+                   END,
+                   sync_reason = CASE
+                       WHEN sync_status = 'QUARANTINED'
+                       THEN sync_reason
+                       ELSE %s
+                   END,
+                   next_attempt_at = CASE
+                       WHEN sync_status = 'QUARANTINED'
+                       THEN next_attempt_at
+                       ELSE CURRENT_TIMESTAMP
+                   END,
+                   updated_at = CURRENT_TIMESTAMP
+             WHERE client_order_id = %s
             """,
             (
-                client_order_id,
-                root_client_order_id,
                 exchange_order_id,
-                product_id,
-                accepted_side,
                 accepted_size,
                 ExecutionReconciliationReason.ACCEPTED_PLACEMENT.value,
+                client_order_id,
             ),
         )
-        return True
+        return None
+
+    cursor.execute(
+        """
+        INSERT INTO order_execution_state (
+            client_order_id, root_client_order_id, exchange_order_id,
+            product_id, side, intended_size, sync_status, sync_reason,
+            next_attempt_at
+        ) VALUES (%s, %s, %s, %s, %s, %s, 'PENDING', %s,
+                  CURRENT_TIMESTAMP)
+        """,
+        (
+            client_order_id,
+            root_client_order_id,
+            exchange_order_id,
+            product_id,
+            accepted_side,
+            accepted_size,
+            ExecutionReconciliationReason.ACCEPTED_PLACEMENT.value,
+        ),
+    )
+    return None
+
+
+def record_accepted_execution(
+    *,
+    client_order_id: str,
+    root_client_order_id: str,
+    exchange_order_id: str,
+    product_id: str,
+    side: str,
+    intended_size: Any,
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    """Persist the internal/exchange identity immediately after acceptance."""
+
+    accepted_size, accepted_side = _accepted_execution_values(
+        client_order_id=client_order_id,
+        exchange_order_id=exchange_order_id,
+        product_id=product_id,
+        side=side,
+        intended_size=intended_size,
+    )
+    client = db_client if db_client is not None else DB_CLIENT
+    with client.get_cursor() as cursor:
+        validation_error = _record_accepted_execution_with_cursor(
+            cursor,
+            client_order_id=client_order_id,
+            root_client_order_id=root_client_order_id,
+            exchange_order_id=exchange_order_id,
+            product_id=product_id,
+            accepted_side=accepted_side,
+            accepted_size=accepted_size,
+        )
+    if validation_error is not None:
+        raise DatabaseTransactionError(
+            validation_error,
+            client_order_id=client_order_id,
+        )
+    return True
+
+
+def commit_accepted_hotpoint_placement(
+    placement: HotpointAcceptedPlacement,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    """Atomically persist a confirmed Hotpoint root and execution identity."""
+
+    accepted_size, accepted_side = _accepted_execution_values(
+        client_order_id=placement.client_order_id,
+        exchange_order_id=placement.exchange_order_id,
+        product_id=placement.product_id,
+        side=placement.side.value,
+        intended_size=placement.size,
+    )
+    try:
+        accepted_price = Decimal(str(placement.price))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise DatabaseTransactionError(
+            "Accepted Hotpoint price is invalid",
+            client_order_id=placement.client_order_id,
+        ) from exc
+    if not accepted_price.is_finite() or accepted_price <= 0:
+        raise DatabaseTransactionError(
+            "Accepted Hotpoint price must be finite and positive",
+            client_order_id=placement.client_order_id,
+        )
+
+    client = db_client if db_client is not None else DB_CLIENT
+    validation_error: Optional[str] = None
+    try:
+        with client.get_cursor() as cursor:
+            cursor.execute(
+                _INSERT_ORDER_PARENT_SQL,
+                _order_parent_insert_params(
+                    client_order_id=placement.client_order_id,
+                    product_id=placement.product_id,
+                    side=accepted_side,
+                    size=accepted_size,
+                    price=accepted_price,
+                    status=OrderStatus.PENDING.value,
+                    target_movement=0.0,
+                    target_movement_type=(
+                        TargetMovementType.PERCENTAGE.value
+                    ),
+                    max_order_replacement=0,
+                    current_order_replacement=0,
+                    parent_order_id=None,
+                    execution_owner_client_order_id=None,
+                    enable_hotpoint_replication=False,
+                    auto_placed_by_hotpoint=True,
+                    externally_created=False,
+                ),
+            )
+            if cursor.fetchone() is None:
+                validation_error = "Hotpoint order_parent insert returned no row"
+            else:
+                validation_error = _record_accepted_execution_with_cursor(
+                    cursor,
+                    client_order_id=placement.client_order_id,
+                    root_client_order_id=placement.client_order_id,
+                    exchange_order_id=placement.exchange_order_id,
+                    product_id=placement.product_id,
+                    accepted_side=accepted_side,
+                    accepted_size=accepted_size,
+                )
+            if validation_error is not None:
+                cursor.execute("ROLLBACK")
+    except UniqueViolation as exc:
+        raise DatabaseTransactionError(
+            "Accepted Hotpoint placement identity already exists",
+            client_order_id=placement.client_order_id,
+        ) from exc
+
+    if validation_error is not None:
+        raise DatabaseTransactionError(
+            validation_error,
+            client_order_id=placement.client_order_id,
+        )
+    return True
 
 
 def merge_order_execution_observation(
@@ -5165,7 +5287,11 @@ def mark_execution_effect_applied(
 # Hotpoint Auto-Replicate — query helpers
 # ============================================================================
 
-def get_recent_auto_placed_hotpoint_rows(window_seconds: int) -> List[Dict[str, Any]]:
+def get_recent_auto_placed_hotpoint_rows(
+    window_seconds: int,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> List[Dict[str, Any]]:
     """Return rows auto-placed by hotpoint within the last ``window_seconds``.
 
     Used by ``HotpointRateLimiter`` at engine startup to rebuild the
@@ -5187,40 +5313,39 @@ def get_recent_auto_placed_hotpoint_rows(window_seconds: int) -> List[Dict[str, 
      WHERE auto_placed_by_hotpoint = TRUE
        AND created_at > NOW() - make_interval(secs => %s)
     """
-    try:
-        rows = DB_CLIENT.execute_query(query, (int(window_seconds),)) or []
-        return list(rows)
-    except Exception as e:
-        logger.error(
-            f"\u2717 get_recent_auto_placed_hotpoint_rows failed: {type(e).__name__}: {e}"
-        )
-        return []
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_query(query, (int(window_seconds),)) or []
+    return list(rows)
 
 
-def get_open_auto_placed_hotpoint_rows() -> List[Dict[str, Any]]:
+def get_open_auto_placed_hotpoint_rows(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> List[Dict[str, Any]]:
     """Return currently-resting auto-placed hotpoint rows.
 
     Used by the decay sweeper to find candidates for cancellation when
     their bucket has cooled.
 
     Returns:
-        List of dicts with keys: ``client_order_id``, ``product_id``,
-        ``side``, ``price``.
+        List of dicts with keys: ``client_order_id``, ``exchange_order_id``,
+        ``product_id``, ``side``, ``price``.
     """
     query = """
-    SELECT client_order_id,
-           product_id,
-           side,
-           price
-      FROM order_parent
-     WHERE auto_placed_by_hotpoint = TRUE
-       AND status IN ('OPEN', 'PENDING', 'pending', 'open')
+    SELECT p.client_order_id,
+           s.exchange_order_id,
+           p.product_id,
+           p.side,
+           p.price
+      FROM order_parent AS p
+      LEFT JOIN order_execution_state AS s
+        ON s.client_order_id = p.client_order_id
+     WHERE p.auto_placed_by_hotpoint = TRUE
+       AND UPPER(p.status) IN (%s, %s)
     """
-    try:
-        rows = DB_CLIENT.execute_query(query) or []
-        return list(rows)
-    except Exception as e:
-        logger.error(
-            f"\u2717 get_open_auto_placed_hotpoint_rows failed: {type(e).__name__}: {e}"
-        )
-        return []
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_query(
+        query,
+        (OrderStatus.OPEN.value, OrderStatus.PENDING.value),
+    ) or []
+    return list(rows)

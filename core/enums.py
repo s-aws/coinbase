@@ -68,6 +68,19 @@ class OrderPlacementOutcome(str, Enum):
     INDETERMINATE = "INDETERMINATE"
 
 
+class CancelRequestOutcome(str, Enum):
+    """Truthful classification of one exchange cancellation response.
+
+    The response describes only whether Coinbase accepted the cancellation
+    request. Authenticated order observations and exact reconciliation remain
+    authoritative for the eventual terminal lifecycle state.
+    """
+
+    REQUESTED = "REQUESTED"
+    REJECTED = "REJECTED"
+    INDETERMINATE = "INDETERMINATE"
+
+
 class ExecutionObservationSource(str, Enum):
     """Provenance of a durable exchange-order observation."""
 

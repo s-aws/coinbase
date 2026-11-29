@@ -22,6 +22,7 @@ from core.models import (
     AuthoritativeExecutionSummary,
     AuthoritativeFill,
     ExecutionWorkItem,
+    HotpointAcceptedPlacement,
     OrderExecutionObservation,
     OrderObservationMetadata,
     ReconciliationPassCommit,
@@ -494,6 +495,101 @@ def persisted_execution():
         database.execute_update(
             "DELETE FROM order_parent WHERE client_order_id = %s",
             (client_order_id,),
+        )
+        database.disconnect()
+
+
+def test_hotpoint_acceptance_commits_root_and_execution_identity_atomically() -> None:
+    client_order_id = f"hot-{uuid4().hex[:20]}"
+    database = PostgresDB()
+    persistence = DatabaseOrderPersistenceAdapter(database)
+    placement = HotpointAcceptedPlacement(
+        client_order_id=client_order_id,
+        exchange_order_id=f"exchange-{client_order_id}",
+        product_id="BTC-USDC",
+        side=OrderSide.BUY,
+        size=Decimal("0.001"),
+        price=Decimal("100.50"),
+    )
+    try:
+        assert persistence.commit_accepted_hotpoint_placement(placement) is True
+
+        rows = database.execute_query(
+            """
+            SELECT p.client_order_id, p.status,
+                   p.enable_hotpoint_replication,
+                   p.auto_placed_by_hotpoint,
+                   p.parent_order_id,
+                   s.exchange_order_id,
+                   s.root_client_order_id,
+                   s.sync_status
+              FROM order_parent AS p
+              JOIN order_execution_state AS s
+                ON s.client_order_id = p.client_order_id
+             WHERE p.client_order_id = %s
+            """,
+            (client_order_id,),
+        )
+
+        assert rows == [
+            {
+                "client_order_id": client_order_id,
+                "status": OrderStatus.PENDING.value,
+                "enable_hotpoint_replication": False,
+                "auto_placed_by_hotpoint": True,
+                "parent_order_id": None,
+                "exchange_order_id": f"exchange-{client_order_id}",
+                "root_client_order_id": client_order_id,
+                "sync_status": ExecutionSyncStatus.PENDING.value,
+            }
+        ]
+    finally:
+        database.execute_update(
+            "DELETE FROM order_parent WHERE client_order_id = %s",
+            (client_order_id,),
+        )
+        database.disconnect()
+
+
+def test_hotpoint_execution_conflict_rolls_back_new_parent() -> None:
+    first_client_id = f"hot-{uuid4().hex[:20]}"
+    second_client_id = f"hot-{uuid4().hex[:20]}"
+    shared_exchange_id = f"exchange-{uuid4().hex[:20]}"
+    database = PostgresDB()
+    persistence = DatabaseOrderPersistenceAdapter(database)
+
+    def placement(client_order_id: str) -> HotpointAcceptedPlacement:
+        return HotpointAcceptedPlacement(
+            client_order_id=client_order_id,
+            exchange_order_id=shared_exchange_id,
+            product_id="BTC-USDC",
+            side=OrderSide.BUY,
+            size=Decimal("0.001"),
+            price=Decimal("100.50"),
+        )
+
+    try:
+        assert persistence.commit_accepted_hotpoint_placement(
+            placement(first_client_id)
+        ) is True
+
+        with pytest.raises(
+            DatabaseTransactionError,
+            match="identity already exists",
+        ):
+            persistence.commit_accepted_hotpoint_placement(
+                placement(second_client_id)
+            )
+
+        assert database.execute_query(
+            "SELECT client_order_id FROM order_parent "
+            "WHERE client_order_id = %s",
+            (second_client_id,),
+        ) == []
+    finally:
+        database.execute_update(
+            "DELETE FROM order_parent WHERE client_order_id IN (%s, %s)",
+            (first_client_id, second_client_id),
         )
         database.disconnect()
 

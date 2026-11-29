@@ -73,9 +73,11 @@ from typing import Callable, Dict, Any, Iterable, Iterator, Mapping, Optional, P
 
 from calculation.formatter import safe_float
 from calculation.price_validation import normalize_price_for_product
+from business.cancellation_response import classify_cancel_response
 from business.placement_response import classify_placement_response
 from core.constants import DEFAULT_MAX_ORDER_REPLACEMENT
 from core.enums import (
+    CancelRequestOutcome,
     Direction,
     ExecutionReconciliationReason,
     FollowUpRevealDirection,
@@ -1974,42 +1976,10 @@ class StealthOrderManager:
         truth before local state can become hidden.
         """
 
-        payload = cancel_result
-        if hasattr(payload, "to_dict"):
-            try:
-                payload = payload.to_dict()
-            except Exception:
-                return False
-
-        if isinstance(payload, Mapping):
-            results = payload.get("results")
-            if results is None and "success" in payload:
-                results = [payload]
-        elif isinstance(payload, (list, tuple)):
-            results = payload
-        else:
-            return False
-
-        if not isinstance(results, (list, tuple)):
-            return False
-        for raw_result in results:
-            result = raw_result
-            if hasattr(result, "to_dict"):
-                try:
-                    result = result.to_dict()
-                except Exception:
-                    continue
-            if not isinstance(result, Mapping):
-                continue
-            result_order_id = result.get("order_id")
-            if (
-                result_order_id
-                and str(result_order_id) != str(exchange_order_id)
-            ):
-                continue
-            if result.get("success") is False:
-                return True
-        return False
+        return classify_cancel_response(
+            cancel_result,
+            exchange_order_id=exchange_order_id,
+        ) is CancelRequestOutcome.REJECTED
 
     def _request_pending_anchor_rearm_cancel(
         self,

@@ -119,6 +119,24 @@ def test_hydrate_loads_multiple_keys():
     assert rl.current_count(product_id="Y", side="SELL", bucket_id=7, now=6.0) == 1
 
 
+def test_default_clock_matches_persisted_epoch_timestamp_domain(monkeypatch):
+    now_epoch = 1_700_000_100.0
+    monkeypatch.setattr(
+        "business.hotpoint_rate_limiter.time.time",
+        lambda: now_epoch,
+    )
+    rl = _make(cap_n=1, window_seconds=60)
+    rl.hydrate([
+        ("X", "BUY", 1, now_epoch - 61.0),
+    ])
+
+    assert rl.current_count(
+        product_id="X",
+        side="BUY",
+        bucket_id=1,
+    ) == 0
+
+
 def test_commit_without_acquire_still_records():
     """Defensive: commit when nothing is in-flight just records.
 

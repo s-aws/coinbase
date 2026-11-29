@@ -10,7 +10,7 @@ This repo evolves quickly. Use these files for intended design and navigation,
 then verify behavioral claims against the current code, schema, configuration,
 and tests.
 
-The living references were reconciled with the `prod` checkout on 2026-11-26.
+The living references were reconciled with the `prod` checkout on 2026-11-29.
 The checkout retains current references only.
 
 ## Read Order
@@ -52,6 +52,9 @@ This is a multithreaded Coinbase trading engine with:
   convergence (`business/execution_reconciliation.py`,
   `business/fill_ledger.py`); exact fills are keyed by Coinbase `entry_id`, and
   terminal effects wait for two stable complete passes.
+- Optional Hotpoint origination with atomic accepted root/execution identity,
+  strict restart hydration, epoch-based placement caps, and exchange-ID-only
+  decay cancellation.
 - Versioned dashboard JSON-RPC adapter (`dashboard_server.py` and
   `operator_api/`) over the typed Execution Core, with complete method
   param/result and notification schemas plus method-correlated producer
@@ -69,6 +72,8 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
 ## Non-Negotiable Invariants
 
 - Internal tracking uses `client_order_id`; `order_id` is exchange-facing only.
+- Hotpoint decay retains both identities but sends only the accepted exchange
+  `order_id` to Coinbase.
 - Child orders always link to the original parent (flat hierarchy).
 - Terminal follow-up identity is `(source placement client_order_id,
   FollowUpKind)`; process-local claims are not durable completion evidence.

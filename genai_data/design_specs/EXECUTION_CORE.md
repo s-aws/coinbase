@@ -3,14 +3,14 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5-5.6 require separate approval |
+| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stage 5.4C.5 approved 2026-11-29; stages 5.5-5.6 require separate approval |
 | Checklist or objective | Modular-monolith boundary checklist item 5 |
-| Last evidence review | 2026-11-28, Stage 5.4C.4 authoritative execution implementation reviewed against source, schema, tests, and Coinbase Advanced Trade REST fields |
-| Implementation | Stages 5.1-5.4C.4 implemented; incomplete partial-fill strategy retired; durable terminal-follow-up checkpoint implemented separately; stages 5.4C.5-5.6 not started |
+| Last evidence review | 2026-11-29, Stage 5.4C.5 Hotpoint persistence and cancellation boundary reviewed against source, schema, tests, and Coinbase Advanced Trade cancel-response fields |
+| Implementation | Stages 5.1-5.4C.5 implemented; incomplete partial-fill strategy retired; durable terminal-follow-up checkpoint implemented separately; stages 5.5-5.6 not started |
 
 > This spec records the accepted item-5 design. Current behavior is established
-> only by the implementation mapping and tests below. Approval through 5.4C.4
-> does not authorize stages 5.4C.5-5.6. The separately approved durable
+> only by the implementation mapping and tests below. Approval through 5.4C.5
+> does not authorize stages 5.5-5.6. The separately approved durable
 > follow-up-origination checkpoint is specified in
 > `TERMINAL_FOLLOW_UP_ORIGINATION.md`.
 
@@ -43,19 +43,21 @@ rules.
   integration-registry, and parent/lineage database-module capabilities. Stage
   5.4C.4 replaces cumulative-observation fill decomposition with authoritative
   REST execution convergence; the incomplete partial-fill strategy remains
-  retired. Hotpoint helpers and the external
-  WebSocket implementation remain for later stages.
+  retired. Stage 5.4C.5 moves Hotpoint persistence behind its required port.
+  The external WebSocket implementation remains for a later stage.
 - `RuntimeController.track_admitted_inflight` provides the atomic
   admission-and-registration boundary. Stage 5.2 routes all six supported
   dashboard-originating strategy commands through it under one application
   command category; the unsupported raw-placement path remains removed.
 - `dashboard_server.py` currently handles 17 supported request types; six are
   classified locally as originating work.
-- `module_boundaries.toml` now assigns two exact reverse imports to checklist
-  item 5. The repository-wide frozen totals are 10 reverse imports, zero
-  cycles, 28 broad capabilities, and seven reflection signatures.
+- `module_boundaries.toml` now assigns one exact reverse import to checklist
+  item 5. The repository-wide frozen totals are nine reverse imports, zero
+  cycles, 25 broad capabilities, and six reflection signatures.
 - Constructor changes are broad even when production wiring is small:
-  `OrderEngine` construction appears in 22 Python files and
+  `OrderEngine` has 15 executable construction sites and two documentation
+  examples; every executable site supplies the required Hotpoint port.
+  `StealthOrderManager` construction appears in 31 Python files and
   `StealthOrderManager` construction appears in 31.
 - Stage 5.4A removed the unused `ConditionalExecutionWrapper`, its wrapper-only
   `OrderInterceptionLayer`, their tests/manual demonstrations, and the exclusive
@@ -395,10 +397,9 @@ structural guard; plural audit history still contains both row types.
 
 #### 5.4C Authoritative-owner persistence ports
 
-Status: stages 5.4C.1-5.4C.4 implemented; stage 5.4C.5 requires separate
-operator approval. The prerequisite review retired the incomplete partial-fill
-strategy. Stage 5.4C.4 replaces, rather than ports, the invalid synthetic
-cumulative-progress path.
+Status: stages 5.4C.1-5.4C.5 implemented. The prerequisite review retired the
+incomplete partial-fill strategy. Stage 5.4C.4 replaces, rather than ports, the
+invalid synthetic cumulative-progress path.
 
 Define narrow manager and engine persistence protocols, move their raw SQL and
 module-shaped database access behind the retained database implementation.
@@ -567,6 +568,56 @@ the tracker/reconciler/post-fill compatibility modules, and leaves one exact
 behavior path. The executable dependency baseline is 10 reverse imports, zero
 runtime cycles, 26 broad capabilities, and six reflection signatures.
 
+##### 5.4C.5 Hotpoint persistence and cancellation boundary
+
+Hotpoint is optional originating behavior, but any order it submits is real
+exchange exposure. A port-only extraction would have retained three unsafe
+facts: the accepted parent and execution identity committed independently,
+failed or malformed restart reads looked identical to an empty history, and
+the decay worker sent an internal `client_order_id` to the exchange cancel
+endpoint. This stage corrects those faults as part of defining the port.
+
+The implementation establishes these contracts:
+
+- Required `HotpointPersistence` exposes only typed recent-placement history,
+  typed open decay candidates, and atomic accepted-placement finalization.
+  `main.py` supplies the same explicit-client
+  `DatabaseOrderPersistenceAdapter` used by the other execution owners.
+- After explicit Coinbase placement acceptance, one canonical database
+  transaction inserts the auto-placed root and its immutable accepted
+  execution identity. The root is its own flat strategy root, starts
+  `PENDING`, has Hotpoint provenance enabled, and has replication disabled so
+  it cannot cascade. Constraint or identity failure rolls back both writes.
+- Exchange acceptance still precedes local commit. If local finalization
+  fails, the rate-limit slot remains consumed, a global pause is requested,
+  and the placement is never automatically resubmitted. A pause-notification
+  failure cannot release the accepted slot.
+- Startup history distinguishes successful empty hydration from unavailable or
+  malformed evidence. Unsafe evidence disables Hotpoint origination for that
+  process and prevents the decay worker from starting, while ordinary engine
+  startup continues. Runtime and persisted rate-limit timestamps both use Unix
+  epoch seconds; the detector's independent fill window remains monotonic.
+- A decay candidate carries internal and exchange identities separately.
+  Internal logs use `client_order_id`; Coinbase `cancel_orders` receives only
+  the accepted exchange `order_id`. Missing exchange identity fails candidate
+  hydration closed.
+- `CancelRequestOutcome` classifies a per-order response as requested,
+  rejected, or indeterminate. That result describes only request acceptance;
+  authenticated observations and exact REST reconciliation remain terminal
+  lifecycle truth. No cancel response mutates local terminal state.
+
+The stage adds no schema, migration, deployment, operator transport, UI, CLI,
+backup, recovered-fill replay, durable cancellation intent/outbox, detector
+threshold/refire change, or global Hotpoint switch. The executable dependency
+baseline is nine reverse imports, zero runtime cycles, 25 broad capabilities,
+and six reflection signatures. Stage 5.5 remains separately gated.
+
+Validation completed on 2026-11-29: the complete local non-external gate passed
+1,866 tests with 17 skipped and 11 external tests deselected. Changed-Python
+compilation and `git diff --check` passed. Repository-graph build/check reported
+430 files, 8,774 symbols, 1,523 indexed tests, and 200 semantic records with no
+parse findings, fatal errors, or mismatches.
+
 ### 5.5 WebSocket factory
 
 Inject the authenticated Coinbase WebSocket wrapper factory while leaving
@@ -605,6 +656,9 @@ handler extraction remains item 7.
 - Query results cannot mutate authoritative runtime state.
 - Internal identity uses `client_order_id`; exchange `order_id` appears only at
   exchange-facing boundaries.
+- Hotpoint acceptance commits its root and exchange identity atomically;
+  unsafe restart evidence disables only that optional feature, and decay
+  cancellation never sends an internal ID to Coinbase.
 - All 15 item-5 reverse imports are retired from `module_boundaries.toml`
   without weakening the equality-based debt contract.
 - Required focused coverage and `./scripts/run_tests.sh` pass.

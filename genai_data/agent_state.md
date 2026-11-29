@@ -2,7 +2,12 @@
 
 ## Status
 
-- Last updated (ET): 2026-11-28.
+- Last updated (ET): 2026-11-29.
+- Completed implementation objective: Execution Core stage 5.4C.5. Hotpoint
+  placement, restart hydration, and decay selection now consume one required
+  typed persistence capability; accepted roots and exchange identities commit
+  atomically; unsafe hydration disables only Hotpoint origination; decay sends
+  only the exchange order ID; and cancel responses never claim terminal truth.
 - Completed implementation objective: Execution Core stage 5.4C.4. Advanced
   Trade WebSocket user-channel rows are durable provisional cumulative order
   observations, while fully paginated REST historical fills are the only exact
@@ -100,49 +105,49 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: Execution Core stage 5.4C.4 replaces WebSocket-derived
-  synthetic fills with one durable Advanced Trade REST execution-
-  reconciliation path and gates every price-, size-, and terminal-sensitive
-  consumer on authoritative fill evidence.
-- Approval: on 2026-11-28 the operator explicitly approved "Stage 5.4C.4
-  implementation as written", including source, schema, tests, documentation,
-  repository-graph reconciliation, tracked-file staging, and the task-ending
-  commit.
-- Approved behavior: WebSocket user-channel rows are durable provisional
-  observations; REST historical fills are exact executions; terminal effects
-  require two consistent complete REST passes; exact entry IDs provide
-  idempotency; pending terminal/rearm work is restart-replayed; contradictory
-  post-decision evidence quarantines the order and pauses the runtime; and the
-  existing `(source client_order_id, FollowUpKind)` terminal-decision identity
-  remains unchanged.
-- Scope: exact execution models and enums, persistence ports and schemas,
-  observation metadata, REST pagination/convergence, startup and periodic
-  recovery, terminal fill/cancel/rearm barriers, exact fill-ledger consumers,
-  removal of synthetic progress/reconciliation/manual paths, deployment/reset
-  contract reconciliation, tests, living documentation, and code graph.
-- Explicit non-goals: no mid-order partial-fill replacement strategy, FIX,
-  additional exchange order types, Operator Console Stage 2B, durable
-  notification/Hotpoint outbox, recovered-fill Hotpoint replay, general
-  checklist-item-8 reconciliation extraction, populated legacy-data migration,
-  database reset, deployment, exchange mutation, Git push, or unrelated
-  Stage 5.4C.5 cleanup.
-- Accepted risks and defaults: two identical complete passes are separated by
-  two seconds; unresolved owned terminal/rearm/effect work blocks startup;
-  recovered fills update accounting but do not originate Hotpoint orders;
-  reconciliation contradictions request a global pause; the unsafe
-  `DISABLE_RECONCILER` bypass is removed; and the cutover requires a fresh or
-  operator-reset execution schema.
+- Completed objective: implement Execution Core stage 5.4C.5 by moving Hotpoint
+  persistence behind one required consumer-owned capability while correcting
+  the identifier, restart-hydration, cancellation-result, and local-transaction
+  faults that directly determine that capability's safe contract.
+- Approval: on 2026-11-29 the operator approved the recommended combined
+  correctness-and-port implementation boundary, including atomic accepted-
+  placement finalization, fail-closed Hotpoint hydration, exchange-ID decay
+  cancellation, typed persistence and cancellation capabilities, tests,
+  living documentation, repository-graph reconciliation, tracked-file staging,
+  and the task-ending commit.
+- Approved behavior: accepted Hotpoint parent and execution-identity state
+  commit atomically after proven exchange acceptance; failed local finalization
+  still consumes the rate-limit slot and requests a runtime pause; restart
+  hydration distinguishes a successful empty result from unavailable or
+  malformed history and disables only Hotpoint origination on unsafe evidence;
+  decay cancellation retains `client_order_id` internally, sends only the
+  accepted exchange `order_id`, distinguishes requested/rejected/indeterminate
+  responses, and leaves terminal truth to exact reconciliation.
+- Scope: typed Hotpoint domain records, persistence and cancellation ports,
+  explicit-client adapter methods, canonical atomic SQL, engine composition and
+  construction sites, startup hydration, decay worker behavior, exact affected
+  tests, dependency boundary, living documentation, and code graph.
+- Explicit non-goals: no detector threshold/refire policy change, durable
+  Hotpoint cancel intent or outbox, recovered-fill Hotpoint replay, global kill
+  switch, UI/API/CLI/backup change, schema migration, deployment, database
+  mutation, exchange activity, Git push, Stage 5.5 WebSocket-factory work, or
+  unrelated lifecycle cleanup.
+- Accepted risks and defaults: the exchange side effect necessarily precedes
+  the local transaction; confirmed acceptance followed by local failure remains
+  a pause-and-operator-recovery condition and is never resubmitted. Ordinary
+  engine startup remains available when optional Hotpoint hydration fails, but
+  Hotpoint origination stays disabled for that process.
 - Baseline: branch `prod` matches `origin/prod` at
-  `b3a0db0810472dd2a54169735f3c19c4b84193c1`; the worktree was clean before
-  this workflow-state update.
+  `0bf77cb90e113c66cae8e5a9e55f7741c5a604fa`; the worktree was clean before
+  this workflow-state update and the repository-graph check passed.
 - Validation: changed-Python compilation and `git diff --check` passed; the
-  complete local non-external gate passed 1,850 tests with 17 skipped and 11
-  external tests deselected; repository-graph build/check reports 428 files,
-  8,731 symbols, 1,509 indexed tests, and 196 semantic records with no parse
+  complete local non-external gate passed 1,866 tests with 17 skipped and 11
+  external tests deselected; repository-graph build/check reports 430 files,
+  8,774 symbols, 1,523 indexed tests, and 200 semantic records with no parse
   findings, fatal errors, or mismatches.
-- Next gate: Stage 5.4C.5, the optional Hotpoint-persistence boundary, remains
-  a separate review-and-approval decision. No additional source implementation
-  is authorized by this completed stage.
+- Next gate: Stage 5.5, the WebSocket-factory boundary, requires its own focused
+  review, blast-radius evaluation, recommendation, and operator approval. No
+  additional source implementation is authorized by this completed stage.
 
 ## Completed Automation Checklist
 
@@ -170,10 +175,10 @@
 
 ## Modular Monolith Boundary Checklist
 
-Items 1 through 4 are complete. Item 5 stages 5.1-5.4C.4 and the durable
+Items 1 through 4 are complete. Item 5 stages 5.1-5.4C.5 and the durable
 terminal-follow-up-origination checkpoint are implemented and validated. The
 incomplete partial-fill strategy and synthetic execution-progress model are
-retired. Stage 5.4C.5 and later stages each require separate operator approval
+retired. Stage 5.5 and later stages each require separate operator approval
 before code changes.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
@@ -199,10 +204,11 @@ before code changes.
    narrow parent/flat-lineage port. Retiring the strategy-only minimum-size
    resolver reduces broad capability debt to 10/28/7. Stage 5.4C.4 replaces
    synthetic execution progress with consumer-owned exact reconciliation
-   capabilities and reduces the frozen totals to 10/26/6. The remaining
-   Hotpoint persistence boundary is separately gated as Stage 5.4C.5. The
-   contract explicitly does not claim to prove arbitrary runtime aliases or
-   dynamic dispatch.
+   capabilities and reduces the frozen totals to 10/26/6. Stage 5.4C.5 moves
+   Hotpoint persistence behind one required typed port, removes the engine's
+   reverse database import, narrows the decay cancellation client, and reduces
+   the frozen totals to 9/25/6. The contract explicitly does not claim to prove
+   arbitrary runtime aliases or dynamic dispatch.
 5. Add an Execution Core command/query facade while retaining lifecycle and
    transactional writes under one owner. The reviewed proposal and staged blast
    radius are recorded in `design_specs/EXECUTION_CORE.md`; its status is
@@ -254,8 +260,10 @@ before code changes.
    checkpoint
    adds the required typed persistence capability and immutable source-kind
    decision, with atomic managed-child/flat-lineage/cancellation-cap commit and
-   disposable process claims. Hotpoint persistence and WebSocket-factory stages
-   remain separately gated.
+   disposable process claims. Stage 5.4C.5 adds atomic Hotpoint acceptance,
+   fail-closed restart hydration, distinct internal/exchange cancellation
+   identity, and non-terminal cancel-response classification behind one typed
+   persistence port. The WebSocket-factory stage remains separately gated.
 6. Extract public market-data ownership into an in-process component.
 7. Separate operator WebSocket transport from application commands and read
    projections. The approved console Stage 1 framing and Stage 2A complete
@@ -328,6 +336,15 @@ approval; completed items record their separately approved repairs:
 
 ## Validation and Maintenance
 
+- Execution Core stage 5.4C.5 atomically commits accepted Hotpoint roots and
+  execution identities, retains accepted rate slots and pauses on local
+  finalization failure, fails closed on unsafe restart history, uses Unix epoch
+  seconds for persisted and runtime rate-limit evidence, and sends only
+  exchange order IDs to cancellation. The complete local non-external gate
+  passed 1,866 tests with 17 skipped and 11 external tests deselected.
+  Changed-Python compilation and `git diff --check` passed. Repository-graph
+  build/check reported 430 files, 8,774 symbols, 1,523 indexed tests, and 200
+  semantic records with no parse findings, fatal errors, or mismatches.
 - Execution Core stage 5.4C.4 makes fully paginated REST fills the sole exact
   execution authority, persists WebSocket terminal rows as provisional
   observations, requires two stable complete REST passes before terminal

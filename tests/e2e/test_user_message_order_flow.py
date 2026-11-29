@@ -42,6 +42,7 @@ def _build_engine():
         orderbook=orderbook,
         parent_persistence=db_module,
         execution_reconciliation_persistence=Mock(),
+        hotpoint_persistence=Mock(),
         event_stream_persistence=Mock(),
         cancelled_move_persistence=Mock(),
         terminal_follow_up_persistence=inert_stealth_persistence(),

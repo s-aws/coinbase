@@ -1,6 +1,6 @@
 # Data Models Reference
 
-Reconciled with the `prod` checkout on 2026-11-28. Current source and tests
+Reconciled with the `prod` checkout on 2026-11-29. Current source and tests
 remain the evidence for runtime behavior.
 
 This document is a current navigation reference. `core/models.py`,
@@ -58,6 +58,17 @@ integer or exception.
   optional child ID, committed cancellation replacement count, replay state,
   and any identity conflict.
 
+### Hotpoint records
+
+- `HotpointAcceptedPlacement` carries the internal client identity, accepted
+  exchange identity, product, side, size, and price into one atomic local
+  finalization call.
+- `HotpointPlacementHistory` is strict persisted restart evidence for one
+  committed rate-limit slot, including its Unix epoch timestamp.
+- `HotpointDecayCandidate` retains internal and exchange order identities
+  separately; local correlation uses the former and Coinbase cancellation uses
+  the latter.
+
 ### `RepricingPolicy`
 Strongly-typed anchor repricing policy with normalization and helper methods.
 Serialized into `stealth_orders.anchor_repricing_policy_json`.
@@ -86,6 +97,7 @@ High-impact enums:
   `StealthMoveReason`
 - `StealthLifecycleEvent`
 - `ManualMoveCommitOutcome`
+- `OrderPlacementOutcome`, `CancelRequestOutcome`
 - `EventStreamType`, `EventSourceChannel`
 - `EngineState`, `WebSocketEventType`, `UserFeedPhase`
 - `OperatorRpcMethod`, `OperatorNotificationMethod`, `OperatorOutcome`,
@@ -198,6 +210,8 @@ Key columns:
 - `max_order_replacement`, `current_order_replacement`
 - `externally_created` (durable ownership marker for shared-account replay;
   terminal external runtime caches may be evicted only after this is persisted)
+- `enable_hotpoint_replication` (strategy opt-in) and
+  `auto_placed_by_hotpoint` (placement provenance)
 
 `get_parent_orders()` returns every row despite its legacy name. Startup and
 periodic cache hydration classify the returned rows solely from the persisted
@@ -207,6 +221,11 @@ exclusive. Missing, self, nested, or excluded-root links reject the complete
 snapshot so the last known-good maps remain installed. Hydration copies the
 root's persisted replacement counters and never derives replacement budget
 consumption from child count.
+
+An accepted Hotpoint placement inserts its root and matching
+`order_execution_state` row in one transaction. The root has no parent,
+disables replication, and carries Hotpoint provenance. A failure in either
+write leaves neither row.
 
 ### `terminal_follow_up_decisions`
 
@@ -347,6 +366,10 @@ and owns exact REST aggregate state, retry scheduling, stable-pass evidence,
 quarantine reason, converged fill-set digest, and terminal-effect
 acknowledgement. `ExecutionSyncStatus` and `ExecutionEffectStatus` define the
 closed state vocabularies.
+
+For Hotpoint placements this row is committed atomically with its
+`order_parent` root after explicit exchange acceptance; the exchange ID is then
+the only identifier eligible for decay cancellation at Coinbase.
 
 ### `order_observation_audit`
 

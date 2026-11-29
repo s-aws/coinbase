@@ -1,6 +1,6 @@
 # System Architecture
 
-Reconciled with the `prod` checkout on 2026-11-28. Current source and tests
+Reconciled with the `prod` checkout on 2026-11-29. Current source and tests
 remain the evidence for runtime behavior.
 
 ## Overview
@@ -136,8 +136,8 @@ modules, new reverse-zone imports, new import cycles, new broad/untyped
 constructor capability surfaces, and new reflection mechanisms that can hide
 those surfaces.
 
-The contract records 10 reverse-zone import edges, no strongly connected
-runtime import component, 28 broad constructor capability surfaces, and seven
+The contract records nine reverse-zone import edges, no strongly connected
+runtime import component, 25 broad constructor capability surfaces, and six
 reflection/namespace escape signatures. Item 4 retired the configuration edges
 and former import cycle; the supported operator-surface cleanup retired six
 more import-debt edges and one reflection signature. Execution Core stage 5.3
@@ -172,7 +172,13 @@ The removed adoption paths were incompatible with the flat no-reparenting
 contract, and the removed duplicate probe had no surviving `order_child`
 implementation. The retired partial-fill strategy is no longer a future
 persistence boundary; factual execution-progress durability must be redesigned
-before that boundary moves. This stage does not move hotpoint persistence.
+before that boundary moves. At that checkpoint, Hotpoint persistence remained
+separate. Stage 5.4C.5 adds required `HotpointPersistence`; the same explicit-
+client adapter supplies typed restart history, typed decay candidates, and one
+atomic accepted-root-plus-execution-identity commit. `OrderEngine` no longer
+imports database helpers for Hotpoint. Unsafe hydration disables that optional
+feature without blocking ordinary startup, and decay cancellation sends only
+the accepted exchange ID through its narrow cancellation client.
 The separately approved terminal-origination checkpoint adds required
 `TerminalFollowUpPersistence` without authorizing factual-progress or hotpoint
 work. Ordinary terminal events use `(source placement client_order_id,
@@ -522,11 +528,36 @@ time.
 11. The operator Move-revealed flow remains a distinct direct cancel-and-replace action with audit row insertion; it is not the automatic cancel-to-hidden rearm path.
 12. Manual Rehide enters the same persisted rearm/confirmation path without requiring anchor repricing or a price change. It preserves the configured price, condition configuration, sizing, and flat linkage; only one fully accounted zero-fill placement is eligible. The bridge requires startup readiness and atomically admitted runtime work under its existing per-order action lock. A request acknowledgement means pending exchange confirmation, never an optimistic `HIDDEN` status. Confirmation restarts the existing reveal policy; a satisfied condition may reveal again subject to its normal hold/delay and admission rules. Manual rehide does not increment repricing history or reset anchor pacing.
 
+### Hotpoint Origination and Decay
+
+Authoritative newly committed fills from an opted-in strategy feed the
+in-memory Hotpoint detector. A trigger must first acquire its per-product,
+side, and price-bucket rate slot and cross runtime placement admission. After
+Coinbase explicitly accepts the GTC limit, one database transaction inserts
+the auto-placed root and its `order_execution_state` identity. The new root is
+its own flat root, carries `auto_placed_by_hotpoint=true`, and always carries
+`enable_hotpoint_replication=false` so fills cannot recursively cascade.
+
+The exchange side effect necessarily precedes local commit. A local failure
+therefore consumes the slot, requests a global pause, and is never retried as a
+new placement. Startup reconstructs committed slots through required typed
+persistence. Empty history is valid; unavailable or malformed history disables
+Hotpoint origination for that process and prevents decay startup while the rest
+of the engine continues. Persisted and runtime placement timestamps share Unix
+epoch time, while detector fill-window timing remains monotonic.
+
+The decay worker receives both identities in a typed candidate. It logs and
+correlates by internal `client_order_id` but calls Coinbase only with the
+exchange-assigned `order_id`. A response is classified as requested, rejected,
+or indeterminate and never treated as terminal exchange truth; authenticated
+observation and exact reconciliation own final status. This stage deliberately
+adds no durable cancellation intent or recovered-fill Hotpoint replay.
+
 ### Stealth State and Exchange Truth
 
 Stealth status is operational state, not display-only metadata:
 - Exchange `OrderStatus.CANCELLED` and logical `StealthOrderStatus.CANCELLED` are different facts. Rehide/reprice consumes a confirmed zero-fill cancellation into `HIDDEN`; an external cancellation keeps the configured replacement behavior. Intentional project cancellation instead persists the logical stop and `operator_cancel_requested_at` before requesting withdrawal, superseding any rehide with `pending_rearm.return_to_hidden=false`. It retains live identifiers until authenticated terminal truth, using the same restart/reconciliation path.
-- Follow-up admission is serialized with intentional cancellation under the source SID action lock, followed by the existing new-SID creation lock. The shared stop predicate also guards hotpoint origination; compatibility ledger/progress/audit recording continues. Authoritative execution can change the outcome to `EXECUTED` without removing the durable stop. Existing children are not retroactively cancelled. The first committed action wins the cancellation/creation race.
+- Follow-up admission is serialized with intentional cancellation under the source SID action lock, followed by the existing new-SID creation lock. The shared stop predicate also guards hotpoint origination; provisional-observation and exact-reconciliation ingest continues. Authoritative execution can change the outcome to `EXECUTED` without removing the durable stop. Existing children are not retroactively cancelled. The first committed action wins the cancellation/creation race.
 - Ordinary `FILLED` and `CANCELLED` origination records one immutable final
   decision per `(source placement client_order_id, FollowUpKind)` in
   `terminal_follow_up_decisions`. Successful managed origination locks and

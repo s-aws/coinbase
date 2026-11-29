@@ -21,6 +21,9 @@ from core.models import (
     AuthoritativeExecutionSummary,
     ExecutionObservationCommit,
     ExecutionWorkItem,
+    HotpointAcceptedPlacement,
+    HotpointDecayCandidate,
+    HotpointPlacementHistory,
     ManualMoveCommitResult,
     OrderExecutionObservation,
     ReconciliationPassCommit,
@@ -93,6 +96,24 @@ class EngineParentPersistence(Protocol):
         logical_status: Optional[str] = None,
         expected_execution_owner_client_order_id: Optional[str] = None,
     ) -> Mapping[str, Any]: ...
+
+
+class HotpointPersistence(Protocol):
+    """Persistence owned by Hotpoint placement, hydration, and decay."""
+
+    def list_recent_hotpoint_placements(
+        self,
+        window_seconds: int,
+    ) -> Sequence[HotpointPlacementHistory]: ...
+
+    def list_open_hotpoint_decay_candidates(
+        self,
+    ) -> Sequence[HotpointDecayCandidate]: ...
+
+    def commit_accepted_hotpoint_placement(
+        self,
+        placement: HotpointAcceptedPlacement,
+    ) -> bool: ...
 
 
 class TerminalFollowUpPersistence(Protocol):

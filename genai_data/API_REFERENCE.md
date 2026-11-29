@@ -128,6 +128,11 @@ wallet map as proof of complete account inventory.
   returned collection is nonempty. That boolean does not validate per-order
   success or prove exchange closure. Managed stealth cancellation uses the
   persisted intent and exact confirmation path described below.
+- Raw `cancel_orders(order_ids=[...])` is exchange-ID oriented. The shared
+  `classify_cancel_response` helper reports only whether the matching request
+  was requested, rejected, or indeterminate; it never proves terminal order
+  state. Hotpoint decay retains the internal ID for logs but passes only the
+  accepted exchange ID to this endpoint.
 
 ## 2) Coinbase WebSocket Wrapper (`CoinbaseWebSocketClient`)
 

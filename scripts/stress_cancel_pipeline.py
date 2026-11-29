@@ -172,23 +172,15 @@ def build_pipeline_engine(
         public_channels=(),
         product_ids=("BTC-USDC",),
     )
+    persistence = DatabaseOrderPersistenceAdapter(order_database.DB_CLIENT)
     engine = OrderEngine(
         orderbook=pipeline_orderbook,
-        parent_persistence=DatabaseOrderPersistenceAdapter(
-            order_database.DB_CLIENT
-        ),
-        execution_reconciliation_persistence=DatabaseOrderPersistenceAdapter(
-            order_database.DB_CLIENT
-        ),
-        event_stream_persistence=DatabaseOrderPersistenceAdapter(
-            order_database.DB_CLIENT
-        ),
-        cancelled_move_persistence=DatabaseOrderPersistenceAdapter(
-            order_database.DB_CLIENT
-        ),
-        terminal_follow_up_persistence=DatabaseOrderPersistenceAdapter(
-            order_database.DB_CLIENT
-        ),
+        parent_persistence=persistence,
+        execution_reconciliation_persistence=persistence,
+        hotpoint_persistence=persistence,
+        event_stream_persistence=persistence,
+        cancelled_move_persistence=persistence,
+        terminal_follow_up_persistence=persistence,
         subscription=subscription,
         api_key="offline",
         api_secret="offline",

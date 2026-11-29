@@ -21,11 +21,20 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, List, Optional
+from typing import Any, Callable, List, Optional, Protocol, Sequence
 
+from business.cancellation_response import classify_cancel_response
 from business.hotpoint_detector import HotpointDetector, compute_bucket_id
+from core.enums import CancelRequestOutcome
+from core.models import HotpointDecayCandidate
 
 logger = logging.getLogger(__name__)
+
+
+class HotpointCancelClient(Protocol):
+    """Exchange cancellation capability used by the decay worker."""
+
+    def cancel_orders(self, *, order_ids: list[str]) -> Any: ...
 
 
 @dataclass(frozen=True)
@@ -33,6 +42,7 @@ class _CancelDecision:
     """One candidate row + the verdict for that row."""
 
     client_order_id: str
+    exchange_order_id: str
     product_id: str
     side: str
     bucket_id: int
@@ -48,8 +58,8 @@ class HotpointDecaySweeper:
         detector: HotpointDetector,
         width_pct: float,
         interval_seconds: float,
-        list_open_fn: Callable[[], List[dict]],
-        rest_client: Any,
+        list_open_fn: Callable[[], Sequence[HotpointDecayCandidate]],
+        rest_client: HotpointCancelClient,
         shutdown_event: Optional[threading.Event] = None,
         log_callback: Optional[Callable[[str, Any], None]] = None,
         clock: Optional[Callable[[], float]] = None,
@@ -110,19 +120,20 @@ class HotpointDecaySweeper:
             return []
 
         decisions: List[_CancelDecision] = []
-        for row in rows:
-            try:
-                product_id = row["product_id"]
-                side = row["side"]
-                price = float(row["price"])
-                client_order_id = row["client_order_id"]
-            except (KeyError, TypeError, ValueError) as e:
+        for candidate in rows:
+            if not isinstance(candidate, HotpointDecayCandidate):
                 self._log("warning", {
                     "event": "hotpoint_decay_bad_row",
-                    "row": dict(row) if hasattr(row, "items") else repr(row),
-                    "error": str(e),
+                    "row": repr(candidate),
+                    "error": "persistence returned an untyped decay candidate",
                 })
                 continue
+
+            product_id = candidate.product_id
+            side = candidate.side.value
+            price = float(candidate.price)
+            client_order_id = candidate.client_order_id
+            exchange_order_id = candidate.exchange_order_id
 
             if price <= 0.0:
                 continue
@@ -137,6 +148,7 @@ class HotpointDecaySweeper:
             cancel = in_window == 0
             decisions.append(_CancelDecision(
                 client_order_id=client_order_id,
+                exchange_order_id=exchange_order_id,
                 product_id=product_id,
                 side=side,
                 bucket_id=bucket_id,
@@ -144,7 +156,7 @@ class HotpointDecaySweeper:
             ))
 
             if cancel:
-                self._cancel_one(client_order_id)
+                self._cancel_one(client_order_id, exchange_order_id)
 
         self._sweeps_completed += 1
         return decisions
@@ -157,17 +169,43 @@ class HotpointDecaySweeper:
     # Internals
     # ------------------------------------------------------------------
 
-    def _cancel_one(self, client_order_id: str) -> None:
+    def _cancel_one(
+        self,
+        client_order_id: str,
+        exchange_order_id: str,
+    ) -> None:
         try:
-            self._rest_client.cancel_orders(order_ids=[client_order_id])
-            self._log("info", {
-                "event": "hotpoint_decay_cancelled",
+            response = self._rest_client.cancel_orders(
+                order_ids=[exchange_order_id]
+            )
+            outcome = classify_cancel_response(
+                response,
+                exchange_order_id=exchange_order_id,
+            )
+            if outcome is CancelRequestOutcome.REQUESTED:
+                self._log("info", {
+                    "event": "hotpoint_decay_cancel_requested",
+                    "client_order_id": client_order_id,
+                    "exchange_order_id": exchange_order_id,
+                })
+                return
+            if outcome is CancelRequestOutcome.REJECTED:
+                self._log("warning", {
+                    "event": "hotpoint_decay_cancel_rejected",
+                    "client_order_id": client_order_id,
+                    "exchange_order_id": exchange_order_id,
+                })
+                return
+            self._log("warning", {
+                "event": "hotpoint_decay_cancel_indeterminate",
                 "client_order_id": client_order_id,
+                "exchange_order_id": exchange_order_id,
             })
         except Exception as e:
             self._log("warning", {
-                "event": "hotpoint_decay_cancel_failed",
+                "event": "hotpoint_decay_cancel_indeterminate",
                 "client_order_id": client_order_id,
+                "exchange_order_id": exchange_order_id,
                 "error": f"{type(e).__name__}: {e}",
             })
 

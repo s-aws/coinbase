@@ -28,6 +28,7 @@ Example: initialize and run
     ...     orderbook=ORDERBOOK,
     ...     parent_persistence=PARENT_PERSISTENCE,
     ...     execution_reconciliation_persistence=EXECUTION_PERSISTENCE,
+    ...     hotpoint_persistence=HOTPOINT_PERSISTENCE,
     ...     event_stream_persistence=EVENT_STREAM_PERSISTENCE,
     ...     cancelled_move_persistence=CANCELLED_MOVE_PERSISTENCE,
     ...     subscription=Subscription,
@@ -129,6 +130,7 @@ from core.execution_ports import (
     ExecutionReconciliationPersistence,
     ExecutionProjectionSink,
     FillEventHooks,
+    HotpointPersistence,
     NO_OP_EXECUTION_PROJECTION_SINK,
     NO_OP_FILL_EVENT_HOOKS,
     NO_OP_ORDER_PLACEMENT_HOOKS,
@@ -241,7 +243,8 @@ class OrderEngine:
         >>> engine = OrderEngine(
         ...     orderbook=ORDERBOOK,
         ...     parent_persistence=PARENT_PERSISTENCE,
-    ...     execution_reconciliation_persistence=EXECUTION_PERSISTENCE,
+        ...     execution_reconciliation_persistence=EXECUTION_PERSISTENCE,
+        ...     hotpoint_persistence=HOTPOINT_PERSISTENCE,
         ...     event_stream_persistence=EVENT_STREAM_PERSISTENCE,
         ...     cancelled_move_persistence=CANCELLED_MOVE_PERSISTENCE,
         ...     subscription=Subscription,
@@ -274,6 +277,7 @@ class OrderEngine:
         orderbook,
         parent_persistence: EngineParentPersistence,
         execution_reconciliation_persistence: ExecutionReconciliationPersistence,
+        hotpoint_persistence: HotpointPersistence,
         event_stream_persistence: OrderEventStreamPersistence,
         cancelled_move_persistence: CancelledOrderMovePersistence,
         terminal_follow_up_persistence: TerminalFollowUpPersistence,
@@ -302,6 +306,8 @@ class OrderEngine:
             parent_persistence: Parent-row and flat-lineage persistence capability.
             execution_reconciliation_persistence: Required exact execution,
                 fill-ledger, observation, retry, and recovery capability.
+            hotpoint_persistence: Required atomic placement, strict startup
+                hydration, and decay-candidate capability.
             event_stream_persistence: Best-effort event audit persistence.
             cancelled_move_persistence: Required cancelled-parent move persistence.
             terminal_follow_up_persistence: Durable terminal-decision and
@@ -331,6 +337,9 @@ class OrderEngine:
         self.execution_reconciliation_persistence = (
             execution_reconciliation_persistence
         )
+        if hotpoint_persistence is None:
+            raise ValueError("OrderEngine requires Hotpoint persistence")
+        self.hotpoint_persistence = hotpoint_persistence
         self.cancelled_move_persistence = cancelled_move_persistence
         self.terminal_follow_up_persistence = terminal_follow_up_persistence
         self.subscription = subscription
@@ -641,49 +650,53 @@ class OrderEngine:
         """Restart-rebuild the rate limiter and start the decay sweeper.
 
         Called from :meth:`start_background_threads` after market-tick
-        recorder init. All steps are wrapped in try/except â€” a hotpoint
-        background failure must never block engine startup.
+        recorder init. Unsafe persistence hydration permanently disables
+        Hotpoint origination for this process while leaving the engine alive.
         """
         try:
             from core import constants as _constants
             from business.hotpoint_decay_sweeper import HotpointDecaySweeper
             from business.hotpoint_detector import compute_bucket_id
-            from database.order import (
-                get_open_auto_placed_hotpoint_rows,
-                get_recent_auto_placed_hotpoint_rows,
-            )
 
             # 1. Restart-rebuild rate limiter from persisted rows.
             if self._hotpoint_rate_limiter is not None:
                 try:
-                    rows = get_recent_auto_placed_hotpoint_rows(
-                        int(self._hotpoint_rate_window_seconds)
+                    placements = (
+                        self.hotpoint_persistence
+                        .list_recent_hotpoint_placements(
+                            int(self._hotpoint_rate_window_seconds)
+                        )
                     )
                     hydrated = []
-                    for row in rows:
-                        try:
-                            price = float(row["price"])
-                            if price <= 0:
-                                continue
-                            bid = compute_bucket_id(price, self._hotpoint_width_pct)
-                            hydrated.append((
-                                row["product_id"],
-                                row["side"],
-                                bid,
-                                float(row["epoch_seconds"]),
-                            ))
-                        except Exception:
-                            continue
+                    for placement in placements:
+                        price = float(placement.price)
+                        bid = compute_bucket_id(
+                            price,
+                            self._hotpoint_width_pct,
+                        )
+                        hydrated.append((
+                            placement.product_id,
+                            placement.side.value,
+                            bid,
+                            placement.epoch_seconds,
+                        ))
                     n = self._hotpoint_rate_limiter.hydrate(hydrated)
                     self.log_message(
                         "info",
                         f"[HOTPOINT] Rate limiter rebuilt from DB: {n} placement(s)",
                     )
                 except Exception as e:
+                    self._hotpoint_detector = None
+                    self._hotpoint_rate_limiter = None
+                    self._hotpoint_policy = None
+                    self._hotpoint_decay_sweeper = None
                     self.log_message(
-                        "warning",
-                        f"[HOTPOINT] Rate limiter rebuild failed: {type(e).__name__}: {e}",
+                        "error",
+                        "[HOTPOINT] Persistence hydration unsafe; Hotpoint "
+                        "origination disabled for this process: "
+                        f"{type(e).__name__}: {e}",
                     )
+                    return
 
             # 2. Start decay sweeper daemon.
             if self._hotpoint_detector is not None:
@@ -696,7 +709,10 @@ class OrderEngine:
                             "HOTPOINT_DECAY_SWEEP_INTERVAL_SECONDS",
                             30,
                         )),
-                        list_open_fn=get_open_auto_placed_hotpoint_rows,
+                        list_open_fn=(
+                            self.hotpoint_persistence
+                            .list_open_hotpoint_decay_candidates
+                        ),
                         rest_client=self.rest_client,
                         shutdown_event=self._shutdown_event,
                         log_callback=self.log_message,
@@ -773,7 +789,6 @@ class OrderEngine:
                         return
 
                     from business.hotpoint_placer import place_hotpoint_order
-                    from database.order import insert_order_parent
 
                     product_meta = self.orderbook.product.get(fill.product_id, {})
                     # Runtime admission still atomically owns the REST action.
@@ -786,11 +801,7 @@ class OrderEngine:
                             product_meta=product_meta,
                             policy=policy,
                             rest_client=self.rest_client,
-                            insert_order_parent_fn=insert_order_parent,
-                            record_accepted_execution_fn=(
-                                self.execution_reconciliation_persistence
-                                .record_accepted_execution
-                            ),
+                            hotpoint_persistence=self.hotpoint_persistence,
                             request_pause_callback=(
                                 get_runtime_controller().request_pause
                             ),

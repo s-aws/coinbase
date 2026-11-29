@@ -1,6 +1,6 @@
 # Test Suite
 
-Reconciled with the checkout on 2026-11-26. The required gate for every
+Reconciled with the checkout on 2026-11-29. The required gate for every
 non-agent-file change is the complete local non-external suite, including
 regression tests. Run it from the repository root on Linux:
 
@@ -48,7 +48,7 @@ fencing and database-backed process restart recovery.
 
 | Directory | Test files | Purpose |
 | --- | ---: | --- |
-| `unit/` | 41 | Component logic, concurrency primitives, graph contracts |
+| `unit/` | 38 | Component logic, concurrency primitives, graph contracts |
 | `integration/` | 7 | Cross-module workflows and bridge wiring |
 | `regression/` | 83 | Lifecycle, persistence, deployment, architecture, UI, ID, and race boundaries |
 | `e2e/` | 2 | In-process trading/user-message workflows |

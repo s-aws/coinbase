@@ -7,14 +7,20 @@ operation retains the helper's existing cursor-lock and commit/rollback scope.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from core.enums import TerminalFollowUpDecision
+from core.enums import OrderSide, TerminalFollowUpDecision
+from core.exceptions import DatabaseTransactionError
 from core.models import (
     AuthoritativeExecutionSummary,
     ExecutionObservationCommit,
     ExecutionWorkItem,
+    HotpointAcceptedPlacement,
+    HotpointDecayCandidate,
+    HotpointPlacementHistory,
     ManualMoveCommitResult,
     OrderExecutionObservation,
     ReconciliationPassCommit,
@@ -24,6 +30,62 @@ from core.models import (
 )
 from database import order as order_db
 from database.database import PostgresDB
+
+
+def _required_hotpoint_text(
+    row: Mapping[str, Any],
+    key: str,
+    *,
+    client_order_id: Optional[str] = None,
+) -> str:
+    value = row.get(key)
+    text = "" if value is None else str(value).strip()
+    if not text:
+        raise DatabaseTransactionError(
+            f"Hotpoint persistence row has no {key}",
+            client_order_id=client_order_id,
+        )
+    return text
+
+
+def _hotpoint_price(
+    row: Mapping[str, Any],
+    *,
+    client_order_id: str,
+) -> Decimal:
+    try:
+        price = Decimal(str(row.get("price")))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise DatabaseTransactionError(
+            "Hotpoint persistence row has an invalid price",
+            client_order_id=client_order_id,
+        ) from exc
+    if not price.is_finite() or price <= 0:
+        raise DatabaseTransactionError(
+            "Hotpoint persistence row price must be finite and positive",
+            client_order_id=client_order_id,
+        )
+    return price
+
+
+def _hotpoint_side(
+    row: Mapping[str, Any],
+    *,
+    client_order_id: str,
+) -> OrderSide:
+    try:
+        return OrderSide(
+            _required_hotpoint_text(
+                row,
+                "side",
+                client_order_id=client_order_id,
+            ).upper()
+        )
+    except ValueError as exc:
+        raise DatabaseTransactionError(
+            "Hotpoint persistence row has an invalid side",
+            client_order_id=client_order_id,
+        ) from exc
 
 
 class DatabaseOrderPersistenceAdapter:
@@ -635,6 +697,107 @@ class DatabaseOrderPersistenceAdapter:
             product_id=product_id,
             side=side,
             intended_size=intended_size,
+            db_client=self._db_client,
+        )
+
+    def list_recent_hotpoint_placements(
+        self,
+        window_seconds: int,
+    ) -> Sequence[HotpointPlacementHistory]:
+        rows = order_db.get_recent_auto_placed_hotpoint_rows(
+            window_seconds,
+            db_client=self._db_client,
+        )
+        placements: List[HotpointPlacementHistory] = []
+        for raw_row in rows:
+            if not isinstance(raw_row, Mapping):
+                raise DatabaseTransactionError(
+                    "Hotpoint placement history contains a non-mapping row"
+                )
+            client_order_id = _required_hotpoint_text(
+                raw_row,
+                "client_order_id",
+            )
+            try:
+                epoch_seconds = float(raw_row.get("epoch_seconds"))
+            except (TypeError, ValueError) as exc:
+                raise DatabaseTransactionError(
+                    "Hotpoint placement history has an invalid timestamp",
+                    client_order_id=client_order_id,
+                ) from exc
+            if not math.isfinite(epoch_seconds) or epoch_seconds <= 0:
+                raise DatabaseTransactionError(
+                    "Hotpoint placement history timestamp must be finite and positive",
+                    client_order_id=client_order_id,
+                )
+            placements.append(
+                HotpointPlacementHistory(
+                    client_order_id=client_order_id,
+                    product_id=_required_hotpoint_text(
+                        raw_row,
+                        "product_id",
+                        client_order_id=client_order_id,
+                    ),
+                    side=_hotpoint_side(
+                        raw_row,
+                        client_order_id=client_order_id,
+                    ),
+                    price=_hotpoint_price(
+                        raw_row,
+                        client_order_id=client_order_id,
+                    ),
+                    epoch_seconds=epoch_seconds,
+                )
+            )
+        return placements
+
+    def list_open_hotpoint_decay_candidates(
+        self,
+    ) -> Sequence[HotpointDecayCandidate]:
+        rows = order_db.get_open_auto_placed_hotpoint_rows(
+            db_client=self._db_client,
+        )
+        candidates: List[HotpointDecayCandidate] = []
+        for raw_row in rows:
+            if not isinstance(raw_row, Mapping):
+                raise DatabaseTransactionError(
+                    "Hotpoint decay selection contains a non-mapping row"
+                )
+            client_order_id = _required_hotpoint_text(
+                raw_row,
+                "client_order_id",
+            )
+            candidates.append(
+                HotpointDecayCandidate(
+                    client_order_id=client_order_id,
+                    exchange_order_id=_required_hotpoint_text(
+                        raw_row,
+                        "exchange_order_id",
+                        client_order_id=client_order_id,
+                    ),
+                    product_id=_required_hotpoint_text(
+                        raw_row,
+                        "product_id",
+                        client_order_id=client_order_id,
+                    ),
+                    side=_hotpoint_side(
+                        raw_row,
+                        client_order_id=client_order_id,
+                    ),
+                    price=_hotpoint_price(
+                        raw_row,
+                        client_order_id=client_order_id,
+                    ),
+                )
+            )
+        return candidates
+
+    def commit_accepted_hotpoint_placement(
+        self,
+        placement: HotpointAcceptedPlacement,
+    ) -> bool:
+        return order_db.commit_accepted_hotpoint_placement(
+            placement,
             db_client=self._db_client,
         )
 
