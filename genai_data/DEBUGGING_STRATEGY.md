@@ -159,13 +159,15 @@ Check:
 - Keep scripts focused and disposable.
 - Never promote temporary scripts directly into production modules.
 - Document findings in commit notes or updated docs.
-- Do not restore a Stage 1, Stage 2, or Stage 3B retired path from Git history
+- Do not restore a Stage 1, Stage 2, Stage 3B, or Stage 3C retired path from Git history
   to bypass current Execution Core, persistence, identifier, lock,
   test-isolation, target-disclosure, or typed-CLI boundaries. Reintroducing an
   operator capability requires a new focused review and approval.
 - The staged inventory and exact retired-surface contract are recorded in
-  `design_specs/OPERATOR_TOOLBOX_SAFETY.md`; the seven remaining Python tools are
-  Stage 3 candidates, not implicitly hardened or approved to run.
+  `design_specs/OPERATOR_TOOLBOX_SAFETY.md`; the four remaining Python tools are
+  Stage 3 candidates, not implicitly approved to run. The consolidated lifecycle
+  audit is hardened for explicit-target, read-only inspection; fee and candle
+  candidates retain separately recorded debt.
 - Before changing a retained tool, review and intentionally update its exact
   entry in `genai_tools/tool_capabilities.json`. The source digest forces that
   review, while its capability declarations remain static governance rather

@@ -607,10 +607,14 @@ Correlated `v1.runtime.status` poller used by deployment. A healthy result requi
   test-isolation-bypassing surfaces recorded in
   `design_specs/OPERATOR_TOOLBOX_SAFETY.md`. Stage 3B additionally retires
   three unsupported offline/network tools and the ladder-only historical
-  artifacts. The `tool_capabilities.json` manifest and schema now freeze the
-  exact seven remaining Python candidates' source digests, capabilities,
-  supported callers, and observable debt without importing them or granting
-  execution authority. Consolidation and behavioral hardening remain
+  artifacts. Stage 3C replaces four overlapping database probes with
+  `audit_order_lifecycle.py`, whose explicit target, canonical submission
+  mapping, flat-lineage findings, sanitized disclosure, allowlisted output, and
+  repeatable-read/read-only transaction are covered without executing it
+  against a database. The `tool_capabilities.json` manifest and schema freeze
+  the exact four remaining Python candidates' source digests, capabilities,
+  supported callers, disclosure state, and observable debt without granting
+  execution authority. Fee, candle, and final-contract hardening remain
   separately gated.
 
 ## `integration/` (Runtime Adapters and Hook Registries)

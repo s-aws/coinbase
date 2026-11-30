@@ -5,11 +5,13 @@
 - Status: `ACCEPTED`
 - Implemented stages: Stage 1 retirement of 32 high-risk operator tools and
   Stage 2 retirement of the corrected 32-file unsupported-tool boundary, plus
-  the Stage 3A static capability/debt contract and Stage 3B reduction from ten
-  retained candidates to seven.
+  the Stage 3A static capability/debt contract, Stage 3B reduction from ten
+  retained candidates to seven, and Stage 3C consolidation of four overlapping
+  PostgreSQL probes into one hardened lifecycle audit.
 - Approval: the operator approved each separately reviewed Stage 1, Stage 2,
-  Stage 3A, and Stage 3B implementation boundary on 2026-11-29.
-- Later Stage 3 consolidation and hardening work remains separately gated.
+  Stage 3A, Stage 3B, and Stage 3C implementation boundary on 2026-11-29.
+- Later Stage 3 fee, candle, and final-contract hardening remains separately
+  gated.
 
 This specification records the reviewed safety boundary for tracked source in
 `genai_tools/`. Current source and tests remain the evidence for implemented
@@ -387,18 +389,112 @@ for later hardening.
    build/check pass.
 6. The task is committed once with a single-line summary and is not pushed.
 
+## Stage 3C: Approved Lifecycle Audit Consolidation
+
+The four retained PostgreSQL probes overlapped while encoding incompatible
+contracts:
+
+- `__order_lineage_timeline_audit__.py` defaulted to the latest row, recursively
+  normalized invalid child-to-child linkage, inferred move type from free text,
+  and exposed arbitrary event payloads.
+- `inspect_order_id_correlation.py` allowed an unscoped account-wide report and
+  treated reveal/lifecycle projections as ownership evidence instead of the
+  canonical REST-submission event.
+- `inspect_reveal_timing_correlation.py` allowed a broad latest-row report and
+  referenced nonexistent `ticker_ticks` storage rather than optional
+  `market_tick` telemetry.
+- `inspect_stealth_reveal_order.py` required a target but emitted multiple
+  unrestricted `SELECT *` result sets, including raw payload columns.
+
+Stage 3C replaces all four with `audit_order_lifecycle.py`. The supported
+module invocation requires exactly one `--client-order-id` or
+`--exchange-order-id`; there is no latest-order, broad-limit, or ambiguous
+stealth-ID mode. Exchange identity resolves only through `order_event_stream`
+rows whose enum-backed type/channel are `order_submitted` and `rest_submit`.
+Missing or multiply owned evidence fails closed.
+
+Before connecting, the entrypoint discloses the sanitized database host, port,
+name, user, requested identifier, transaction mode, optional market scope, and
+report sections. All queries then share one existing `PostgresDB` cursor-lock
+boundary whose first statement establishes a repeatable-read/read-only
+transaction. The audit never creates optional telemetry storage and has no
+database, exchange, runtime, or import-time side effect.
+
+Flat lineage resolution performs one parent hop only. It reports missing roots,
+linked root candidates, nested `order_parent`/`stealth_orders` rows, malformed
+internal identifiers, and execution-owner disagreements instead of adopting or
+repairing them. Current strategy configuration remains visible, but move and
+follow-up classification comes from durable decision/move tables rather than
+free-text reasons.
+
+Output is JSON by default with an optional human rendering. Each section names
+its evidence class: durable strategy membership/state, canonical submission
+ownership, authoritative exact REST fills, durable reconciliation state,
+provisional cumulative observations, durable terminal decisions/moves,
+best-effort audit projections, and optional non-authoritative market context.
+All SQL columns are allowlisted; raw exchange payloads, lifecycle context,
+decision context, and arbitrary notes are excluded. `market_tick` correlation
+is opt-in and never treated as execution or strategy authority.
+
+The exact four-path retirement is frozen separately. The manifest contracts
+from seven Python candidates to four, with one PostgreSQL reader replacing the
+four former probes. The new audit has enforced runtime scope disclosure and no
+accepted observable debt. Module-scope `sys.path` mutation debt falls from six
+tools to two; remaining fee and candle debt stays separately gated.
+
+## Stage 3C Blast Radius
+
+- Runtime and supported entrypoints: no production import or caller changes.
+  One reviewed operator module replaces four unsupported manual command names.
+- Identifiers: runtime storage is unchanged. Audit-only exchange resolution now
+  follows the canonical `order_id -> client_order_id` submission-evidence rule.
+- Concurrency and locks: no runtime change. One short audit snapshot uses the
+  existing serialized database cursor/transaction lock and takes no row lock.
+- Transactions and existing data: no schema, migration, write, repair, or data
+  compatibility change. The audit transaction is repeatable-read and read-only.
+- Failure, retry, recovery, and reconciliation: no supported behavior changes.
+  Findings describe evidence; they never trigger repair or runtime mutation.
+- UI, API, CLI, and protocol: no supported operator protocol or future CLI is
+  added. The tool remains an opt-in repository module.
+- Deployment, bootstrap, and reset: unchanged. Candle backfill remains the sole
+  declared database DDL/write tool and its reset caller remains intact.
+- Market telemetry: persisted reveal context remains reported; `market_tick`
+  lookup is optional, read-only, and clearly non-authoritative.
+- Tests: add fake-cursor unit coverage and an exact four-path absence/static
+  governance contract without opening a database or executing a tool.
+- Documentation and graph: reconcile the reduced inventory, evidence contract,
+  workflow state, test navigation, and generated repository graph.
+- External state: no database target, exchange endpoint, deployment, reset, or
+  Git push is invoked during implementation or validation.
+
+## Stage 3C Acceptance Criteria
+
+1. The four superseded probe paths are absent and regression-frozen separately
+   from the Stage 1, Stage 2, and Stage 3B sets.
+2. One module requires an explicit client or exchange identifier, discloses its
+   sanitized scope before connection, and defaults to structured JSON.
+3. The first database statement establishes one repeatable-read/read-only
+   transaction; every query is target-scoped and field-allowlisted.
+4. Exchange mapping uses only canonical REST-submission evidence, and flat
+   hierarchy violations are reported without recursive normalization.
+5. Exact, provisional, durable-decision, best-effort projection, and optional
+   market evidence are visibly distinct; no raw/context payload is emitted.
+6. The schema validates an exact four-entry manifest and the new audit's source
+   digest, main guard, capabilities, disclosure, and empty debt match.
+7. The complete local non-external suite, changed-Python compilation, diff
+   check, and repository-graph build/check pass.
+8. The task is committed once with a single-line summary and is not pushed.
+
 ## Separately Gated Later Work
 
-- Stage 3C: consolidate the four overlapping database probes into one
-  explicit-target, read-only lifecycle audit using canonical identifier and
-  submission evidence.
 - Stage 3D: harden authenticated fee diagnostics with inert imports, public
   adapter methods, complete pagination, allowlisted output, and explicit
   exchange identifiers.
 - Stage 3E: harden reset-owned candle backfill without changing its
   best-effort reset semantics.
-- Stage 3F: replace temporary debt allowances with the final reduced-debt
-  contract and sanitized pre-side-effect target disclosure.
+- Stage 3F: replace remaining temporary debt allowances with the final
+  reduced-debt contract and require sanitized pre-side-effect target disclosure
+  across every retained side-effecting tool.
 - A future CLI or operator-console command path must cross the existing typed
   application boundary. This specification does not authorize one.
 
@@ -459,3 +555,26 @@ for later hardening.
 - Current span UI, version-1 import compatibility, version-2 export/import,
   cross-venue libraries, candle backfill, runtime source, database state, and
   exchange state remain unchanged. No tool or external command was run.
+
+## Stage 3C Implementation Evidence
+
+- The exact four superseded PostgreSQL probes are absent and frozen separately
+  from the Stage 1, Stage 2, and Stage 3B retirement sets.
+- The schema validates the exact four-entry manifest. The replacement audit's
+  full-source digest, main guard, read-only PostgreSQL capability, enforced
+  scope disclosure, and empty observable-debt set match the checkout.
+- Twelve fake-cursor unit tests cover identifier parsing, canonical exchange
+  mapping, fail-closed ambiguity and missing evidence, one-hop flat lineage,
+  nested-row findings, first-statement transaction mode, evidence labels,
+  optional market context, pre-connection disclosure, allowlisted queries, and
+  exact decimal serialization without opening a database.
+- The complete local non-external suite passes with 1,969 tests, 17 skipped,
+  and 11 external tests deselected. Changed-Python compilation and
+  `git diff --check` pass.
+- Repository-graph build/check reports 370 files, 8,642 symbols, 1,600 indexed
+  tests, and 207 semantic records with no parse findings, fatal errors, or
+  mismatches.
+- Runtime, schema, data, UI, protocol, deployment, reset, retained fee/candle
+  tools, database state, and exchange state remain unchanged. No operator tool,
+  live database command, exchange command, deployment, reset, or Git push was
+  executed.

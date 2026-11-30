@@ -168,4 +168,4 @@ rebuilt using `codex_repo_graph/ENTRYPOINT.md`.
 
 ---
 
-Last reconciled with checkout: 2026-11-29
+Last reconciled with checkout: 2026-11-30

@@ -26,12 +26,12 @@ Create debugging tools in this directory when you need to:
 
 ## Current investigation pattern
 
-Status reviewed 2026-10-09. The runtime uses PostgreSQL, not a local SQLite
-`coinbase.db` file. Build read-only probes around `database.database.PostgresDB`
-and inspect the target identity before querying account or order state. In this
-Windows/WSL workspace, set Windows environment variables in the process that
-actually launches Windows Python; do not rely on Bash inline overrides crossing
-that boundary.
+Status reviewed 2026-11-30. The Linux runtime uses PostgreSQL, not a local
+SQLite `coinbase.db` file. Build read-only probes around
+`database.database.PostgresDB`, disclose the sanitized database/identifier
+scope before connecting, and use the existing cursor/transaction lock. Run
+package-aware tools from the repository root with `python -m genai_tools...` so
+they do not mutate `sys.path`.
 
 Use narrowly scoped SELECT queries, internal `client_order_id` ownership, and
 exact exchange IDs only for exchange evidence. Avoid printing credentials or
@@ -59,8 +59,9 @@ test-isolation boundaries.
 
 Stage 3B retired the superseded ticker probe, the tool that claimed lead/lag
 measurement without Coinbase input, and the unused legacy ladder generator
-along with its historical version-1 artifacts. Seven Python tools remain as
-Stage 3 candidates. Their reviewed static
+along with its historical version-1 artifacts. Stage 3C replaces four
+overlapping PostgreSQL probes with one explicit-target lifecycle audit. Four
+Python tools remain as Stage 3 candidates. Their reviewed static
 capabilities, target categories, supported callers, observable debt, and full
 source digests are recorded in
 [`tool_capabilities.json`](tool_capabilities.json) under the enumerated
@@ -69,11 +70,21 @@ The regression suite requires exact agreement between that manifest and the
 tracked Python inventory, so a source change requires explicit capability/debt
 review.
 
-This metadata is source governance only. It does not import a tool, inspect the
-runtime database target, isolate credentials, enforce pre-side-effect target
-disclosure, sandbox execution, or grant operator authorization. The retained
-tools are not thereby hardened or guaranteed current. Consolidation and
-hardening remain separately gated in
+`audit_order_lifecycle.py` requires one client or exchange identifier, prints
+its sanitized database and query scope before connecting, and performs one
+repeatable-read/read-only transaction. It is still not approved merely because
+it is tracked. Example, after separate operator authorization:
+
+```bash
+./.venv/bin/python3.14 -m genai_tools.audit_order_lifecycle \
+  --client-order-id <client_order_id>
+```
+
+This metadata is source governance only. It does not import a tool, inspect a
+runtime target, isolate credentials, sandbox execution, or grant operator
+authorization. The audit enforces its own disclosure/read-only boundary; the
+remaining fee and candle candidates are not thereby hardened. Later work
+remains separately gated in
 [`OPERATOR_TOOLBOX_SAFETY.md`](../genai_data/design_specs/OPERATOR_TOOLBOX_SAFETY.md).
 Presence in this directory still grants no execution authority.
 

@@ -2,6 +2,29 @@
 
 ## Status
 
+- Completed implementation objective: Operator Toolbox Safety Stage 3C. Four
+  overlapping PostgreSQL probes are replaced by one explicit-target lifecycle
+  audit that discloses sanitized scope before connecting, uses one
+  repeatable-read/read-only transaction, resolves exchange identity only from
+  canonical REST-submission evidence, preserves the flat root/direct-child
+  contract, labels evidence authority, and excludes raw payloads. The four
+  superseded paths are retired and frozen, and the capability contract now
+  covers exactly four retained tools.
+- Approval: after focused source, schema, caller, evidence-authority,
+  transaction, test, and blast-radius review, the operator approved the Stage
+  3C implementation plan on 2026-11-29.
+- Validation: the complete local non-external gate passes 1,969 tests with 17
+  skipped and 11 external tests deselected. Fake-cursor coverage proves the
+  audit contract without opening a database or executing an operator tool.
+  Repository-graph build/check reports 370 files, 8,642 symbols, 1,600 indexed
+  tests, and 207 semantic records with no parse findings, fatal errors, or
+  mismatches.
+- Preserved boundaries: no database target, Coinbase endpoint, deployment,
+  reset, runtime/schema/data/UI/protocol path, or retained fee/candle tool was
+  changed or invoked. No future CLI or modular-monolith checklist item 9 work
+  began, and no Git push is authorized.
+- Next gate: Stage 3D authenticated fee-diagnostic hardening remains separately
+  gated and requires its own focused review and approval.
 - Completed implementation objective: Operator Toolbox Safety Stage 3B. The
   two superseded network probes, unused legacy ladder generator, its dedicated
   tests, and five tracked version-1 JSON artifacts are retired; their exact
@@ -43,7 +66,7 @@
   cleanup retain wind-down semantics; generic parent CRUD is replaced by one
   root-only replacement-limit command; and the dashboard retains no orderbook,
   bridge, manager, persistence, or runtime-controller capability.
-- Last updated (ET): 2026-11-29.
+- Last updated (ET): 2026-11-30.
 - Completed implementation objective: public market-data Stage 6.3C. When no
   configured public replica supplies usable heartbeat/ticker evidence for more
   than three seconds, one typed unknown-count all-product boundary is ordered
@@ -216,8 +239,9 @@
   8,592 symbols, 1,586 indexed tests, and 207 semantic records with no parse
   findings, fatal errors, or mismatches. Closeout uses one task-ending commit;
   no Git push is authorized.
-- Next gate after completion: focused Stage 3C database-audit consolidation.
-  Stage 3B approval does not authorize consolidation or hardening.
+- Later authorization: the operator separately approved the focused Stage 3C
+  database-audit consolidation on 2026-11-29; that active boundary is recorded
+  at the top of this file. Stage 3D and later work remain unauthorized.
 
 ## Completed Automation Checklist
 
@@ -405,12 +429,12 @@ are complete and validated.
 
 ### Pending Operator-Toolbox Safety Checklist
 
-Status: Stages 1, 2, 3A, and 3B are complete and validated through the local
-suite. Their exact retired-path sets, capability baseline, blast radii, and
-implementation evidence are recorded in
-`design_specs/OPERATOR_TOOLBOX_SAFETY.md`. Seven Python tools remain as Stage 3
-candidates; consolidation and hardening remain separately gated. Do not run a
-tool or turn this work into a parallel operator CLI implementation.
+Status: Stages 1, 2, 3A, 3B, and 3C are complete and validated through the local
+suite. The four superseded probes are absent, their replacement lifecycle audit
+has fake-cursor contract coverage, and the capability manifest now contains
+exactly four tools. Stage 3D authenticated fee-diagnostic hardening is the next
+focused review; Stages 3D-3F remain separately gated. Do not run a tool or turn
+this work into a parallel operator CLI implementation.
 
 ### Cancelled-Parent Move Follow-up Checklist
 

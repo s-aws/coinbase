@@ -98,6 +98,13 @@ RETIRED_STAGE_3B_PATHS = (
     "ui_order_span/output.json",
 )
 
+RETIRED_STAGE_3C_PATHS = (
+    "genai_tools/__order_lineage_timeline_audit__.py",
+    "genai_tools/inspect_order_id_correlation.py",
+    "genai_tools/inspect_reveal_timing_correlation.py",
+    "genai_tools/inspect_stealth_reveal_order.py",
+)
+
 EXPECTED_CAPABILITY_PATHS = {
     "background_thread": {
         "genai_tools/check_live_fee_tier.py",
@@ -111,10 +118,7 @@ EXPECTED_CAPABILITY_PATHS = {
         "genai_tools/backfill_candles.py",
     },
     "postgres_read": {
-        "genai_tools/__order_lineage_timeline_audit__.py",
-        "genai_tools/inspect_order_id_correlation.py",
-        "genai_tools/inspect_reveal_timing_correlation.py",
-        "genai_tools/inspect_stealth_reveal_order.py",
+        "genai_tools/audit_order_lifecycle.py",
     },
     "postgres_write": {
         "genai_tools/backfill_candles.py",
@@ -131,11 +135,6 @@ EXPECTED_DEBT_PATHS = {
     "implicit_database_client": {
         "genai_tools/backfill_candles.py",
     },
-    "implicit_or_broad_target": {
-        "genai_tools/__order_lineage_timeline_audit__.py",
-        "genai_tools/inspect_order_id_correlation.py",
-        "genai_tools/inspect_reveal_timing_correlation.py",
-    },
     "import_time_authenticated_client": {
         "genai_tools/check_live_fee_tier.py",
         "genai_tools/lookup_order_fees.py",
@@ -144,30 +143,16 @@ EXPECTED_DEBT_PATHS = {
         "genai_tools/check_live_fee_tier.py",
         "genai_tools/lookup_order_fees.py",
     },
-    "noncanonical_submission_evidence": {
-        "genai_tools/inspect_order_id_correlation.py",
-    },
     "private_adapter_access": {
         "genai_tools/lookup_order_fees.py",
     },
     "raw_payload_output": {
         "genai_tools/check_live_fee_tier.py",
-        "genai_tools/inspect_stealth_reveal_order.py",
         "genai_tools/lookup_order_fees.py",
     },
-    "recursive_hierarchy_normalization": {
-        "genai_tools/__order_lineage_timeline_audit__.py",
-    },
-    "stale_table_reference": {
-        "genai_tools/inspect_reveal_timing_correlation.py",
-    },
     "sys_path_mutation": {
-        "genai_tools/__order_lineage_timeline_audit__.py",
         "genai_tools/backfill_candles.py",
         "genai_tools/check_live_fee_tier.py",
-        "genai_tools/inspect_order_id_correlation.py",
-        "genai_tools/inspect_reveal_timing_correlation.py",
-        "genai_tools/inspect_stealth_reveal_order.py",
     },
 }
 
@@ -327,6 +312,16 @@ def test_stage_3b_retired_tools_and_artifacts_remain_absent() -> None:
     _assert_paths_remain_retired(RETIRED_STAGE_3B_PATHS, expected_count=9)
 
 
+def test_stage_3c_superseded_database_probes_remain_absent() -> None:
+    earlier_retired = (
+        set(RETIRED_STAGE_1_TOOL_PATHS)
+        | set(RETIRED_STAGE_2_TOOL_PATHS)
+        | set(RETIRED_STAGE_3B_PATHS)
+    )
+    assert earlier_retired.isdisjoint(RETIRED_STAGE_3C_PATHS)
+    _assert_paths_remain_retired(RETIRED_STAGE_3C_PATHS, expected_count=4)
+
+
 def test_stage_3_capability_manifest_is_valid_and_exact() -> None:
     schema = _load_json(CAPABILITY_SCHEMA_PATH)
     manifest = _load_json(CAPABILITY_MANIFEST_PATH)
@@ -342,7 +337,7 @@ def test_stage_3_capability_manifest_is_valid_and_exact() -> None:
     )
 
     assert manifest_paths == sorted(manifest_paths)
-    assert len(manifest_paths) == len(set(manifest_paths)) == 7
+    assert len(manifest_paths) == len(set(manifest_paths)) == 4
     assert manifest_paths == tracked_python_paths
     assert manifest["contract"]["limitations"] == sorted(
         manifest["contract"]["limitations"]
@@ -361,6 +356,34 @@ def test_stage_3_tool_sources_match_reviewed_manifest_and_have_main_guards() -> 
 
         assert source_digest == record["source_sha256"]
         assert _has_main_guard(_tool_tree(record["path"]))
+
+
+def test_stage_3c_lifecycle_audit_has_hardened_static_contract() -> None:
+    audit_path = "genai_tools/audit_order_lifecycle.py"
+    audit_record = next(
+        record for record in _manifest_tools() if record["path"] == audit_path
+    )
+    source = _tool_source(audit_path)
+    module_call_names = {
+        _call_name(call) for call in _module_scope_calls(_tool_tree(audit_path))
+    }
+
+    assert audit_record["target_scope"] == "database_order_lifecycle"
+    assert audit_record["runtime_scope_disclosure"] == "enforced"
+    assert audit_record["execution_authority"] == "not_granted"
+    assert audit_record["capabilities"] == ["postgres_read"]
+    assert audit_record["observable_debt"] == []
+    assert audit_record["supported_callers"] == []
+    assert "PostgresDB" not in module_call_names
+    assert "sys.path.insert" not in module_call_names
+    assert "SELECT *" not in source
+    assert "WITH RECURSIVE" not in source
+    assert "raw_payload_json" not in source
+    assert "context_json" not in source
+    assert "decision_context" not in source
+    assert (
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY" in source
+    )
 
 
 def test_stage_3_observable_capability_and_debt_baseline_is_frozen() -> None:

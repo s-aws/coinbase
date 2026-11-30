@@ -16,22 +16,18 @@
   },
   "tools": [
     {
-      "path": "genai_tools/__order_lineage_timeline_audit__.py",
-      "source_sha256": "79040fe58529f63b4fd6024620f48bd7a56e2fdd5f4b7ca21bff72da824a0767",
+      "path": "genai_tools/audit_order_lifecycle.py",
+      "source_sha256": "a5703a1426a19b1f3a5eb15f230ad82cbdff01d236f75f8cdc66b7e6d1966fc0",
       "review_state": "stage_3_candidate",
       "execution_authority": "not_granted",
       "entrypoint": "main",
-      "target_scope": "database_order_lineage",
-      "runtime_scope_disclosure": "not_enforced",
+      "target_scope": "database_order_lifecycle",
+      "runtime_scope_disclosure": "enforced",
       "supported_callers": [],
       "capabilities": [
         "postgres_read"
       ],
-      "observable_debt": [
-        "implicit_or_broad_target",
-        "recursive_hierarchy_normalization",
-        "sys_path_mutation"
-      ]
+      "observable_debt": []
     },
     {
       "path": "genai_tools/backfill_candles.py",
@@ -71,59 +67,6 @@
         "fixed_product_target",
         "import_time_authenticated_client",
         "import_time_runtime_settings",
-        "raw_payload_output",
-        "sys_path_mutation"
-      ]
-    },
-    {
-      "path": "genai_tools/inspect_order_id_correlation.py",
-      "source_sha256": "b9a80ef0d55318cbb04b4116155728336976a9a80b0ceee8c8afbe09fa279501",
-      "review_state": "stage_3_candidate",
-      "execution_authority": "not_granted",
-      "entrypoint": "main",
-      "target_scope": "database_order_identity",
-      "runtime_scope_disclosure": "not_enforced",
-      "supported_callers": [],
-      "capabilities": [
-        "postgres_read"
-      ],
-      "observable_debt": [
-        "implicit_or_broad_target",
-        "noncanonical_submission_evidence",
-        "sys_path_mutation"
-      ]
-    },
-    {
-      "path": "genai_tools/inspect_reveal_timing_correlation.py",
-      "source_sha256": "08ee11beaaa9b41edb8c24da0d70ac08a7186c4a639594e43a3b7f4587eaca52",
-      "review_state": "stage_3_candidate",
-      "execution_authority": "not_granted",
-      "entrypoint": "main",
-      "target_scope": "database_reveal_timing",
-      "runtime_scope_disclosure": "not_enforced",
-      "supported_callers": [],
-      "capabilities": [
-        "postgres_read"
-      ],
-      "observable_debt": [
-        "implicit_or_broad_target",
-        "stale_table_reference",
-        "sys_path_mutation"
-      ]
-    },
-    {
-      "path": "genai_tools/inspect_stealth_reveal_order.py",
-      "source_sha256": "6636d74c0c4ecffdba48d83b38922c7ce4bd272d603481f26cedfdd327333876",
-      "review_state": "stage_3_candidate",
-      "execution_authority": "not_granted",
-      "entrypoint": "main",
-      "target_scope": "database_stealth_reveal",
-      "runtime_scope_disclosure": "not_enforced",
-      "supported_callers": [],
-      "capabilities": [
-        "postgres_read"
-      ],
-      "observable_debt": [
         "raw_payload_output",
         "sys_path_mutation"
       ]
