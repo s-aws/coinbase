@@ -136,7 +136,7 @@ an explicit user request.
 | [test_profitability_fee_quote_consistency.py](regression/test_profitability_fee_quote_consistency.py) | 2 | Regression coverage for atomic profitability fee sampling. |
 | [test_public_market_data_component.py](regression/test_public_market_data_component.py) | 10 | Public component worker, recorder, sticky-stop, partial-start cleanup, stable replica generation, passive anomaly/failure isolation, and health ownership contracts. |
 | [test_quantize_to_increment.py](regression/test_quantize_to_increment.py) | 11 | Regression tests for the canonical quantize_to_increment. |
-| [test_reconciliation_boundary.py](regression/test_reconciliation_boundary.py) | 6 | Injected read-only reconciliation capability, adapter, malformed-evidence, and debt-sentinel contracts. |
+| [test_reconciliation_boundary.py](regression/test_reconciliation_boundary.py) | 7 | Injected read-only reconciliation capability, adapter, malformed-evidence, retired-audit, and debt-sentinel contracts. |
 | [test_redundant_public_ticker_fanout.py](regression/test_redundant_public_ticker_fanout.py) | 1 | Regression guard for redundant public websocket ticker fan-out. |
 | [test_replacement_slot_atomic_claim.py](regression/test_replacement_slot_atomic_claim.py) | 6 | Durable terminal replay, atomic child rollback, and database-serialized cancellation-cap coverage. |
 | [test_repricing_policy.py](regression/test_repricing_policy.py) | 14 | Regression: RepricingPolicy dataclass + static-source guard. |

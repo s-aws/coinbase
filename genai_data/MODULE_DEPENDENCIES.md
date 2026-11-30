@@ -177,8 +177,11 @@ periodic drift passes. Reconciliation modules contain no persistence import,
 SQL, writer, or connection lifecycle. Malformed local identity/status evidence
 is unavailable rather than silently omitted. Reports and the existing explicit
 exact-execution repair commands are unchanged. The item-8 reverse import is
-retired and its empty debt group remains a sentinel; Stage 8.2 historical-audit
-surface closeout is separately gated, so checklist item 8 is not complete.
+retired and its empty debt group remains a sentinel. Stage 8.2 removes the
+three unused operator-looking utilities that exposed obsolete schema,
+replacement-counter, missed-fill, and auto-heal models. They had no runtime,
+deployment, packaging, or test callers and are not replaced with a second
+reader or repair path. Checklist item 8 is complete and validated.
 The separately approved terminal-follow-up checkpoint adds required
 `TerminalFollowUpPersistence` to `OrderEngine` and `StealthOrderManager`. The
 consumer-owned protocol and typed domain records stay in the execution/domain
@@ -241,7 +244,8 @@ so regression remains visible:
 - item 7: complete after Stages 7.1-7.4; its debt group is empty and retained as
   a regression sentinel;
 - item 8: empty after Stage 8.1 injected the local order-status reader; retained
-  as a regression sentinel while Stage 8.2 audit-surface closeout remains open.
+  as a regression sentinel after Stage 8.2 retired the unsupported historical
+  audit surfaces without changing runtime dependencies. Item 8 is complete.
 
 Allowed-direction edges may be added without expanding architectural debt.
 Every runtime module must still have one declared zone, and any new reverse

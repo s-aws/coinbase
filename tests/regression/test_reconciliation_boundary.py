@@ -20,6 +20,11 @@ from database.execution_persistence import DatabaseOrderPersistenceAdapter
 pytestmark = pytest.mark.regression
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+OBSOLETE_HISTORICAL_AUDIT_SURFACES = (
+    PROJECT_ROOT / "audit_against_logs.py",
+    PROJECT_ROOT / "audit_schema.py",
+    PROJECT_ROOT / "genai_tools" / "inspect_drifted_orders.py",
+)
 
 
 def test_reconciliation_capability_surfaces_are_exact_and_read_only() -> None:
@@ -159,3 +164,10 @@ def test_item_8_import_debt_is_an_empty_permanent_sentinel() -> None:
         boundaries = tomllib.load(contract)
 
     assert boundaries["import_debt"]["item_8_reconciliation"] == []
+
+
+def test_obsolete_historical_audit_surfaces_remain_retired() -> None:
+    assert all(
+        not audit_surface.exists()
+        for audit_surface in OBSOLETE_HISTORICAL_AUDIT_SURFACES
+    )

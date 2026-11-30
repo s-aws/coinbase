@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Stage 8.1 approved 2026-11-29 |
-| Checklist or objective | Modular-monolith boundary checklist item 8, Stage 8.1 |
-| Last evidence review | 2026-11-29, `prod` Stage 8.1 closeout |
-| Implementation | Stage 8.1 implemented and validated; Stage 8.2 not approved |
+| Operator approval | Stages 8.1 and 8.2 approved 2026-11-29 |
+| Checklist or objective | Modular-monolith boundary checklist item 8 |
+| Last evidence review | 2026-11-29, `prod` Stage 8.2 closeout |
+| Implementation | Stages 8.1 and 8.2 validated; checklist item 8 complete |
 
 ## Problem
 
@@ -20,8 +20,8 @@ The original item-8 wording also covered historical audit repair. That larger
 runtime problem no longer exists: authoritative execution reconciliation
 replaced synthetic progress, direct auto-heal, and missed-fill repair. Current
 drift repair is explicitly commanded through `OrderEngine` and durable exact
-execution state. Unsupported historical diagnostics remain a separately gated
-Stage 8.2 cleanup decision.
+execution state. Stage 8.2 removes the remaining unsupported historical
+diagnostics instead of preserving a second, factually incompatible audit path.
 
 ## Evidence From the Current Checkout
 
@@ -43,6 +43,12 @@ Stage 8.2 cleanup decision.
   quarantine, and post-commit effects.
 - `bridges/stealth_order_bridge.py` already obtains persisted active identities
   through its manager-owned injected persistence path.
+- The former root audit scripts had no callers or deployment/package entrypoint:
+  one did not read logs and compared cancellation capacity with all children;
+  the other queried a nonexistent table and obsolete columns.
+- The former `genai_tools/inspect_drifted_orders.py` treated every local
+  non-terminal row as exchange drift and proposed the retired `auto_heal` /
+  `RECONCILED_CLOSED` model without exchange evidence.
 
 ## Decision
 
@@ -56,6 +62,11 @@ audits.
 The auditor remains a query boundary. It emits classification only and has no
 writer, repair, exchange-mutation, or generic database capability. Existing
 exact-execution methods remain the only repair commands.
+
+Stage 8.2 deletes those three unsupported utilities without replacement. The
+canonical schema verifier, open-set report, and exact execution reconciler are
+the supported evidence paths. A future operator audit/repair CLI requires its
+own typed, read-only design rather than reviving direct database scripts.
 
 ## Ownership and Invariants
 
@@ -105,6 +116,10 @@ status. The reader has no mutation method.
 - Replace direct-SQL reconciliation tests with reader, composition, failure,
   and no-mutation boundary coverage.
 - Reconcile living documentation, checklist state, and repository graph.
+- Remove the three obsolete audit utilities and correct the retained List Fills
+  regression history to name authoritative execution reconciliation.
+- Freeze the removed surfaces as absent so they cannot silently return as a
+  parallel audit/repair path.
 
 ## Non-Goals
 
@@ -114,8 +129,9 @@ status. The reader has no mutation method.
 - Adding a historical query API, operator repair method, UI, CLI, or transport.
 - Changing schema, data, exchange calls, cadence, deployment, bootstrap, or
   reset behavior.
-- Deleting or redesigning historical audit utilities; that is Stage 8.2 and is
-  not approved.
+- Designing a replacement audit/repair CLI or broad historical query API.
+- Auditing or cleaning the rest of `genai_tools`; its separate toolbox-safety
+  checklist remains unapproved.
 - Durable stealth lifecycle audit delivery; that remains checklist item 9.
 
 ## Alternatives Rejected
@@ -147,8 +163,14 @@ cadence.
 
 ### Stage 8.2 - Historical audit surface closeout
 
-Not approved. Review and decide removal or redesign of stale operator-looking
-audit utilities, then close checklist item 8. Stage 8.1 must not modify them.
+Implemented. `audit_against_logs.py`, `audit_schema.py`, and
+`genai_tools/inspect_drifted_orders.py` are deleted without replacement. The
+retained List Fills regression history names authoritative execution, the
+paths are frozen as absent, and checklist item 8 is closed.
+
+The three files have no runtime, deployment, packaging, or test callers. This
+stage changes no runtime, schema, data, exchange call, transaction, UI/API/CLI,
+deployment, bootstrap, or reset behavior and executes no diagnostic utility.
 
 ## Acceptance Criteria
 
@@ -157,13 +179,17 @@ audit utilities, then close checklist item 8. Stage 8.1 must not modify them.
 - Malformed or failed local evidence cannot produce an authoritative report.
 - Report classification and explicit exact-execution routing remain unchanged.
 - Item-8 reverse-import debt is empty and frozen.
+- The three obsolete historical-audit surfaces are absent and stay absent.
+- Retained List Fills documentation names the authoritative execution consumer,
+  not the retired missed-fill auditor.
 - The complete local non-external suite, diff checks, and repository-graph
   build/check pass.
-- Stage 8.1 ends in one tracked commit with a clean worktree and no push.
+- Stage 8.2 ends in one tracked commit with a clean worktree and no push.
 
 ## Open Decisions
 
-None for Stage 8.1. Stage 8.2 requires separate implementation approval.
+None for checklist item 8. The separately discovered operator-toolbox safety
+inventory requires its own focused review and approval.
 
 ## Implementation Mapping
 
@@ -178,7 +204,11 @@ None for Stage 8.1. Stage 8.2 requires separate implementation approval.
   reconciliation without exposing a generic database capability.
 - `module_boundaries.toml` retains an empty item-8 debt sentinel, and
   `tests/regression/test_reconciliation_boundary.py` freezes the capability,
-  delegation, malformed-evidence, no-reach-through, and sentinel contracts.
-- The complete local non-external gate passes 1,960 tests with 17 skipped and
-  11 external tests deselected. Repository graph build/check reports 444 files,
-  9,104 symbols, 1,591 indexed tests, and 207 semantic records.
+  delegation, malformed-evidence, no-reach-through, retired-surface, and debt
+  sentinel contracts.
+- Stage 8.2 removes `audit_against_logs.py`, `audit_schema.py`, and
+  `genai_tools/inspect_drifted_orders.py`; the retained List Fills regression
+  now documents the authoritative execution consumers.
+- The complete local non-external gate passes 1,961 tests with 17 skipped and
+  11 external tests deselected. Repository graph build/check reports 441 files,
+  9,104 symbols, 1,592 indexed tests, and 207 semantic records.

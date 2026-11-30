@@ -165,35 +165,32 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: modular-monolith checklist item 8, Stage 8.1 injected
-  reconciliation order-status reader. Checklist item 8 remains open for its
-  separately gated Stage 8.2 audit-surface closeout.
-- Approved behavior: replace the startup reconciler's hidden `PostgresDB`
-  construction with one narrow consumer-owned reader supplied by `main.py`;
-  use the existing composed database client and cursor lock; make malformed
-  local status evidence unavailable rather than silently omitting it; preserve
-  the read-only report and existing explicit exact-execution commands; and
-  retire the last item-8 reverse import while retaining an empty sentinel.
-- Implemented scope: startup/periodic open-order drift reading, the canonical
-  database helper and existing persistence adapter, composition wiring,
-  boundary and behavioral regression coverage, the Stage 8 design record,
-  living documentation, checklist state, and repository graph.
-- Explicit non-goals: no auto-heal, historical-fill backfill, guessed terminal
-  status, new operator repair command, exact-execution behavior, schema/data,
-  exchange endpoint, UI/API/CLI, deployment/bootstrap/reset, production
-  database, stale audit-utility deletion, or Git-push change.
-- Accepted deferral: Stage 8.2 will separately decide removal of the obsolete
-  root audit scripts and `genai_tools/inspect_drifted_orders.py`; checklist item
-  8 remains open after Stage 8.1.
-- Approval: the operator approved the focused Stage 8.1 implementation plan,
-  shared-client concurrency choice, fail-closed malformed-evidence behavior,
-  and explicit deferral on 2026-11-29.
-- Validation: the complete local non-external gate passed 1,960 tests with 17
+- Completed objective: modular-monolith checklist item 8, Stage 8.2 historical
+  audit-surface closeout. Checklist item 8 is complete.
+- Approved behavior: delete the unused and factually obsolete
+  `audit_against_logs.py`, `audit_schema.py`, and
+  `genai_tools/inspect_drifted_orders.py` without replacement; correct the
+  stale List Fills test history; freeze their absence in the reconciliation
+  boundary regression; and mark checklist item 8 complete after validation.
+- Preserved behavior: Stage 8.1's injected read-only status capability,
+  startup/periodic report classifications, exact-execution commands, schema,
+  exchange calls, deployment, and database data remain unchanged.
+- Explicit non-goals: no replacement audit CLI, broad `genai_tools` cleanup,
+  auto-heal, historical-fill backfill, runtime/schema/data/exchange mutation,
+  UI/API/CLI, deployment/bootstrap/reset, production database, or Git push.
+- Separate discovered debt: `genai_tools/` contains 52 statically observable
+  database-touching scripts, including nine write-capable scripts and several
+  with invalid current lineage/cancellation-budget assumptions. A dedicated
+  operator-toolbox safety review is the next checklist; none is run or changed
+  in Stage 8.2.
+- Approval: the operator approved the focused Stage 8.2 implementation and the
+  separate toolbox-safety follow-up on 2026-11-29.
+- Validation: the complete local non-external gate passed 1,961 tests with 17
   skipped and 11 external tests deselected. Changed-Python compilation and diff
-  checks passed. Repository graph build/check reports 444 files, 9,104 symbols,
-  1,591 indexed tests, and 207 semantic records with no fatal errors, parse
+  checks passed. Repository graph build/check reports 441 files, 9,104 symbols,
+  1,592 indexed tests, and 207 semantic records with no fatal errors, parse
   findings, or mismatches.
-- Next gate: Stage 8.2 historical-audit surface closeout. It requires a fresh
+- Next gate: operator-toolbox safety inventory/quarantine. It requires a fresh
   focused review and is not approved for implementation.
 
 ## Completed Automation Checklist
@@ -370,13 +367,24 @@ are complete and validated.
    periodic open-set reconciliation share one injected read-only local-status
    capability; canonical SQL remains in `database.order`; malformed local
    evidence fails closed; and the empty item-8 reverse-import group is frozen.
-   Stage 8.2 must separately decide the obsolete historical audit utilities, so
-   this checklist item remains open.
+   Stage 8.2 removes the three unused utilities that exposed
+   obsolete schema, replacement-counter, missed-fill, and auto-heal models;
+   their absence is frozen in regression and the retained List Fills history
+   names authoritative execution reconciliation. Complete and validated.
 9. Reassess process boundaries and durable messaging only after the in-process
    contracts and failure semantics are stable. This item must explicitly make
    every stealth lifecycle audit transition eventually durable through an
    atomic outbox/delivery design with idempotent replay and per-`client_order_id`
    ordering; current hook delivery remains best effort until then.
+
+### Pending Operator-Toolbox Safety Checklist
+
+Status: review not yet approved. Before checklist item 9, inventory every
+tracked `genai_tools` database/exchange capability, prioritize the nine
+statically write-capable scripts, verify current schema/identity/ownership
+assumptions, and delete or quarantine non-reusable one-shot tools. Do not run a
+tool merely to assess it, and do not turn this review into a parallel operator
+CLI implementation.
 
 ### Cancelled-Parent Move Follow-up Checklist
 

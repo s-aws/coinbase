@@ -17,9 +17,10 @@ became no-ops and the call returned ALL historical fills (back to
 (actual: 543) and reported 141,522 in commissions for products the
 user had not traded recently (actual: 1,399 across two products).
 
-The same wrapper is used by ``startup_reconciler.py``'s missed-fills
-audit, so its "clean" verdict was being computed against the entire
-fill history instead of the intended recent window.
+The same wrapper is now used by authoritative execution reconciliation for
+fully paginated per-order fill lookup and overlapping account scans. Silently
+dropped order/date filters would return unscoped history instead of the
+requested evidence; the wrapper therefore remains a strict transport boundary.
 
 Fix
 ===
