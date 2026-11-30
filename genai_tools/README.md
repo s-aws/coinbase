@@ -47,6 +47,21 @@ execution; the user's authorized scope controls whether a live/DB action may run
 5. Keep dumps, logs, captured data, credentials, browser profiles, and generated
    output ignored. Never productionize a tool directly from this directory.
 
+## Safety review status
+
+Operator Toolbox Safety Stage 1 removed 32 tracked mutation paths, hard-coded
+incident probes, contract-invalid replacement diagnostics, live-database manual
+tests, and unsafe infrastructure remnants. Their absence is frozen in the
+regression suite. Git history remains the archive; do not restore one as a
+shortcut around the current Execution Core, persistence, identifier, lock, or
+test-isolation boundaries.
+
+The remaining tracked files are not thereby approved or guaranteed current.
+The later historical-cleanup and retained-tool-hardening stages remain
+separately gated in
+[`OPERATOR_TOOLBOX_SAFETY.md`](../genai_data/design_specs/OPERATOR_TOOLBOX_SAFETY.md).
+Presence in this directory still grants no execution authority.
+
 Retain current, reusable tool guidance only. Living navigation is
 [genai_data/README.md](../genai_data/README.md); investigation policy is
 [DEBUGGING_STRATEGY.md](../genai_data/DEBUGGING_STRATEGY.md).

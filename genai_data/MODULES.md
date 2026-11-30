@@ -601,6 +601,11 @@ Correlated `v1.runtime.status` poller used by deployment. A healthy result requi
   snapshots and post-only maker/non-post-only taker quotes. It displays source,
   pricing tier, cost-plus state, and fixed CDE fee scope without reading private
   cache globals or modifying the database.
+- Operator Toolbox Safety Stage 1 removes the exact 32 high-risk mutation,
+  hard-coded incident, contract-invalid, and test-isolation-bypassing surfaces
+  recorded in `design_specs/OPERATOR_TOOLBOX_SAFETY.md`. Remaining tracked
+  tools are still opt-in and non-authoritative; later cleanup and hardening are
+  separately gated.
 
 ## `integration/` (Runtime Adapters and Hook Registries)
 

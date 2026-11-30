@@ -2,6 +2,12 @@
 
 ## Status
 
+- Completed implementation objective: Operator Toolbox Safety Stage 1. The
+  exact 32 approved database/exchange mutation paths, hard-coded or
+  contract-invalid diagnostics, and unsafe infrastructure remnants are deleted
+  without replacement and frozen absent in regression. No tool was executed;
+  runtime, schema, data, exchange, deployment, reset, and retained-tool behavior
+  are unchanged. Stages 2 and 3 remain separately gated.
 - Completed implementation objective: modular-monolith checklist item 7,
   Stage 7.4 boundary closeout. The production caller/object graph is reviewed;
   the existing regression freezes the exact transport and projection-wrapper
@@ -165,33 +171,34 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: modular-monolith checklist item 8, Stage 8.2 historical
-  audit-surface closeout. Checklist item 8 is complete.
-- Approved behavior: delete the unused and factually obsolete
-  `audit_against_logs.py`, `audit_schema.py`, and
-  `genai_tools/inspect_drifted_orders.py` without replacement; correct the
-  stale List Fills test history; freeze their absence in the reconciliation
-  boundary regression; and mark checklist item 8 complete after validation.
-- Preserved behavior: Stage 8.1's injected read-only status capability,
-  startup/periodic report classifications, exact-execution commands, schema,
-  exchange calls, deployment, and database data remain unchanged.
-- Explicit non-goals: no replacement audit CLI, broad `genai_tools` cleanup,
-  auto-heal, historical-fill backfill, runtime/schema/data/exchange mutation,
-  UI/API/CLI, deployment/bootstrap/reset, production database, or Git push.
-- Separate discovered debt: `genai_tools/` contains 52 statically observable
-  database-touching scripts, including nine write-capable scripts and several
-  with invalid current lineage/cancellation-budget assumptions. A dedicated
-  operator-toolbox safety review is the next checklist; none is run or changed
-  in Stage 8.2.
-- Approval: the operator approved the focused Stage 8.2 implementation and the
-  separate toolbox-safety follow-up on 2026-11-29.
-- Validation: the complete local non-external gate passed 1,961 tests with 17
-  skipped and 11 external tests deselected. Changed-Python compilation and diff
-  checks passed. Repository graph build/check reports 441 files, 9,104 symbols,
-  1,592 indexed tests, and 207 semantic records with no fatal errors, parse
-  findings, or mismatches.
-- Next gate: operator-toolbox safety inventory/quarantine. It requires a fresh
-  focused review and is not approved for implementation.
+- Completed objective: Operator Toolbox Safety Stage 1, retirement of the 32
+  reviewed high-risk tracked tools named in
+  `design_specs/OPERATOR_TOOLBOX_SAFETY.md`.
+- Implemented behavior: those exact database/exchange mutation paths,
+  hard-coded or contract-invalid diagnostics, and unsafe infrastructure
+  remnants are deleted without replacement and frozen absent in regression;
+  living documentation and graph evidence are reconciled.
+- Preserved behavior: runtime code, schema, database data, exchange state,
+  Execution Core, UI/API/protocol, deployment/bootstrap, destructive reset,
+  candle backfill, and every retained tool remain unchanged.
+- Explicit non-goals: do not run any tool, mutate database or exchange state,
+  delete the remaining 31 unsupported tools, harden retained tools, add a CLI,
+  change deployment/reset behavior, push Git history, or begin modular-monolith
+  checklist item 9.
+- Remaining risk: the unsupported toolbox debt stays present until a
+  separately approved Stage 2; the Stage 1 absence sentinel is static source
+  governance, not a runtime sandbox.
+- Approval: after the focused inventory and blast-radius plan, the operator
+  approved Stage 1 implementation on 2026-11-29.
+- Implementation base: `prod` and `origin/prod` at `6ca3ffc9`, with a clean
+  worktree and a passing 441-file repository-graph baseline check.
+- Validation: the complete local non-external gate passed 1,962 tests with 17
+  skipped and 11 external tests deselected. `git diff --check` passed.
+  Repository-graph build/check reports 411 files, 8,936 symbols, 1,593 indexed
+  tests, and 207 semantic records with no parse findings, fatal errors, or
+  mismatches.
+- Next gate after completion: focused approval for Operator Toolbox Safety
+  Stage 2; it is not authorized by the Stage 1 approval.
 
 ## Completed Automation Checklist
 
@@ -379,12 +386,13 @@ are complete and validated.
 
 ### Pending Operator-Toolbox Safety Checklist
 
-Status: review not yet approved. Before checklist item 9, inventory every
-tracked `genai_tools` database/exchange capability, prioritize the nine
-statically write-capable scripts, verify current schema/identity/ownership
-assumptions, and delete or quarantine non-reusable one-shot tools. Do not run a
-tool merely to assess it, and do not turn this review into a parallel operator
-CLI implementation.
+Status: Stage 1 complete and validated. The reviewed inventory, blast radius,
+and implementation evidence are recorded in
+`design_specs/OPERATOR_TOOLBOX_SAFETY.md`. The exact 32 high-risk tools remain
+frozen absent without having been run and without changing runtime behavior.
+Stage 2 removal of the remaining unsupported historical tools and Stage 3
+retained-tool hardening remain separately gated. Do not turn this work into a
+parallel operator CLI implementation.
 
 ### Cancelled-Parent Move Follow-up Checklist
 

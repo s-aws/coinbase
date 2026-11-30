@@ -159,6 +159,13 @@ Check:
 - Keep scripts focused and disposable.
 - Never promote temporary scripts directly into production modules.
 - Document findings in commit notes or updated docs.
+- Do not restore a retired mutation/repair script from Git history to bypass
+  current Execution Core, persistence, identifier, lock, or test-isolation
+  boundaries. Reintroducing an operator capability requires a new focused
+  review and approval.
+- The staged inventory and exact retired-surface contract are recorded in
+  `design_specs/OPERATOR_TOOLBOX_SAFETY.md`; remaining tracked tools are not
+  implicitly reviewed or approved to run.
 
 ## What Not To Do
 
@@ -169,4 +176,4 @@ Check:
 
 ---
 
-Last reconciled with checkout: 2026-11-28
+Last reconciled with checkout: 2026-11-29
