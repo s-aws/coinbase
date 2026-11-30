@@ -501,6 +501,7 @@ class MarketContinuityCause(str, Enum):
     PUBLIC_FEED_CONTINUITY_OBSERVER_FAILURE = (
         "public_feed_continuity_observer_failure"
     )
+    PUBLIC_TICKER_STRUCTURE_INVALID = "public_ticker_structure_invalid"
     PUBLIC_TICKER_QUEUE_LOSS = "public_ticker_queue_loss"
     STEALTH_MARKET_QUEUE_LOSS = "stealth_market_queue_loss"
 
@@ -510,6 +511,17 @@ class TickerPublicationDisposition(str, Enum):
 
     ACCEPTED = "accepted"
     STALE_INVALIDATION = "stale_invalidation"
+
+
+class PublicTickerStructureFault(str, Enum):
+    """Why a public ticker value cannot enter the ordered worker lane."""
+
+    INVALID_EVENTS_CONTAINER = "invalid_events_container"
+    INVALID_EVENT = "invalid_event"
+    INVALID_TICKERS_CONTAINER = "invalid_tickers_container"
+    INVALID_TICKER_ROW = "invalid_ticker_row"
+    INVALID_PRODUCT_ID = "invalid_product_id"
+    UNCONFIGURED_PRODUCT_ID = "unconfigured_product_id"
 
 
 # ============================================================================

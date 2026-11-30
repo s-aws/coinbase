@@ -34,11 +34,15 @@ def test_boundary_merge_preserves_exact_and_unknown_evidence() -> None:
     observer_failure = MarketContinuityBoundary.continuity_observer_failure(
         ("BTC-USD", "ETH-USD")
     )
+    invalid_structure = MarketContinuityBoundary.invalid_ticker_structure(
+        ("BTC-USD", "ETH-USD")
+    )
 
     merged = merge_market_continuity_boundaries(
         exact,
         blind,
         observer_failure,
+        invalid_structure,
     )
 
     assert merged is not None
@@ -50,7 +54,22 @@ def test_boundary_merge_preserves_exact_and_unknown_evidence() -> None:
         MarketContinuityCause.PUBLIC_TICKER_QUEUE_LOSS,
         MarketContinuityCause.AGGREGATE_PUBLIC_FEED_BLIND_INTERVAL,
         MarketContinuityCause.PUBLIC_FEED_CONTINUITY_OBSERVER_FAILURE,
+        MarketContinuityCause.PUBLIC_TICKER_STRUCTURE_INVALID,
     )
+
+
+def test_invalid_ticker_structure_boundary_has_unknown_count() -> None:
+    boundary = MarketContinuityBoundary.invalid_ticker_structure(
+        ("BTC-USD", "ETH-USD")
+    )
+
+    assert boundary.causes == (
+        MarketContinuityCause.PUBLIC_TICKER_STRUCTURE_INVALID,
+    )
+    assert boundary.affected_product_ids == ("BTC-USD", "ETH-USD")
+    assert boundary.discarded_event_counts == ()
+    assert boundary.aggregate_blind_interval_count == 0
+    assert boundary.max_aggregate_blind_seconds is None
 
 
 @pytest.mark.parametrize(

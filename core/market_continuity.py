@@ -194,6 +194,18 @@ class MarketContinuityBoundary:
             affected_product_ids=tuple(affected_product_ids),
         )
 
+    @classmethod
+    def invalid_ticker_structure(
+        cls,
+        affected_product_ids: Sequence[str],
+    ) -> "MarketContinuityBoundary":
+        """Build unknown-count evidence for unattributable ticker structure."""
+
+        return cls(
+            causes=(MarketContinuityCause.PUBLIC_TICKER_STRUCTURE_INVALID,),
+            affected_product_ids=tuple(affected_product_ids),
+        )
+
     def snapshot(self) -> dict:
         """Return a detached JSON-compatible diagnostic projection."""
 

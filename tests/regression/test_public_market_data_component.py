@@ -13,6 +13,7 @@ from business.public_market_data import PublicMarketDataComponent
 from core.enums import (
     MarketContinuityCause,
     PublicFeedReplicaPhase,
+    PublicTickerStructureFault,
     TickerPublicationDisposition,
 )
 
@@ -26,6 +27,7 @@ def _component(
     tracker: Mock | None = None,
     warm_loader: Mock | None = None,
     trading_product_resolver=None,
+    product_ids=("BTC-USDC",),
 ) -> PublicMarketDataComponent:
     tick_recorder = recorder or Mock(name="market_tick_recorder")
     metrics_tracker = tracker or Mock(name="market_metrics_tracker")
@@ -34,7 +36,7 @@ def _component(
             "BTC-USDC": {"price": 100.0}
         }
     return PublicMarketDataComponent(
-        product_ids=("BTC-USDC",),
+        product_ids=product_ids,
         public_channels=("heartbeats", "ticker"),
         websocket_client_builder=Mock(name="public_client_builder"),
         websocket_connection_runner=Mock(name="connection_runner"),
@@ -189,6 +191,12 @@ def test_metrics_and_health_are_detached_component_reads() -> None:
             "volume_24_h": 0,
         },
         "invalid_field_total": 0,
+    }
+    assert health["ticker_structure_admission"] == {
+        "fault_counts": {
+            fault.value: 0 for fault in PublicTickerStructureFault
+        },
+        "fault_total": 0,
     }
     assert [
         replica["replica_id"]
@@ -449,6 +457,296 @@ def test_ticker_worker_continues_after_malformed_numeric_evidence() -> None:
     assert published[0].args[1]["price"] == 0.0
     assert published[1].args[1]["price"] == "200"
     assert component.event_queue["ticker"].unfinished_tasks == 0
+
+
+@pytest.mark.parametrize(
+    ("event", "expected_fault"),
+    (
+        ("not-an-event", PublicTickerStructureFault.INVALID_EVENT),
+        (
+            {"type": "update"},
+            PublicTickerStructureFault.INVALID_TICKERS_CONTAINER,
+        ),
+        (
+            {"type": "update", "tickers": ["not-a-row"]},
+            PublicTickerStructureFault.INVALID_TICKER_ROW,
+        ),
+        (
+            {"type": "update", "tickers": [{"price": "100"}]},
+            PublicTickerStructureFault.INVALID_PRODUCT_ID,
+        ),
+        (
+            {
+                "type": "update",
+                "tickers": [{"product_id": "ETH-USDC", "price": "100"}],
+            },
+            PublicTickerStructureFault.UNCONFIGURED_PRODUCT_ID,
+        ),
+    ),
+)
+def test_ticker_structure_admission_rejects_unsafe_worker_values(
+    event,
+    expected_fault,
+) -> None:
+    component = _component()
+
+    admitted = component._admit_ticker_event_structure(event)
+
+    assert admitted.payload["tickers"] == []
+    assert admitted.faults == (expected_fault,)
+    assert admitted.usable_for_continuity is False
+
+
+def test_ticker_structure_admission_preserves_valid_siblings_before_effects(
+    monkeypatch,
+) -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+    component._strategy_sink.publish_ticker_update.return_value = (
+        TickerPublicationDisposition.ACCEPTED
+    )
+    monkeypatch.setattr(public_market_data_module, "monotonic", lambda: 7.0)
+    valid_ticker = {
+        "product_id": "BTC-USDC",
+        "price": "100",
+        "best_bid": "99",
+        "best_ask": "101",
+    }
+
+    component.on_message(
+        json.dumps({
+            "channel": "ticker",
+            "timestamp": "2026-11-30T12:00:00Z",
+            "events": [{
+                "type": "update",
+                "tickers": [
+                    "not-a-row",
+                    {"price": "90"},
+                    {"product_id": "ETH-USDC", "price": "200"},
+                    valid_ticker,
+                ],
+            }],
+        }),
+        replica_id=0,
+        generation=1,
+    )
+
+    queued = component.event_queue["ticker"].get_nowait()
+    assert queued["tickers"] == [valid_ticker]
+    boundary = queued[
+        public_market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY
+    ]
+    assert boundary.causes == (
+        MarketContinuityCause.PUBLIC_TICKER_STRUCTURE_INVALID,
+    )
+    assert boundary.affected_product_ids == ("BTC-USDC",)
+    assert boundary.discarded_event_counts == ()
+
+    component._process_ticker_event(queued)
+
+    method_names = [call[0] for call in component._strategy_sink.method_calls]
+    assert method_names.index("publish_market_continuity_boundary") < (
+        method_names.index("publish_ticker_update")
+    )
+    component._strategy_sink.publish_ticker_update.assert_called_once_with(
+        "BTC-USDC",
+        valid_ticker,
+        event_time="2026-11-30T12:00:00Z",
+    )
+    assert component.snapshot_latest_tickers() == {"BTC-USDC": valid_ticker}
+    assert component.snapshot_health()["ticker_structure_admission"] == {
+        "fault_counts": {
+            PublicTickerStructureFault.INVALID_EVENTS_CONTAINER.value: 0,
+            PublicTickerStructureFault.INVALID_EVENT.value: 0,
+            PublicTickerStructureFault.INVALID_TICKERS_CONTAINER.value: 0,
+            PublicTickerStructureFault.INVALID_TICKER_ROW.value: 1,
+            PublicTickerStructureFault.INVALID_PRODUCT_ID.value: 1,
+            PublicTickerStructureFault.UNCONFIGURED_PRODUCT_ID.value: 1,
+        },
+        "fault_total": 3,
+    }
+
+
+def test_structural_control_events_keep_ticker_worker_alive() -> None:
+    component = _component()
+    component._worker_queue_poll_seconds = 0.01
+    component.log_message = Mock(name="log_message")
+    component._strategy_sink.publish_ticker_update.return_value = (
+        TickerPublicationDisposition.ACCEPTED
+    )
+
+    def stop_after_valid_ticker(product_id, *_args, **_kwargs):
+        if product_id == "BTC-USDC":
+            component._shutdown_event.set()
+
+    component._strategy_sink.process_due_anchor_repricing.side_effect = (
+        stop_after_valid_ticker
+    )
+    component.on_message(json.dumps({
+        "channel": "ticker",
+        "events": ["not-an-event", {"type": "update"}],
+    }))
+    component.on_message(json.dumps({
+        "channel": "ticker",
+        "events": [{
+            "type": "update",
+            "tickers": [{
+                "product_id": "BTC-USDC",
+                "price": "100",
+                "best_bid": "99",
+                "best_ask": "101",
+            }],
+        }],
+    }))
+
+    component.generate_process_event_worker("ticker")()
+
+    assert (
+        component._strategy_sink.publish_market_continuity_boundary.call_count
+        == 2
+    )
+    component._strategy_sink.publish_ticker_update.assert_called_once()
+    assert component.event_queue["ticker"].unfinished_tasks == 0
+
+
+def test_unexpected_ticker_side_effect_failure_remains_loud() -> None:
+    component = _component()
+    component._strategy_sink.publish_ticker_update.side_effect = RuntimeError(
+        "strategy unavailable"
+    )
+    component.event_queue["ticker"].put_nowait({
+        "type": "update",
+        "tickers": [{"product_id": "BTC-USDC", "price": "100"}],
+    })
+
+    with pytest.raises(RuntimeError, match="strategy unavailable"):
+        component.generate_process_event_worker("ticker")()
+
+    assert component.event_queue["ticker"].unfinished_tasks == 0
+
+
+def test_invalid_ticker_events_container_is_correlated_and_not_liveness(
+    monkeypatch,
+) -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+    monkeypatch.setattr(public_market_data_module, "monotonic", lambda: 10.0)
+    message = json.dumps({
+        "channel": "ticker",
+        "events": {"not": "a-list"},
+    })
+
+    component.on_message(message, replica_id=0, generation=1)
+    component.on_message(message, replica_id=1, generation=1)
+
+    assert component.event_queue["ticker"].qsize() == 1
+    queued = component.event_queue["ticker"].get_nowait()
+    assert queued["tickers"] == []
+    boundary = queued[
+        public_market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY
+    ]
+    assert boundary.causes == (
+        MarketContinuityCause.PUBLIC_TICKER_STRUCTURE_INVALID,
+    )
+    health = component.snapshot_health()
+    assert health["continuity"]["armed"] is False
+    assert health["ticker_structure_admission"]["fault_counts"][
+        PublicTickerStructureFault.INVALID_EVENTS_CONTAINER.value
+    ] == 1
+    assert health["deduplication"]["suppressed_replica_copies"] == 1
+
+
+def test_unconfigured_ticker_identity_resets_every_configured_source() -> None:
+    component = _component(product_ids=("BTC-USDC", "SOL-USDC"))
+    component.log_message = Mock(name="log_message")
+
+    component.on_message(json.dumps({
+        "channel": "ticker",
+        "events": [{
+            "type": "update",
+            "tickers": [{"product_id": "ETH-USDC", "price": "100"}],
+        }],
+    }))
+
+    queued = component.event_queue["ticker"].get_nowait()
+    boundary = queued[
+        public_market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY
+    ]
+    assert queued["tickers"] == []
+    assert boundary.affected_product_ids == ("BTC-USDC", "SOL-USDC")
+    assert boundary.discarded_event_counts == ()
+
+
+def test_non_object_envelope_has_no_ticker_attribution() -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+    generation = component._public_feed_health.begin_generation(
+        0,
+        observed_monotonic=1.0,
+    )
+
+    component.on_message(
+        json.dumps(["ticker", {"events": []}]),
+        replica_id=0,
+        generation=generation,
+    )
+
+    assert component.event_queue["ticker"].empty()
+    replica = component.snapshot_health()["replica_health"]["replicas"][0]
+    assert replica["invalid_envelope_count"] == 1
+    assert component.snapshot_health()["ticker_structure_admission"][
+        "fault_total"
+    ] == 0
+
+
+def test_ticker_structure_diagnostics_count_repeats_but_warn_once() -> None:
+    component = _component()
+    component.log_message = Mock(
+        name="log_message",
+        side_effect=RuntimeError("diagnostic sink unavailable"),
+    )
+    fault = PublicTickerStructureFault.INVALID_TICKER_ROW
+
+    component._record_ticker_structure_faults((fault, fault))
+    component._record_ticker_structure_faults((fault,))
+
+    assert component.log_message.call_count == 1
+    assert component.snapshot_health()["ticker_structure_admission"][
+        "fault_counts"
+    ][fault.value] == 3
+
+
+def test_structurally_valid_empty_ticker_lists_remain_no_op_liveness(
+    monkeypatch,
+) -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+    monkeypatch.setattr(public_market_data_module, "monotonic", lambda: 12.0)
+
+    component.on_message(
+        json.dumps({"channel": "ticker", "events": []}),
+        replica_id=0,
+        generation=1,
+    )
+    component.on_message(
+        json.dumps({
+            "channel": "ticker",
+            "events": [{"type": "update", "tickers": []}],
+        }),
+        replica_id=0,
+        generation=1,
+    )
+
+    assert component.snapshot_health()["continuity"]["armed"] is True
+    assert component.snapshot_health()["ticker_structure_admission"][
+        "fault_total"
+    ] == 0
+    queued = component.event_queue["ticker"].get_nowait()
+    assert queued["tickers"] == []
+    assert (
+        public_market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY
+        not in queued
+    )
 
 
 def test_replica_gap_observation_does_not_change_ticker_admission() -> None:

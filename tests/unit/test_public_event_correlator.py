@@ -116,6 +116,27 @@ def test_missing_identity_and_serialization_failure_admit_fail_open() -> None:
     assert health["active_cohorts"] == 0
 
 
+def test_non_mapping_wire_values_are_correlated_without_normalization() -> None:
+    correlator = CrossReplicaEventCorrelator()
+
+    assert correlator.claim_event(
+        channel="ticker",
+        event=["malformed", None],
+        replica_id=0,
+        generation=1,
+        observed_monotonic=10.0,
+    )
+    assert not correlator.claim_event(
+        channel="ticker",
+        event=["malformed", None],
+        replica_id=1,
+        generation=1,
+        observed_monotonic=10.01,
+    )
+
+    assert correlator.snapshot()["suppressed_replica_copies"] == 1
+
+
 def test_capacity_evicts_oldest_cohort_and_prefers_duplicate_leakage() -> None:
     correlator = CrossReplicaEventCorrelator(max_active_cohorts=1)
     first_event = {"type": "update", "tickers": [{"price": "100"}]}

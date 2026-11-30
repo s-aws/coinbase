@@ -410,6 +410,21 @@ used by the short-window correlator, attached only after correlation, and
 retained with the selected overflow
 envelope.
 
+Before the bounded ticker queue, the component structurally admits each raw
+correlated occurrence. A ticker event must be a dictionary, `tickers` must be
+a list, and every admitted row must be a dictionary with an exact configured
+public-source product ID. Valid siblings retain wire order. A malformed event,
+container, row, missing/invalid identity, or unconfigured identity is removed
+before the sole worker and creates one unknown-count, all-configured-product
+`PUBLIC_TICKER_STRUCTURE_INVALID` boundary. When no row survives, an empty
+control-only event carries the boundary without becoming a market snapshot.
+The existing ingress lock and queue-recovery path merge and preserve it before
+any surviving row reaches the stealth scheduler. Structurally unusable ticker
+envelopes do not advance aggregate liveness; structurally valid empty lists
+retain their established no-op semantics. Unexpected downstream strategy,
+projection, telemetry, persistence, or anchor failures remain loud rather than
+being swallowed by a worker-wide exception loop.
+
 After dequeue and before the first per-ticker side effect, the component
 parses the four consumed numeric fields once. Present Boolean, malformed,
 overflowing, non-finite, or negative values become the established `0.0`
@@ -422,7 +437,8 @@ valid sibling evidence. Correlation and queue selection still use the raw
 event.
 
 `CrossReplicaEventCorrelator` retains at most 10,000 non-refreshing occurrence
-cohorts. The first source wins; a different `(replica_id, generation)` joins
+cohorts for raw JSON event values, including non-mapping structural faults.
+The first source wins; a different `(replica_id, generation)` joins
 and is suppressed once; and a repeat from a source already represented in all
 live cohorts opens a new occurrence. Claim-time monotonic expiry removes the
 former rotation worker. Missing identity, invalid time, serialization failure,

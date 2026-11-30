@@ -37,6 +37,7 @@ from calculation.formatter import safe_finite_float
 from core.enums import (
     ChannelType,
     MarketContinuityCause,
+    PublicTickerStructureFault,
     TickerPublicationDisposition,
 )
 from core.market_continuity import (
@@ -74,6 +75,15 @@ class _AdmittedTicker:
     best_ask: float
     volume_24_h: float
     invalid_fields: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _AdmittedTickerEvent:
+    """One structurally safe event plus its rejected wire evidence."""
+
+    payload: Dict[str, Any]
+    faults: tuple[PublicTickerStructureFault, ...]
+    usable_for_continuity: bool
 
 
 class PublicMarketDataComponent:
@@ -150,6 +160,13 @@ class PublicMarketDataComponent:
             field: 0 for field in _TICKER_NUMERIC_FIELDS
         }
         self._warned_invalid_ticker_numeric_fields: set[str] = set()
+        self._ticker_structure_diagnostics_lock = threading.Lock()
+        self._ticker_structure_fault_counts = {
+            fault: 0 for fault in PublicTickerStructureFault
+        }
+        self._warned_ticker_structure_faults: set[
+            PublicTickerStructureFault
+        ] = set()
         self.event_queue = {
             channel: Queue(maxsize=self.queue_maxsize)
             for channel in self.public_channels
@@ -565,6 +582,227 @@ class PublicMarketDataComponent:
                     self._pending_market_continuity_boundary = None
                 return 0, attached_boundary
 
+    def _record_ticker_structure_faults(
+        self,
+        faults: tuple[PublicTickerStructureFault, ...],
+    ) -> None:
+        """Count rejected structure and warn once per fixed fault category."""
+
+        if not faults:
+            return
+        with self._ticker_structure_diagnostics_lock:
+            newly_observed = []
+            for fault in faults:
+                self._ticker_structure_fault_counts[fault] += 1
+                if fault not in self._warned_ticker_structure_faults:
+                    self._warned_ticker_structure_faults.add(fault)
+                    newly_observed.append(fault)
+
+        if not newly_observed:
+            return
+        try:
+            self.log_message(
+                "warning",
+                self.build_event_log_payload(
+                    "ticker_structure_rejected",
+                    faults=[fault.value for fault in newly_observed],
+                    affected_product_ids=list(self.product_ids),
+                    missing_event_count=None,
+                ),
+            )
+        except Exception:
+            # Diagnostics cannot suppress the ordered fail-closed boundary.
+            pass
+
+    def _admit_ticker_event_structure(
+        self,
+        event: Any,
+    ) -> _AdmittedTickerEvent:
+        """Filter one decoded ticker event before it reaches the sole worker."""
+
+        if not isinstance(event, dict):
+            return _AdmittedTickerEvent(
+                payload={"tickers": []},
+                faults=(PublicTickerStructureFault.INVALID_EVENT,),
+                usable_for_continuity=False,
+            )
+
+        tickers = event.get("tickers")
+        if not isinstance(tickers, list):
+            payload = dict(event)
+            payload["tickers"] = []
+            return _AdmittedTickerEvent(
+                payload=payload,
+                faults=(
+                    PublicTickerStructureFault.INVALID_TICKERS_CONTAINER,
+                ),
+                usable_for_continuity=False,
+            )
+
+        admitted_tickers = []
+        faults = []
+        for ticker in tickers:
+            if not isinstance(ticker, dict):
+                faults.append(PublicTickerStructureFault.INVALID_TICKER_ROW)
+                continue
+            product_id = ticker.get("product_id")
+            if (
+                not isinstance(product_id, str)
+                or not product_id
+                or product_id.strip() != product_id
+            ):
+                faults.append(PublicTickerStructureFault.INVALID_PRODUCT_ID)
+                continue
+            if product_id not in self.product_ids:
+                faults.append(
+                    PublicTickerStructureFault.UNCONFIGURED_PRODUCT_ID
+                )
+                continue
+            admitted_tickers.append(ticker)
+
+        payload = dict(event)
+        payload["tickers"] = admitted_tickers
+        return _AdmittedTickerEvent(
+            payload=payload,
+            faults=tuple(faults),
+            usable_for_continuity=(not tickers or bool(admitted_tickers)),
+        )
+
+    def _enqueue_admitted_ticker_event(
+        self,
+        *,
+        channel: str,
+        admitted_event: _AdmittedTickerEvent,
+        message_timestamp: Any,
+        received_monotonic: float,
+    ) -> None:
+        """Attach control evidence and use the one bounded ticker queue path."""
+
+        queued_event = admitted_event.payload
+        if admitted_event.faults:
+            self._record_ticker_structure_faults(admitted_event.faults)
+            if self.product_ids:
+                structure_boundary = (
+                    MarketContinuityBoundary.invalid_ticker_structure(
+                        self.product_ids
+                    )
+                )
+                inherited_boundary = queued_event.get(
+                    _MARKET_CONTINUITY_BOUNDARY_KEY
+                )
+                if not isinstance(
+                    inherited_boundary,
+                    MarketContinuityBoundary,
+                ):
+                    inherited_boundary = None
+                queued_event[_MARKET_CONTINUITY_BOUNDARY_KEY] = (
+                    merge_market_continuity_boundaries(
+                        inherited_boundary,
+                        structure_boundary,
+                    )
+                )
+
+        if message_timestamp is not None:
+            queued_event[_COINBASE_MESSAGE_TIMESTAMP_KEY] = message_timestamp
+        queued_event[_TICKER_RECEIVED_MONOTONIC_KEY] = received_monotonic
+
+        discarded_count, recovery_boundary = (
+            self._enqueue_ticker_event_with_recovery(
+                channel,
+                queued_event,
+            )
+        )
+        if discarded_count:
+            self.log_message(
+                "warning",
+                self.build_event_log_payload(
+                    "ticker_event_queue_recovered",
+                    channel=channel,
+                    discarded_event_count=discarded_count,
+                    continuity_boundary=(
+                        recovery_boundary.snapshot()
+                        if recovery_boundary is not None
+                        else None
+                    ),
+                ),
+            )
+
+    def _process_ticker_envelope(
+        self,
+        *,
+        envelope: Dict[str, Any],
+        replica_id: Optional[int],
+        generation: Optional[int],
+        received_monotonic: float,
+    ) -> None:
+        """Correlate and structurally admit one known ticker envelope."""
+
+        channel = ChannelType.TICKER.value
+        message_timestamp = envelope.get("timestamp")
+        events = envelope.get("events")
+        if not isinstance(events, list):
+            correlation_value = {"events": deepcopy(events)}
+            if not self._deduplicator.claim_event(
+                channel=channel,
+                event=correlation_value,
+                replica_id=replica_id,
+                generation=generation,
+                observed_monotonic=received_monotonic,
+            ):
+                return
+            self._enqueue_admitted_ticker_event(
+                channel=channel,
+                admitted_event=_AdmittedTickerEvent(
+                    payload={"tickers": []},
+                    faults=(
+                        PublicTickerStructureFault.INVALID_EVENTS_CONTAINER,
+                    ),
+                    usable_for_continuity=False,
+                ),
+                message_timestamp=message_timestamp,
+                received_monotonic=received_monotonic,
+            )
+            return
+
+        if not events:
+            self._observe_market_continuity(
+                replica_id=replica_id,
+                generation=generation,
+                envelope=envelope,
+                received_monotonic=received_monotonic,
+            )
+            return
+
+        continuity_observed = False
+        for event in events:
+            raw_event = deepcopy(event)
+            # Correlate the untouched wire value before structural filtering or
+            # socket-specific metadata changes its occurrence identity.
+            if not self._deduplicator.claim_event(
+                channel=channel,
+                event=raw_event,
+                replica_id=replica_id,
+                generation=generation,
+                observed_monotonic=received_monotonic,
+            ):
+                continue
+
+            admitted_event = self._admit_ticker_event_structure(raw_event)
+            if admitted_event.usable_for_continuity and not continuity_observed:
+                self._observe_market_continuity(
+                    replica_id=replica_id,
+                    generation=generation,
+                    envelope=envelope,
+                    received_monotonic=received_monotonic,
+                )
+                continuity_observed = True
+            self._enqueue_admitted_ticker_event(
+                channel=channel,
+                admitted_event=admitted_event,
+                message_timestamp=message_timestamp,
+                received_monotonic=received_monotonic,
+            )
+
     def on_message(
         self,
         msg: str,
@@ -585,22 +823,37 @@ class PublicMarketDataComponent:
                 envelope=json_msg,
                 received_monotonic=ticker_envelope_received_monotonic,
             )
+            if not isinstance(json_msg, dict):
+                return
+            channel = json_msg.get("channel")
+
+            if not isinstance(channel, str) or not channel:
+                return
+            if (
+                channel == ChannelType.SUBSCRIPTIONS.value
+                or channel in _PRIVATE_CHANNELS
+                or channel not in self.event_queue
+            ):
+                return
+
+            if channel == ChannelType.TICKER.value:
+                self._process_ticker_envelope(
+                    envelope=json_msg,
+                    replica_id=replica_id,
+                    generation=generation,
+                    received_monotonic=(
+                        ticker_envelope_received_monotonic
+                    ),
+                )
+                return
+
             self._observe_market_continuity(
                 replica_id=replica_id,
                 generation=generation,
                 envelope=json_msg,
                 received_monotonic=ticker_envelope_received_monotonic,
             )
-            channel = json_msg.get("channel")
-            message_timestamp = json_msg.get("timestamp")
-
-            if any((
-                "events" not in json_msg,
-                channel == ChannelType.SUBSCRIPTIONS.value,
-                not channel,
-                channel in _PRIVATE_CHANNELS,
-                channel not in self.event_queue,
-            )):
+            if "events" not in json_msg:
                 return
 
             for event in json_msg["events"]:
@@ -620,42 +873,11 @@ class PublicMarketDataComponent:
                 ):
                     continue
 
-                if channel == ChannelType.TICKER.value:
-                    if message_timestamp is not None:
-                        queued_event[_COINBASE_MESSAGE_TIMESTAMP_KEY] = (
-                            message_timestamp
-                        )
-                    queued_event[_TICKER_RECEIVED_MONOTONIC_KEY] = (
-                        ticker_envelope_received_monotonic
-                    )
-
                 try:
-                    if channel == ChannelType.TICKER.value:
-                        discarded_count, recovery_boundary = (
-                            self._enqueue_ticker_event_with_recovery(
-                                channel,
-                                queued_event,
-                            )
-                        )
-                        if discarded_count:
-                            self.log_message(
-                                "warning",
-                                self.build_event_log_payload(
-                                    "ticker_event_queue_recovered",
-                                    channel=channel,
-                                    discarded_event_count=discarded_count,
-                                    continuity_boundary=(
-                                        recovery_boundary.snapshot()
-                                        if recovery_boundary is not None
-                                        else None
-                                    ),
-                                ),
-                            )
-                    else:
-                        self.event_queue[channel].put(
-                            queued_event,
-                            timeout=0.01,
-                        )
+                    self.event_queue[channel].put(
+                        queued_event,
+                        timeout=0.01,
+                    )
                 except Full:
                     self.log_message(
                         "warning",
@@ -1131,6 +1353,11 @@ class PublicMarketDataComponent:
             invalid_numeric_field_counts = dict(
                 self._invalid_ticker_numeric_field_counts
             )
+        with self._ticker_structure_diagnostics_lock:
+            structure_fault_counts = {
+                fault.value: count
+                for fault, count in self._ticker_structure_fault_counts.items()
+            }
         return {
             "started": started,
             "stopping": stopping,
@@ -1151,5 +1378,9 @@ class PublicMarketDataComponent:
                 "invalid_field_total": sum(
                     invalid_numeric_field_counts.values()
                 ),
+            },
+            "ticker_structure_admission": {
+                "fault_counts": structure_fault_counts,
+                "fault_total": sum(structure_fault_counts.values()),
             },
         }

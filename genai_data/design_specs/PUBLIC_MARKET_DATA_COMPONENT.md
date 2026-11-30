@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29; precision, public-ticker numeric admission, and product-routing/telemetry-identity amendments approved on 2026-11-30 |
+| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29; precision, public-ticker numeric admission, product-routing/telemetry-identity, and public-ticker structural-admission amendments approved on 2026-11-30 |
 | Checklist or objective | Modular-monolith checklist item 6 |
-| Last evidence review | 2026-11-30 separately approved public-source/execution-product routing and telemetry-identity implementation based on `27359689` |
-| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C plus the precision, numeric-admission, and product-routing amendments implemented, reconciled, and validated |
+| Last evidence review | 2026-11-30 public-ticker structure, attribution, worker survival, liveness, queue recovery, and downstream-failure review based on `ffdcc8b7` |
+| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C plus the precision, numeric-admission, product-routing, and structural-admission amendments implemented, reconciled, and validated |
 
 ## Problem
 
@@ -309,6 +309,107 @@ deselected; the exact regression gate passes 1,224 tests with 17 skipped.
 Changed-Python compilation, diff check, and the
 373-file/8,844-symbol/1,647-test/208-semantic-record repository-graph
 build/check pass.
+
+## Separately Approved and Implemented Public-Ticker Structural-Admission Amendment
+
+The 2026-11-30 focused review found that the numeric boundary still assumed a
+dictionary event, list `tickers` container, dictionary row, and usable product
+identity. A missing container or non-dictionary row could therefore terminate
+the sole ticker worker. A missing identity raised after some sibling effects
+could already have occurred, while an empty identity entered latest-ticker
+state under `""` and an unconfigured identity reached strategy publication.
+The aggregate liveness clock also accepted any ticker envelope with a list
+`events` container before proving that it contained structurally usable ticker
+evidence.
+
+The approved contract adds one pre-queue structural admission path:
+
+- Raw JSON event values remain authoritative occurrence identities and cross
+  the existing short-window correlator before filtering. Its input contract
+  includes non-mapping JSON so identical malformed copies from redundant
+  replicas still form one occurrence.
+- A ticker event must be a dictionary, `tickers` must be a list, and each
+  admitted row must be a dictionary with a nonempty, whitespace-exact product
+  ID present in the component's configured public-source allowlist.
+- Valid configured siblings retain their wire order. Rejected siblings never
+  reach strategy, cache, projection, telemetry, metrics, fee, or anchor
+  consumers. Numeric admission remains the next independent boundary for
+  structurally valid rows.
+- `PublicTickerStructureFault` owns the fixed diagnostic vocabulary and
+  process-local counters. Diagnostics warn once per category, count every
+  occurrence, and cannot suppress control evidence.
+- Any malformed or unassignable ticker structure creates an unknown-count
+  `PUBLIC_TICKER_STRUCTURE_INVALID` boundary affecting every configured public
+  source. No exact event count is claimed because intended attribution is not
+  provable. An unconfigured but well-formed ID is also fail-closed: it violates
+  the exact subscription topology and cannot silently become strategy input.
+- A mixed event carries the boundary before its surviving rows. When no row
+  survives, an empty `tickers` control event carries the same boundary without
+  becoming a market snapshot. The established ingress lock, newest-envelope
+  recovery, bridge mapping, and stealth FIFO preserve and merge it with blind
+  or exact queue-loss evidence.
+- A structurally unusable ticker envelope does not advance the authoritative
+  aggregate liveness clock. A mixed envelope with at least one configured row
+  remains usable while carrying its separate structural boundary. Empty event
+  or ticker lists retain their prior no-op liveness semantics because the
+  checkout has no authoritative evidence that Coinbase forbids them.
+
+The sole worker deliberately does not gain a broad exception loop. Admission
+makes every venue-controlled structural shape safe before enqueue. Unexpected
+strategy, projection, telemetry, persistence, metrics, fee, or anchor defects
+can occur after partial ordered effects and must remain loud rather than being
+misclassified as a venue structure fault. Public SDK retry/reconnect ownership
+also remains unchanged; reconnecting one of three replicas is not recovery when
+the same malformed occurrence may arrive on every connection.
+
+### Structural-Admission Scope
+
+- Public ticker envelope/event/row admission, raw-value correlation typing,
+  enum-backed structure diagnostics, and one unknown-count continuity cause.
+- Ordered control-only delivery through the existing bounded public and stealth
+  queues, with all configured source IDs resolved by the existing bridge.
+- Aggregate ticker-envelope liveness qualification, detached component health,
+  worker-survival/ordering/recovery tests, living documentation, graph evidence,
+  and one task-ending commit.
+
+### Structural-Admission Non-Goals
+
+- No worker-wide exception suppression, reconnect/retry, private-feed,
+  numeric-admission, crossed-quote, stale-event, product-routing, configuration,
+  strategy-definition, reveal-decision, or trigger-state change.
+- No database/schema/data, transaction, persistence interface, order/fill
+  identity, operator wire/UI/CLI, deployment, bootstrap, reset, candle-backfill,
+  production-database, exchange-activity, or Git-push change.
+- No exact missing-event count, product guess, repair of malformed rows, or
+  claim that a foreign product is safe evidence for a configured source.
+
+### Structural-Admission Acceptance Criteria
+
+1. Every JSON structural shape is handled before the sole ticker worker;
+   malformed values cannot terminate it, poison latest state, or reach effects.
+2. Raw occurrence correlation suppresses redundant malformed replica copies,
+   while same-source repeats retain established occurrence semantics.
+3. Valid configured siblings retain order and continue after rejected siblings;
+   a typed all-product boundary is published first with no fabricated count.
+4. All-invalid evidence uses one control-only queue item, and public/stealth
+   overflow recovery preserves its boundary alongside exact local loss.
+5. Structurally unusable ticker evidence cannot arm or advance aggregate
+   liveness; heartbeat and structurally valid empty-list behavior is unchanged.
+6. Unexpected downstream exceptions still escape the ticker worker and cannot
+   be relabeled as structure recovery.
+7. Fixed fault counters and first-occurrence warnings are detached and bounded.
+8. The complete local non-external gate, changed-Python compilation,
+   `git diff --check`, living docs, graph build/check, agent state, and one
+   single-line task commit are reconciled.
+
+Implementation evidence: raw-value correlator, structural admission, mixed and
+control-only event, liveness, overflow-recovery, bridge-reason, worker-survival,
+and loud-downstream-failure tests cover the accepted contract. The complete
+local non-external gate passes 2,066 tests with 17 skipped and 11 external tests
+deselected. Changed-Python compilation and `git diff --check` pass. The
+373-file/8,929-symbol/1,671-test/209-semantic-record repository-graph
+build/check passes without parse findings, fatal errors, history-snapshot
+errors, or check mismatches.
 
 ## Stage 6.1 Scope
 

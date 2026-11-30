@@ -101,7 +101,7 @@ High-impact enums:
 - `EventStreamType`, `EventSourceChannel`
 - `EngineState`, `WebSocketEventType`, `UserFeedPhase`,
   `PublicFeedReplicaPhase`, `PublicFeedObservationType`,
-  `MarketContinuityCause`
+  `MarketContinuityCause`, `PublicTickerStructureFault`
 - `OperatorRpcMethod`, `OperatorNotificationMethod`, `OperatorOutcome`,
   `OperatorErrorReason`, `OperatorRpcErrorCode`
 
@@ -125,6 +125,26 @@ exact positive per-product counts proven by local discard. An
 `AGGREGATE_PUBLIC_FEED_BLIND_INTERVAL` carries interval count and longest
 monotonic duration but never a missing-event count.
 `PUBLIC_FEED_CONTINUITY_OBSERVER_FAILURE` is an unknown-count fail-closed cause.
+`PUBLIC_TICKER_STRUCTURE_INVALID` is also unknown-count evidence: the public
+ticker occurrence could not be assigned safely, so every configured public
+source is affected without inventing a per-product discarded-event count.
+
+## Public Ticker Structural Admission
+
+Raw JSON values remain the cross-replica occurrence identity. Before enqueue,
+the public component admits only dictionary ticker events with list `tickers`
+containers and dictionary rows whose nonempty, whitespace-exact `product_id`
+is one of the configured public sources. `PublicTickerStructureFault` provides
+fixed process-local diagnostic categories for invalid event/container/row and
+invalid or unconfigured identity evidence.
+
+Valid configured siblings retain their wire order. Any rejected sibling adds
+one unknown-count all-configured-product continuity boundary to the filtered
+event. If no row survives, an empty `tickers` control carrier delivers that
+boundary through the same bounded queue without representing a market
+snapshot. Structurally valid empty lists remain no-op evidence. This boundary
+precedes numeric admission: a structurally valid row with an unusable numeric
+field still follows the field-level sentinel policy below.
 
 ## Public Ticker Numeric Admission
 

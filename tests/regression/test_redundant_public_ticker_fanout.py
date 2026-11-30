@@ -12,6 +12,7 @@ from core.enums import ChannelType
 
 def test_replica_timestamps_do_not_defeat_payload_dedup() -> None:
     engine = PublicMarketDataComponent.__new__(PublicMarketDataComponent)
+    engine.product_ids = ("BTC-USD",)
     engine.event_queue = {ChannelType.TICKER.value: Queue(maxsize=3)}
     engine._ticker_ingress_lock = threading.Lock()
     engine._deduplicator = CrossReplicaEventCorrelator()
@@ -57,6 +58,7 @@ def test_each_identical_occurrence_survives_three_replica_fanout(
     monkeypatch,
 ) -> None:
     engine = PublicMarketDataComponent.__new__(PublicMarketDataComponent)
+    engine.product_ids = ("BTC-USD",)
     engine.event_queue = {ChannelType.TICKER.value: Queue(maxsize=6)}
     engine._ticker_ingress_lock = threading.Lock()
     engine._deduplicator = CrossReplicaEventCorrelator()

@@ -66,6 +66,9 @@ tracks the corresponding Coinbase placement.
 ### WebSocket processing and runtime safety
 
 - Redundant public ticker/heartbeat sockets with atomic fan-out deduplication.
+- Pre-queue public-ticker structural admission preserves valid configured rows
+  while malformed or unattributable structure becomes an ordered unknown-count
+  continuity reset instead of terminating the sole ticker worker.
 - Field-level finite public-ticker admission before strategy, presentation,
   adaptive-volume, and anchor effects; unusable numeric fields become explicit
   unavailable evidence without discarding valid sibling fields.

@@ -493,11 +493,13 @@ latter subsystem and cancel/re-entry distance policy are absent here.
 - `business/public_market_data.py`: instance-owned public connection fan-out,
   parsing, short-window cross-replica correlation, bounded ingress/recovery,
   aggregate blind-interval detection, typed continuity handoff, latest ticker
-  state, field-level finite numeric admission before ordered strategy/projection
+  state, pre-queue structural admission with ordered unknown-count recovery,
+  field-level finite numeric admission before ordered strategy/projection
   effects, telemetry, metrics, fixed diagnostic counters, and lifecycle
 - `business/public_event_correlator.py`: lock-protected, 250 ms
-  channel-plus-payload occurrence cohorts keyed by connection generation;
-  bounded and fail-open with detached diagnostic counters
+  channel-plus-raw-JSON occurrence cohorts keyed by connection generation,
+  including non-mapping structure faults; bounded and fail-open with detached
+  diagnostic counters
 - `business/public_feed_health.py`: fixed-size, lock-protected public replica
   generations, passive sequence/heartbeat anomaly evidence, monotonic
   age/staleness, and detached diagnostic snapshots; it has no admission,

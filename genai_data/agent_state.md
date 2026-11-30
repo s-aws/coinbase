@@ -2,6 +2,47 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for Market-Data Consistency Checklist item 3.
+- Completed implementation objective: admit public ticker envelope/event/row structure before
+  the sole ticker worker so malformed Coinbase JSON cannot terminate that
+  worker, leak an empty or unconfigured product identity into consumers, or
+  falsely advance aggregate feed continuity.
+- Approval: after the focused producer/consumer, redundant-replica
+  correlation, bounded-queue, worker-lifecycle, product-attribution,
+  continuous-condition, health, test, documentation, and repository-graph
+  review, the operator explicitly approved implementation on 2026-11-30.
+- Approved behavior: retain raw occurrence identity for correlation; admit
+  only dictionary ticker events with list containers and dictionary rows whose
+  product IDs exactly match configured public sources; preserve valid siblings
+  in order; carry unattributable structure through one typed unknown-count,
+  all-configured-product continuity boundary before surviving rows; use a
+  control-only empty-ticker carrier when no row survives; and exclude
+  structurally unusable ticker envelopes from aggregate liveness evidence.
+- Approved scope: public ticker ingress and correlator typing; enum-backed
+  structure diagnostics and continuity cause; existing boundary/bridge reason
+  projection; worker-survival, ordering, correlation, queue-recovery,
+  liveness, and diagnostic tests; living documentation; repository-graph
+  reconciliation; complete local validation; and one task-ending commit.
+- Explicit non-goals: no broad worker exception suppression, public reconnect
+  or retry change, private-feed change, numeric-admission change, crossed-quote
+  policy, product-routing/configuration change, database/schema/data mutation,
+  order/fill identity change, UI/API/CLI/protocol change, deployment,
+  bootstrap, reset, Coinbase activity, Stage 3F, modular-monolith item 9,
+  future CLI work, or Git push.
+- Accepted risk/deferral: structurally valid empty event/ticker lists remain
+  no-op evidence because the checkout has no authoritative contract proving
+  they are invalid. Unexpected downstream strategy, projection, telemetry,
+  persistence, and anchor failures remain loud rather than being converted
+  into structural recovery. Finite crossed quotes remain checklist item 4.
+- Validation: the complete local non-external gate passes 2,066 tests with 17
+  skipped and 11 external tests deselected. Changed-Python compilation,
+  `git diff --check`, living-document reconciliation, and repository-graph
+  build/check pass. The graph reports 373 files, 8,929 symbols, 1,671 indexed
+  tests, and 209 semantic records with no parse findings, fatal errors,
+  history-snapshot errors, or check mismatches.
+- Remaining checklist: finite crossed-quote policy is item 4 and is the next
+  recommended focused review. It remains separately gated; no implementation
+  is approved.
 - Workflow stage: `COMPLETE` for Market-Data Consistency Checklist item 1.
 - Completed implementation objective: public market-source identity and exact
   execution-product identity now form one explicit, restart-stable routing
@@ -42,9 +83,8 @@
   and diff check pass. Repository-graph build reports 373 files, 8,896 symbols,
   1,658 indexed tests, and 208 semantic records with no parse findings, fatal
   errors, history-snapshot errors, or check mismatches.
-- Remaining checklist: structural ticker-envelope admission and finite crossed-
-  quote policy remain items 3 and 4, separately gated. Item 3 is the recommended
-  next focused review; no implementation is approved.
+- At that closeout, structural ticker-envelope admission and finite crossed-
+  quote policy remained items 3 and 4, separately gated.
 - Completed implementation objective: finite public-ticker numeric admission
   before the first per-ticker side effect. Price, bid, ask, and 24-hour volume
   are normalized independently; unusable present values become the established
@@ -58,7 +98,7 @@
   cause or product-wide rejection. Ticker ordering, side-effect order,
   reconnect/retry behavior, persistence schema, deployment/reset, order
   identity, UI/API/protocol, and exchange behavior are unchanged.
-- Accepted deferrals: structural ticker-envelope faults, finite-but-crossed
+- Accepted deferrals at that closeout: structural ticker-envelope faults, finite-but-crossed
   quotes, historical ticker-to-trading-product warm-load key consistency,
   Stage 3F, negative-maker/rebate production behavior, the future CLI, and
   modular-monolith checklist item 9 remain separately gated.
@@ -356,7 +396,7 @@
   `python -m main` rather than introduce parallel validation, schema, or engine
   paths.
 
-## Active Workflow State
+## Completed Numeric-Admission Workflow State
 
 - Stage: `COMPLETE`.
 - Completed objective: finite public-ticker numeric admission.
@@ -374,11 +414,12 @@
   change, database/schema/data change, Coinbase request, deployment, reset,
   UI/API/protocol change, Stage 3F, negative-maker/rebate behavior, future CLI,
   modular-monolith item 9, or Git push.
-- Accepted risk: a structurally malformed ticker row or container can still
-  terminate the sole worker because attribution and continuity semantics are
-  undefined. Finite crossed quotes can still produce a negative spread and may
-  satisfy the existing spread condition. Both require separate decisions
-  rather than being hidden inside numeric admission.
+- Risk accepted at that closeout: a structurally malformed ticker row or
+  container could still terminate the sole worker because attribution and
+  continuity semantics were undefined. Finite crossed quotes could still
+  produce a negative spread and satisfy the existing spread condition. Both
+  required separate decisions rather than being hidden inside numeric
+  admission.
 - Approval: the operator approved the complete focused implementation plan on
   2026-11-30. Tests, living documentation, repository-graph reconciliation,
   checklist state, and the task-ending commit are included.
@@ -388,7 +429,7 @@
   focused finite-admission coverage, and repository-graph build/check pass.
   The graph reports 373 files, 8,844 symbols, 1,647 indexed tests, and 208
   semantic records with no findings or mismatches.
-- Later authorization: none. Product-key consistency, structural ticker
+- Later authorization at that closeout: none. Product-key consistency, structural ticker
   envelopes, crossed-quote coherence, Stage 3F, negative-maker/rebate behavior,
   the future CLI, and modular-monolith checklist item 9 remain separately
   gated.
@@ -603,10 +644,10 @@ work into a parallel operator CLI implementation.
    finite field-level admission boundary before strategy or presentation
    effects. Invalid present fields become the established zero/unavailable
    sentinel without discarding valid siblings or inventing a continuity cause.
-3. `PENDING`: a non-dictionary ticker row, malformed `tickers` container, or
-   missing/unassignable product identity can still terminate the sole ticker
-   worker. Review attribution, worker-survival, and strategy-continuity policy
-   together before changing structural admission.
+3. `COMPLETE`: ticker envelope/event/row structure is admitted before the sole
+   worker; valid configured siblings are preserved; and unattributable
+   structure is carried as ordered unknown-count continuity evidence without
+   suppressing unexpected downstream failures.
 4. `PENDING`: finite crossed quotes can produce a negative spread and satisfy
    the current maximum-spread condition. Decide whether to reject, normalize,
    mark unknown, or preserve that evidence before adding quote-coherence logic.

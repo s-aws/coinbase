@@ -1083,6 +1083,14 @@ class StealthOrderBridge:
                 "public-feed continuity observation failed; missing event "
                 "count unknown"
             )
+        if (
+            MarketContinuityCause.PUBLIC_TICKER_STRUCTURE_INVALID
+            in boundary.causes
+        ):
+            details.append(
+                "public ticker structure was unattributable; missing event "
+                "count unknown"
+            )
         if not details:
             details.append(
                 "continuity unprovable: "

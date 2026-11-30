@@ -20,6 +20,7 @@ from core.enums import (
 
 def _bare_ingress_engine(*, queue_size: int) -> PublicMarketDataComponent:
     engine = PublicMarketDataComponent.__new__(PublicMarketDataComponent)
+    engine.product_ids = ("BTC-USD", "ETH-USD", "SOL-USD")
     engine.event_queue = {
         ChannelType.TICKER.value: Queue(maxsize=queue_size),
     }
@@ -287,6 +288,38 @@ def test_ticker_overflow_preserves_pending_unknown_feed_boundary() -> None:
     assert boundary.max_aggregate_blind_seconds == 4.25
     assert engine._pending_market_continuity_boundary is None
     retained = ticker_queue.get_nowait()
+    assert retained[
+        market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY
+    ] is boundary
+
+
+def test_ticker_overflow_preserves_structure_boundary_without_fake_count() -> None:
+    engine = _bare_ingress_engine(queue_size=1)
+    ticker_queue = engine.event_queue[ChannelType.TICKER.value]
+    ticker_queue.put_nowait(_ticker_event("BTC-USD", "1"))
+    control_event = {
+        "tickers": [],
+        market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY: (
+            MarketContinuityBoundary.invalid_ticker_structure(
+                engine.product_ids
+            )
+        ),
+    }
+
+    discarded_count, boundary = engine._enqueue_ticker_event_with_recovery(
+        ChannelType.TICKER.value,
+        control_event,
+    )
+
+    assert discarded_count == 1
+    assert boundary is not None
+    assert boundary.causes == (
+        MarketContinuityCause.PUBLIC_TICKER_STRUCTURE_INVALID,
+        MarketContinuityCause.PUBLIC_TICKER_QUEUE_LOSS,
+    )
+    assert boundary.discarded_event_counts == (("BTC-USD", 1),)
+    retained = ticker_queue.get_nowait()
+    assert retained is control_event
     assert retained[
         market_data_module._MARKET_CONTINUITY_BOUNDARY_KEY
     ] is boundary

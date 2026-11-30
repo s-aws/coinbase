@@ -248,6 +248,13 @@ it adds no market-data-to-execution import. Field admission remains owned by
 `PublicMarketDataComponent`, while the bridge and fee manager defend their
 existing direct compatibility boundaries without adding a capability.
 
+The public-ticker structural-admission amendment also preserves that direction.
+`PublicMarketDataComponent` owns raw correlation, structure filtering, and the
+existing typed continuity handoff. The shared enum and immutable boundary stay
+in `core`; the bridge consumes the same capability it already required. No
+reverse import, cycle, constructor capability, or parallel recovery owner is
+added.
+
 These directions describe the target modular monolith. Reverse-edge debt uses
 exact entries rather than broad package exemptions. Items 4 through 8 have
 retired their forbidden edges and retain empty groups in the machine contract

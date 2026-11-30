@@ -55,6 +55,8 @@ test cases unless the user explicitly requests them.
   translation
 - fixed-size public-replica generations, sequence/heartbeat anomalies, and
   monotonic staleness without admission authority
+- raw-value public occurrence correlation, pre-queue ticker structure
+  admission, unknown-count boundary construction/merge, and queue preservation
 - condition evaluators and stealth manager helpers
 
 ### Integration coverage highlights
@@ -100,6 +102,9 @@ test cases unless the user explicitly requests them.
   cleanup
 - stable public replica IDs, per-open baseline reset, passive gap evidence, and
   unchanged ticker admission
+- malformed public ticker envelope/event/row survival, configured-product
+  allowlisting, valid-sibling ordering, all-product continuity reset,
+  unusable-envelope liveness exclusion, and loud downstream failures
 - cross-source drift routing and authoritative execution reconciliation
 - DB cursor thread-safety guarantees
 - DB production-guard behavior for pytest and direct test-shaped scripts

@@ -89,7 +89,7 @@ class CrossReplicaEventCorrelator:
         return replica_id, generation
 
     @staticmethod
-    def _hash_event(channel: str, event: dict) -> str:
+    def _hash_event(channel: str, event: Any) -> str:
         normalized = json.dumps(
             [channel, event],
             sort_keys=True,
@@ -108,7 +108,7 @@ class CrossReplicaEventCorrelator:
         self,
         *,
         channel: str,
-        event: dict,
+        event: Any,
         replica_id: Optional[int],
         generation: Optional[int],
         observed_monotonic: float,

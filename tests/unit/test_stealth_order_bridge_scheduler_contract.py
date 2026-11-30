@@ -593,6 +593,20 @@ def test_unknown_count_feed_boundary_resets_all_continuous_products_only() -> No
     scheduler.stop()
 
 
+def test_ticker_structure_boundary_reason_preserves_unknown_count() -> None:
+    boundary = MarketContinuityBoundary.invalid_ticker_structure(
+        ("CONTRACT-A", "CONTRACT-B")
+    )
+
+    reason = bridge_module.StealthOrderBridge._market_continuity_reason(
+        boundary,
+        "CONTRACT-A",
+    )
+
+    assert "ticker structure was unattributable" in reason
+    assert "missing event count unknown" in reason
+
+
 def test_root_creation_stays_serialized_through_created_publication() -> None:
     manager = FakeStealthManager()
     bridge, scheduler = _new_bridge(manager)
