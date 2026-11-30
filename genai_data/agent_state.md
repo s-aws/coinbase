@@ -3,6 +3,47 @@
 ## Status
 
 - Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
+  Stage 9.4 process-boundary reassessment and architecture closeout only.
+- Completed documentation objective: record the reviewed decision to retain
+  one modular-monolith runtime process because no candidate currently has both
+  a justified operational need and the complete cross-process failure,
+  replay, health, supervision, and security contracts required for safe
+  extraction.
+- Approval: after a focused review of composition, startup/shutdown,
+  transactional lifecycle delivery, public market-data callbacks, operator
+  command replay semantics, reconciliation routing, deployment ownership,
+  database concurrency, tests, documentation, and repository-graph evidence,
+  the operator explicitly approved the Stage 9.4 documentation closeout on
+  2026-11-30.
+- Completed scope: one durable process-boundary reassessment design spec;
+  living architecture, dependency, checklist, and design-index reconciliation;
+  correction of the obsolete synchronous lifecycle-audit statement;
+  repository-graph evidence; the complete local validation gate; and one
+  task-ending commit.
+- Explicit non-goals: no process or service extraction, new entrypoint,
+  broker, IPC or network protocol, database/schema/data change, dedicated
+  database connection, runtime/deployment/bootstrap/reset behavior change,
+  authentication, CLI/UI implementation, operator method change, delivered-
+  outbox purge, secondary reveal-history durability, Coinbase activity, live
+  database mutation, or Git push.
+- Accepted decision: the lifecycle dispatcher is the first future extraction
+  candidate because its PostgreSQL lease and idempotent projection boundary is
+  durable, but its startup proof, worker liveness, requeue wake-up, deployment
+  supervision, and multi-process locking contract are not independent today.
+  Public market data, the operator gateway, reconciliation, strategy
+  evaluation, authenticated ingestion, and authoritative order lifecycle are
+  less ready. Reconsider extraction only for measured contention, delivery
+  lag, resource pressure, an independent availability or trust requirement,
+  or justified independent scaling/release cadence.
+- Completion evidence: the design spec, living architecture, dependency
+  contract, checklist, stale lifecycle statement, design index, and repository
+  graph are reconciled without runtime changes. The complete local
+  non-external gate passes 2,121 tests with 17 skipped and 11 external tests
+  deselected. `git diff --check` and repository-graph build/check pass. The
+  graph records 378 files, 9,217 symbols, 1,703 indexed tests, and 221 semantic
+  records with no parse findings, fatal errors, history-snapshot errors, or
+  mismatches.
+- Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
   Stage 9.3A only.
 - Completed implementation objective: preserve delivered lifecycle history and
   eligible snapshots through ordinary guarded stealth cleanup without changing
@@ -196,9 +237,10 @@
   build/check pass. The graph reports 376 files, 9,040 symbols, 1,693 indexed
   tests, and 213 semantic records with no parse findings, fatal errors,
   history-snapshot errors, or check mismatches.
-- Superseded boundary note: Stages 9.2B, 9.2D, and 9.2C were later approved and
-  completed as recorded above. Stage 9.3 retention/operations work and Stage
-  9.4 process-boundary reassessment remain separately gated.
+- Superseded boundary note: Stages 9.2B, 9.2D, 9.2C, and 9.3A were later
+  approved and completed as recorded above. Delivered-row purge and permanent
+  event-identity deduplication remain deferred. The Stage 9.4 no-split
+  reassessment and architecture closeout is complete as recorded above.
 - Workflow stage: `COMPLETE` for Market-Data Consistency Checklist item 4.
 - Completed implementation objective: prevent a finite crossed public quote (`best_bid >
   best_ask`) from becoming a negative spread, satisfying a maximum-spread
@@ -693,12 +735,12 @@
 
 ## Modular Monolith Boundary Checklist
 
-Items 1 through 9 are complete through the approved Stage 9.2C boundary; Stage
-9.3 retention/operations work and Stage 9.4 process-boundary reassessment remain
-separately deferred. The incomplete partial-fill strategy and
-synthetic execution-progress model are retired. Public-feed observation Stage
-6.3A, occurrence-correlation Stage 6.3B, and aggregate-continuity Stage 6.3C
-are complete and validated.
+Items 1 through 9 are complete through the approved Stage 9.4 boundary. The
+reassessment retains one modular-monolith process; delivered-row purge and
+permanent event-identity deduplication remain separately deferred. The
+incomplete partial-fill strategy and synthetic execution-progress model are
+retired. Public-feed observation Stage 6.3A, occurrence-correlation Stage 6.3B,
+and aggregate-continuity Stage 6.3C are complete and validated.
 
 1. Remove the abandoned `StateManager` and generic repository implementation:
    complete and validated; canonical product-type coverage is retained.
@@ -849,13 +891,18 @@ are complete and validated.
    their absence is frozen in regression and the retained List Fills history
    names authoritative execution reconciliation. Complete and validated.
 9. Reassess process boundaries and durable messaging only after the in-process
-   contracts and failure semantics are stable: complete through Stage 9.3A.
-   Placement-attempt recovery, the immutable outbox, bounded delivery,
-   idempotent projection, exact requeue, and every current lifecycle producer
-   now form one atomic per-`client_order_id` path. The synchronous producer is
-   retired, and ordinary cleanup retains delivered lifecycle history and
-   snapshots. Delivered-row purge/deduplication and any process split remain
-   deferred to separately gated later Stage 9.3 work and Stage 9.4.
+   contracts and failure semantics are stable: complete and validated through
+   the approved Stage 9.4 architecture closeout. Placement-attempt recovery,
+   the immutable outbox, bounded delivery, idempotent projection, exact
+   requeue, and every current
+   lifecycle producer form one atomic per-`client_order_id` path. The
+   synchronous producer is retired, ordinary cleanup retains delivered
+   lifecycle history and snapshots, and the reviewed decision keeps every
+   component in one modular-monolith process. The lifecycle dispatcher is the
+   first future extraction candidate, but no measured need justifies the
+   missing supervision, liveness, deployment, and multi-process locking
+   contracts. Delivered-row purge/deduplication remains separately deferred;
+   any future split starts a new focused objective.
 
 ### Pending Operator-Toolbox Safety Checklist
 
@@ -1309,9 +1356,11 @@ remain unsupported operational races.
 
 ## Durable Architecture Recommendation
 
-Status: operator-approved architectural direction, not an active implementation
-objective. Future work still requires explicit operator approval and must preserve
-the existing lifecycle and identifier invariants.
+Status: operator-approved architectural direction with Stage 9.4 documentation
+closeout complete. Future extraction still requires a new investigation and
+explicit implementation approval and must preserve the existing lifecycle and
+identifier invariants. See
+`design_specs/PROCESS_BOUNDARY_REASSESSMENT.md`.
 
 1. Evolve the current process into a modular monolith before creating networked
    microservices. Each component must have one instance-owned state boundary,
@@ -1322,24 +1371,28 @@ the existing lifecycle and identifier invariants.
    trading policy and lifecycle mutation.
 3. Use `client_order_id` as the internal partitioning, FIFO-ordering, and
    idempotency key. Use exchange `order_id` only at exchange-facing boundaries.
-4. Extract deployment units only after their in-process interfaces and failure
-   semantics are stable. Preferred candidates, in order, are:
-   - public market-data ingestion;
-   - dashboard publication and the operator UI gateway;
-   - reconciliation and historical auditing;
-   - strategy evaluation workers partitioned by product;
-   - authenticated user-feed processing only after durable ordered messaging is
-     available.
+4. Extract a deployment unit only after a measured contention, delivery-lag,
+   resource, availability, trust-zone, independent-scaling, or release-cadence
+   requirement justifies it. The lifecycle dispatcher is the first future
+   candidate because its PostgreSQL handoff is durable. Public market data must
+   first replace its synchronous strategy sink with an ordered loss-aware
+   transport; an operator gateway must first gain authentication and durable
+   command replay; reconciliation must first gain a durable repair-command
+   handoff. Strategy evaluation and authenticated user-feed processing remain
+   later candidates only after durable ordered messaging is available.
 5. Initially keep order placement/cancellation, parent-child lifecycle, fill
    accounting, stealth lifecycle truth, and their transactional database writes
    together under one authoritative owner. Splitting these prematurely creates
    duplicate-order and distributed-consistency risk.
-6. Before any process split, provide a durable event bus or transactional outbox,
-   bounded consumers, dead-letter handling, replay-safe/idempotent handlers,
-   per-`client_order_id` ordering, queue-depth/health telemetry, and one declared
-   owner for every state mutation. Stealth lifecycle audit transitions are an
-   explicit durability consumer; their current synchronous fail-soft callback
-   path is accepted only as the interim best-effort implementation.
+6. Before any process split, provide a durable or replay-safe transport,
+   bounded consumers, backpressure, dead-letter or quarantine handling,
+   idempotent handlers, per-`client_order_id` ordering, independently observable
+   readiness/liveness, supervision, and one declared owner for every state
+   mutation. Stealth lifecycle transitions now use atomic outbox production and
+   leased idempotent delivery; they no longer use the retired synchronous
+   fail-soft producer. A separate lifecycle worker would still require durable
+   worker health, deployment ownership, exact requeue signaling, and tested
+   multi-process database-lock behavior.
 7. Prefer multiple processes or systems for independent scaling; Python threads
    remain suitable for I/O concurrency but are not the primary answer to
    CPU-bound scaling.

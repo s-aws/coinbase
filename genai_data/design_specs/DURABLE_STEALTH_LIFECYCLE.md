@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Durable lifecycle direction, quarantine recovery, and Stages 9.2A, 9.2B, 9.2D, and 9.2C implementation approved on 2026-11-30 |
+| Operator approval | Durable lifecycle direction, quarantine recovery, Stages 9.2A, 9.2B, 9.2D, 9.2C, and 9.3A implementation, plus the separate Stage 9.4 no-split decision approved on 2026-11-30 |
 | Checklist or objective | Modular-monolith checklist item 9 |
 | Last evidence review | 2026-11-30 lifecycle producer, transaction, projection, retention, deployment, test, documentation, and dependency review |
-| Completed implementation | Stages 9.2A placement recovery, 9.2B transition/outbox foundation, 9.2D delivery, and 9.2C atomic producer cutover |
+| Completed implementation | Stages 9.2A placement recovery, 9.2B transition/outbox foundation, 9.2D delivery, 9.2C atomic producer cutover, and 9.3A cleanup-safe projection retention |
 
 ## Problem
 
@@ -276,8 +276,11 @@ terminal operational stealth state.
 
 Delivered-row purge, permanent event-identity deduplication, historical
 backfill, a general repair command, new UI/API/CLI audit workflows, and process
-splitting remain separately gated. Stage 9.4 may reassess whether any process
-split is justified.
+splitting remain separately gated. The separately approved Stage 9.4
+reassessment retains the current in-process dispatcher and names it only as the
+first future extraction candidate; see
+`PROCESS_BOUNDARY_REASSESSMENT.md`. That decision changes no producer,
+delivery, retention, or operator behavior.
 
 ## Acceptance Evidence
 

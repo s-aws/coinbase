@@ -988,6 +988,42 @@ Current scope is intentionally narrow and fail-soft:
 - consumers treat missing intel as no-signal fallback
 - no supported operator client currently consumes these libraries
 
+## Process Boundary Decision
+
+Stage 9.4 retains one modular-monolith runtime process. Narrow in-process
+interfaces, instance-owned state, and the durable lifecycle outbox make future
+deployment extraction reviewable, but they do not establish an operational
+need or a complete cross-process contract. The current deployment still has
+one composition root, one startup/drain authority, and one supervised
+`python -m main` child.
+
+The lifecycle dispatcher is the first future extraction candidate because its
+PostgreSQL leases, per-`client_order_id` ordering, retry/quarantine path, and
+idempotent projection transaction already provide a durable handoff. It remains
+in-process because worker liveness, readiness, exact-requeue wake-up,
+supervision, health aggregation, and multi-process database-lock behavior are
+not independent contracts today, and no measured load requires the extra
+deployment unit. A dedicated database connection is a smaller future response
+if serialized cursor contention is the first demonstrated problem.
+
+Public market data is not process-ready despite its component boundary: its
+ordered ticker worker synchronously calls strategy, continuity, anchor,
+projection, fee-signal, telemetry, and metrics consumers. The operator gateway
+also remains in-process because request IDs are correlation-only and the
+supported surface is unauthenticated loopback; remote retry would require
+durable command identity and authentication. Reconciliation participates in
+startup readiness and direct repair routing. Authenticated ingestion, strategy
+evaluation, order placement/cancellation, fill effects, and canonical order
+lifecycle remain together under the authoritative execution owner.
+
+Reconsider extraction only for measured contention, delivery lag, resource
+pressure, an independent availability or trust-zone requirement, or justified
+independent scaling or release cadence. Any future split must separately prove
+bounded transport/backpressure, replay safety, liveness and supervision,
+failure recovery, per-`client_order_id` ordering, database concurrency,
+deployment rollback, and security. See
+`design_specs/PROCESS_BOUNDARY_REASSESSMENT.md`.
+
 ## Known implementation boundaries
 
 - A pre-reveal intentional stop persists the stealth row but still leaves the

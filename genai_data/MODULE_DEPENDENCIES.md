@@ -219,6 +219,18 @@ constructor edges, and legacy independent lifecycle writer methods are
 removed. Delivery remains an in-process business component over its narrow
 port, so the cutover adds no reverse import or process boundary.
 
+Stage 9.4 reassesses deployment boundaries without changing this dependency
+graph. The project retains one modular-monolith process: zero reverse imports
+and narrow ports make future extraction inspectable, but do not prove
+cross-process ordering, replay, liveness, supervision, database concurrency,
+security, or operational need. The lifecycle dispatcher is the first future
+candidate because PostgreSQL already owns its durable handoff; public market
+data, the operator gateway, reconciliation, authenticated ingestion, strategy
+evaluation, and authoritative trading owners retain synchronous or
+transactional in-process contracts. A measured trigger and a separately
+approved cross-process contract are required before any deployment-unit
+extraction. See `design_specs/PROCESS_BOUNDARY_REASSESSMENT.md`.
+
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It
 owns JSON-RPC framing plus committed inbound param, method-correlated outbound
 result, and notification schemas. Lifecycle, persistence, exchange, and
