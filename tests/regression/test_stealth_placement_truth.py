@@ -41,6 +41,7 @@ def _manager(*, rest_client=None, persistence=None):
     return StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
         rest_client=rest_client,
         product_metadata_reader=_PRODUCT_METADATA.get,
@@ -459,6 +460,35 @@ def test_post_only_ladder_uses_one_flat_child_row_per_attempt(
     assert manager._placed_order_index[attempt_ids[-1]] is order
     assert len(post_calls) == 1
     assert lifecycle[-1][0] is StealthLifecycleEvent.REVEAL_SUCCEEDED
+
+
+@pytest.mark.regression
+def test_placement_admission_failure_prevents_coinbase_request(
+    five_tick_product,
+    monkeypatch,
+):
+    manager, sid, order, post_calls, _, _ = _manager_for_reveal(
+        five_tick_product,
+        lambda _kwargs: pytest.fail(
+            "Coinbase REST must not run after placement admission failure"
+        ),
+        monkeypatch,
+    )
+    monkeypatch.setattr(
+        manager._stealth_placement_persistence,
+        "prepare_stealth_placement_attempt",
+        lambda _intent: (_ for _ in ()).throw(
+            RuntimeError("journal unavailable")
+        ),
+    )
+
+    result = manager.reveal_order_slice(sid)
+
+    assert result is None
+    assert order["status"] == StealthOrderStatus.TRIGGERED.value
+    assert order["revealed_size"] == 0.0
+    assert order["remaining_size"] == 5.0
+    assert post_calls == []
 
 
 @pytest.mark.regression

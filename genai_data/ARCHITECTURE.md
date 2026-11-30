@@ -824,6 +824,7 @@ Canonical required-table definitions live in `database/order.py`:
 - `order_parent`
 - `terminal_follow_up_decisions`
 - `stealth_orders`
+- `stealth_placement_attempts`
 - `stealth_order_snapshots`
 - `stealth_order_reveal_history`
 - `stealth_order_lifecycle_history`
@@ -834,7 +835,7 @@ Canonical required-table definitions live in `database/order.py`:
 - `order_execution_state`
 - `order_observation_audit`
 
-The canonical set contains 12 required tables. The retired parallel
+The canonical set contains 13 required tables. The retired parallel
 `ConditionalExecutionWrapper` and its exclusive `conditional_orders` table are
 not part of the managed stealth reveal-condition lifecycle.
 

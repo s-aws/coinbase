@@ -2,6 +2,45 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
+  Stage 9.2A only.
+- Completed implementation objective: make every stealth exchange-placement
+  attempt durably identifiable before REST submission, reject placement when
+  its local parent/attempt transaction cannot commit, persist classified
+  accepted/rejected/indeterminate/aborted outcomes, and recover unresolved
+  attempts from complete authenticated order-history evidence without blind
+  resubmission.
+- Approval: after the focused lifecycle producer, placement, schema,
+  reconciliation, retention, deployment, test, and dependency review, the
+  operator explicitly approved implementation of Stage 9.2A only on
+  2026-11-30.
+- Approved scope: one canonical `stealth_placement_attempts` journal; enum- and
+  model-backed attempt identity/state; atomic placement-parent plus prepared-
+  attempt admission for ordinary reveal, post-only retry, and revealed move;
+  strict outcome persistence; startup recovery using fully paginated Coinbase
+  order evidence; fail-closed pause/quarantine on absent, incomplete, or
+  contradictory evidence; canonical schema/bootstrap/reset/deployment
+  reconciliation; full tests; living documentation; repository graph; and one
+  task-ending commit.
+- Explicit non-goals: no lifecycle outbox table or dispatcher, lifecycle-hook
+  cutover, lifecycle projection/FK retention change, new lifecycle event,
+  best-effort placement/fill/WebSocket hook change, manual requeue command,
+  operator protocol/UI change, process split, deployment, reset execution,
+  live database mutation outside the test harness, Coinbase activity, Git
+  push, Stage 9.2B+, Stage 3F, negative-maker behavior, or future CLI work.
+- Accepted failure contract: a prepared attempt is treated as potentially sent
+  after a crash; recovery never resubmits it. Complete matching exchange
+  evidence may finalize acceptance. Missing, incomplete, duplicate, or
+  contradictory evidence retains/quarantines the attempt and prevents strategy
+  activation rather than inventing rejection or acceptance.
+- Validation: the complete local non-external gate passes 2,100 tests with 17
+  skipped and 11 external tests deselected. Changed-Python compilation,
+  `git diff --check`, living-document reconciliation, and repository-graph
+  build/check pass. The graph reports 376 files, 9,040 symbols, 1,693 indexed
+  tests, and 213 semantic records with no parse findings, fatal errors,
+  history-snapshot errors, or check mismatches.
+- Remaining boundary: Stage 9.2B and every later lifecycle-outbox or delivery
+  stage remain separately gated, unapproved, and unimplemented.
 - Workflow stage: `COMPLETE` for Market-Data Consistency Checklist item 4.
 - Completed implementation objective: prevent a finite crossed public quote (`best_bid >
   best_ask`) from becoming a negative spread, satisfying a maximum-spread

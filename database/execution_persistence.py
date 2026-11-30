@@ -12,7 +12,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from core.enums import OrderSide, TerminalFollowUpDecision
+from core.enums import OrderPlacementOutcome, OrderSide, TerminalFollowUpDecision
 from core.exceptions import DatabaseTransactionError
 from core.models import (
     AuthoritativeExecutionSummary,
@@ -24,6 +24,11 @@ from core.models import (
     ManualMoveCommitResult,
     OrderExecutionObservation,
     ReconciliationPassCommit,
+    StealthAcceptedPlacementState,
+    StealthPlacementAdmission,
+    StealthPlacementAttempt,
+    StealthPlacementAttemptIntent,
+    StealthPlacementFinalization,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -742,6 +747,76 @@ class DatabaseOrderPersistenceAdapter:
             product_id=product_id,
             side=side,
             intended_size=intended_size,
+            db_client=self._db_client,
+        )
+
+    def prepare_stealth_placement_attempt(
+        self,
+        intent: StealthPlacementAttemptIntent,
+    ) -> StealthPlacementAdmission:
+        return order_db.prepare_stealth_placement_attempt(
+            intent,
+            db_client=self._db_client,
+        )
+
+    def finalize_stealth_placement_attempt(
+        self,
+        *,
+        placement_client_order_id: str,
+        outcome: OrderPlacementOutcome,
+        exchange_order_id: Optional[str],
+        failure_reason: Optional[str],
+        accepted_state: Optional[StealthAcceptedPlacementState] = None,
+    ) -> StealthPlacementFinalization:
+        return order_db.finalize_stealth_placement_attempt(
+            placement_client_order_id=placement_client_order_id,
+            outcome=outcome,
+            exchange_order_id=exchange_order_id,
+            failure_reason=failure_reason,
+            accepted_state=accepted_state,
+            db_client=self._db_client,
+        )
+
+    def abort_stealth_placement_attempt(
+        self,
+        *,
+        placement_client_order_id: str,
+        failure_reason: str,
+    ) -> StealthPlacementFinalization:
+        return order_db.abort_stealth_placement_attempt(
+            placement_client_order_id=placement_client_order_id,
+            failure_reason=failure_reason,
+            db_client=self._db_client,
+        )
+
+    def list_unresolved_stealth_placement_attempts(
+        self,
+    ) -> Sequence[StealthPlacementAttempt]:
+        return order_db.list_unresolved_stealth_placement_attempts(
+            db_client=self._db_client,
+        )
+
+    def quarantine_stealth_placement_attempt(
+        self,
+        *,
+        placement_client_order_id: str,
+        failure_reason: str,
+    ) -> StealthPlacementFinalization:
+        return order_db.quarantine_stealth_placement_attempt(
+            placement_client_order_id=placement_client_order_id,
+            failure_reason=failure_reason,
+            db_client=self._db_client,
+        )
+
+    def recover_accepted_stealth_placement_attempt(
+        self,
+        *,
+        placement_client_order_id: str,
+        exchange_order_id: str,
+    ) -> StealthPlacementFinalization:
+        return order_db.recover_accepted_stealth_placement_attempt(
+            placement_client_order_id=placement_client_order_id,
+            exchange_order_id=exchange_order_id,
             db_client=self._db_client,
         )
 

@@ -5,7 +5,7 @@ Background (2026-05-01 production incident)
 ============================================
 
 The first deploy of the post-only retry loop generated a fresh COID
-on every POST_ONLY rejection but left the order_parent pre-insert
+on every POST_ONLY rejection but left the order_parent admission
 OUTSIDE the retry loop. The pre-insert ran once with the original
 COID; when the original COID equalled ``stealth_order_id`` (the
 no-reprice policy path) the pre-insert was skipped entirely.
@@ -24,11 +24,12 @@ stealth chain root. Concretely (from production logs):
 Contract under test
 ====================
 
-1. The pre-insert helper ``_pre_insert_placement_row`` exists and is
-   called from inside the retry loop, not before it.
-2. Each retry attempt with a fresh COID gets its own pre-insert.
-3. POST_ONLY rejections mark the rejected COID's pre-inserted row
-   FAILED so the audit trail reflects what happened on the exchange.
+1. The durable admission helper exists and is called from inside the retry
+   loop, before REST.
+2. Each retry attempt with a fresh COID gets one atomic parent+journal
+   admission.
+3. POST_ONLY rejections finalize that same attempt durably, atomically marking
+   its placement parent failed.
 4. The success log reports the ACTUAL submitted price (post-retry),
    not the stale ``reveal_plan.submitted_limit_price``.
 """
@@ -52,17 +53,14 @@ _STEALTH_MANAGER_SRC = (
 
 
 @pytest.mark.regression
-def test_pre_insert_helper_exists():
-    """The per-attempt pre-insert helper must exist; without it the
-    retry loop can't re-link a fresh COID to the chain root."""
-    assert "def _pre_insert_placement_row" in _STEALTH_MANAGER_SRC
+def test_atomic_admission_helper_exists():
+    """A per-attempt durable admission boundary must own pre-REST writes."""
+    assert "def _prepare_durable_placement_attempt" in _STEALTH_MANAGER_SRC
 
 
 @pytest.mark.regression
-def test_pre_insert_called_from_inside_retry_loop():
-    """The pre-insert must be invoked INSIDE the retry loop, before
-    each REST call. A pre-insert outside the loop only covers the
-    first attempt's COID and orphans every retry COID."""
+def test_atomic_admission_called_from_inside_retry_loop():
+    """Admission must run inside the loop before each attempt's REST call."""
     # Find the retry loop.
     loop_marker = "for attempt_num in range(1, max_attempts + 1):"
     assert loop_marker in _STEALTH_MANAGER_SRC, (
@@ -72,21 +70,18 @@ def test_pre_insert_called_from_inside_retry_loop():
     # Find the next REST call after the loop start.
     rest_call_marker = "rest_client.place_limit_order("
     rest_idx = _STEALTH_MANAGER_SRC.index(rest_call_marker, loop_start)
-    # The pre-insert call must appear between loop start and REST call.
+    # Atomic parent+journal admission must appear before REST.
     body = _STEALTH_MANAGER_SRC[loop_start:rest_idx]
-    assert "_pre_insert_placement_row(attempt_coid, attempt_price)" in body, (
-        "Pre-insert must run BEFORE the place_limit_order call inside "
-        "the retry loop. Otherwise a retry's fresh COID has no "
-        "chain-linked row when the WS handler arrives, and the "
-        "placement is orphaned as a root in order_parent."
+    assert "self._prepare_durable_placement_attempt(" in body, (
+        "Atomic admission must run before place_limit_order inside the retry "
+        "loop or a retry can reach Coinbase without durable ownership."
     )
+    assert "placement_client_order_id=attempt_coid" in body
 
 
 @pytest.mark.regression
-def test_rejected_attempt_marked_failed():
-    """When a POST_ONLY rejection arrives, the pre-inserted row for
-    that COID must be marked FAILED so the audit trail does not show
-    a phantom PENDING row for an order that never made the exchange."""
+def test_rejected_attempt_is_durably_finalized():
+    """A rejection must finalize the same journal/parent transaction."""
     loop_start = _STEALTH_MANAGER_SRC.index(
         "for attempt_num in range(1, max_attempts + 1):"
     )
@@ -95,8 +90,9 @@ def test_rejected_attempt_marked_failed():
         loop_start,
     )
     loop_body = _STEALTH_MANAGER_SRC[loop_start:loop_end]
-    assert "self._mark_placement_parent_failed(" in loop_body
-    assert "attempt_coid," in loop_body
+    assert "self._finalize_durable_placement_attempt(" in loop_body
+    assert "placement_client_order_id=attempt_coid" in loop_body
+    assert "outcome=classification.outcome" in loop_body
 
 
 @pytest.mark.regression
@@ -119,9 +115,8 @@ def test_success_log_uses_actual_submitted_price_not_plan():
 
 
 @pytest.mark.regression
-def test_pre_insert_and_rejection_status_use_the_same_attempt_coid():
-    """Each retry's audit row and terminal rejection update must share
-    the exact client_order_id sent to REST."""
+def test_admission_and_finalization_use_the_same_attempt_coid():
+    """Admission, REST, and outcome finalization share one internal ID."""
     loop_start = _STEALTH_MANAGER_SRC.index(
         "for attempt_num in range(1, max_attempts + 1):"
     )
@@ -130,6 +125,6 @@ def test_pre_insert_and_rejection_status_use_the_same_attempt_coid():
         loop_start,
     )
     loop_body = _STEALTH_MANAGER_SRC[loop_start:loop_end]
-    assert "_pre_insert_placement_row(attempt_coid, attempt_price)" in loop_body
+    assert "placement_client_order_id=attempt_coid" in loop_body
     assert "client_order_id=attempt_coid" in loop_body
-    assert "self._mark_placement_parent_failed(\n                attempt_coid" in loop_body
+    assert loop_body.count("placement_client_order_id=attempt_coid") >= 2

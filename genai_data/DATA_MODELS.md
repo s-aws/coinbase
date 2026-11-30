@@ -244,7 +244,7 @@ Primary mutable structures:
 `database/order.py` owns the canonical table definitions and forward
 migrations. `database/schema.py` owns the single ordered additive bootstrap:
 `SCHEMA_INITIALIZERS` defines dependency order and `REQUIRED_TABLES` exposes
-the 12-table required trading set; `verify_database_schema()` confirms it exists,
+the 13-table required trading set; `verify_database_schema()` confirms it exists,
 and `verify_fresh_runtime_database()` rejects unknown public tables or existing
 trading rows. Foreground deployment enters through `scripts/deploy_runtime.sh`,
 which composes the database-only `scripts/bootstrap_runtime_database.sh`; test
@@ -290,6 +290,22 @@ An accepted Hotpoint placement inserts its root and matching
 `order_execution_state` row in one transaction. The root has no parent,
 disables replication, and carries Hotpoint provenance. A failure in either
 write leaves neither row.
+
+### `stealth_placement_attempts`
+
+Non-cascading placement-attempt journal for reveal, post-only retry, and
+move-revealed submissions. A `PREPARED` row and its placement `order_parent`
+are committed atomically before REST. Accepted finalization atomically records
+the Coinbase `order_id`, execution identity, and accepted stealth state.
+`PREPARED`, `INDETERMINATE`, and `QUARANTINED` rows are inspected through fully
+paginated Coinbase List Orders history before stealth hydration. Guarded
+stealth cleanup retains this evidence; the full operator reset erases it.
+
+Its immutable intent fields include attempt kind, placement and logical/root
+`client_order_id` values, product, side, size, price, post-only flag, target,
+replacement limit, and context. Mutable recovery evidence is limited to the
+typed attempt status, exchange `order_id`, bounded failure reason, recovery
+count, and timestamps.
 
 ### `terminal_follow_up_decisions`
 

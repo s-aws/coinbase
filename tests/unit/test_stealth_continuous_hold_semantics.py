@@ -36,6 +36,7 @@ def _build_manager(condition_type: str, *, hold_seconds: float) -> StealthOrderM
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
         log_callback=Mock(),
     )
@@ -690,6 +691,7 @@ def test_fixed_time_delay_ignores_future_exchange_event_time() -> None:
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
         log_callback=Mock(),
     )
@@ -746,6 +748,7 @@ def test_fixed_time_confirmation_uses_host_time_not_exchange_time() -> None:
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
         log_callback=Mock(),
     )

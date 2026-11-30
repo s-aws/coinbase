@@ -21,6 +21,7 @@ from business.market_metrics import (
 )
 from business.market_tick_recorder import MarketTickRecorder
 from business.public_market_data import PublicMarketDataComponent
+from business.stealth_placement_recovery import StealthPlacementRecovery
 from configuration import (
     ProductConfiguration,
     RuntimeSettings,
@@ -100,6 +101,7 @@ class ApplicationRuntime:
     orderbook: OrderBook
     stealth_manager: StealthOrderManager
     stealth_bridge: StealthOrderBridge
+    stealth_placement_recovery: StealthPlacementRecovery
     execution_core: ExecutionCore
     reconciliation_order_status_reader: ReconciliationOrderStatusReader
     operator_projection: OperatorProjectionStore
@@ -299,6 +301,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     stealth_manager = StealthOrderManager(
         stealth_order_persistence=execution_persistence,
         stealth_parent_persistence=execution_persistence,
+        stealth_placement_persistence=execution_persistence,
         terminal_follow_up_persistence=execution_persistence,
         order_placement_hooks=placement_hooks,
         stealth_lifecycle_hooks=stealth_lifecycle_hooks,
@@ -311,6 +314,10 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         rest_client=rest_client,
         trading_product_resolver=orderbook.get_trading_product_id,
         span_parent_order_reader=execution_persistence,
+    )
+    stealth_placement_recovery = StealthPlacementRecovery(
+        persistence=execution_persistence,
+        rest_client=rest_client,
     )
     controller = get_runtime_controller()
     execution_core = ExecutionCore(
@@ -406,6 +413,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         orderbook=orderbook,
         stealth_manager=stealth_manager,
         stealth_bridge=stealth_bridge,
+        stealth_placement_recovery=stealth_placement_recovery,
         execution_core=execution_core,
         reconciliation_order_status_reader=execution_persistence,
         operator_projection=operator_projection,
@@ -537,6 +545,7 @@ def _run_application(
     *,
     start_paused: bool,
     stealth_bridge: StealthOrderBridge,
+    stealth_placement_recovery: StealthPlacementRecovery,
     controller: Any,
     engine: OrderEngine,
     public_market_data: PublicMarketDataComponent,
@@ -568,6 +577,11 @@ def _run_application(
 
     try:
         _install_shutdown_signal_handlers(controller)
+        stealth_placement_recovery.recover_startup()
+        _raise_if_startup_is_stopping(
+            controller,
+            "stealth placement-attempt recovery",
+        )
         stealth_bridge.start()
         _raise_if_startup_is_stopping(controller, "stealth bridge hydration")
 
@@ -613,6 +627,7 @@ def main(*, environ: Optional[Mapping[str, str]] = None) -> None:
             environ=source,
         ),
         stealth_bridge=runtime.stealth_bridge,
+        stealth_placement_recovery=runtime.stealth_placement_recovery,
         controller=runtime.controller,
         engine=runtime.engine,
         public_market_data=runtime.public_market_data,

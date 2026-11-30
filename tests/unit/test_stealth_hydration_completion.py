@@ -20,6 +20,7 @@ def _manager(db):
     return StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
         log_callback=lambda _level, _message: None,
     )

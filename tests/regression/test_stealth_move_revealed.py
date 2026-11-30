@@ -55,6 +55,7 @@ def _attach_inert_persistence(manager):
     persistence = inert_stealth_persistence()
     manager._stealth_order_persistence = persistence
     manager._stealth_parent_persistence = persistence
+    manager._stealth_placement_persistence = persistence
 
 
 # ---------------------------------------------------------------------------

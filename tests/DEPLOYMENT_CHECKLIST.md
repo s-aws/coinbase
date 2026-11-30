@@ -79,9 +79,12 @@ The launcher:
    tables;
 4. starts the single canonical runtime entry point, `python -m main`, with
    startup admission paused;
-5. polls `admin_status` until it proves `PAUSED`, admission closed, no stop in
+5. requires unresolved stealth placement attempts to reconcile against fully
+   paginated Coinbase order history before stealth hydration; incomplete or
+   contradictory evidence fails startup closed;
+6. polls `admin_status` until it proves `PAUSED`, admission closed, no stop in
    progress, no pending startup-pause transition, and zero in-flight work; and
-6. remains attached to the engine process and forwards launcher termination to
+7. remains attached to the engine process and forwards launcher termination to
    the engine's graceful signal path.
 
 The default health endpoint is `ws://127.0.0.1:8765`. Override it when listener

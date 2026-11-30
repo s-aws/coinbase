@@ -281,9 +281,13 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
     engine = Mock(name="engine")
     public_market_data = Mock(name="public_market_data")
     operator_transport = Mock(name="operator_transport")
+    placement_recovery = Mock(name="placement_recovery")
     periodic = Mock(name="periodic")
 
     bridge.start.side_effect = lambda: events.append("bridge_hydrated")
+    placement_recovery.recover_startup.side_effect = lambda: events.append(
+        "placement_attempts_recovered"
+    )
     bridge.activate_decisions.side_effect = lambda: events.append("decisions_active")
     periodic.start.side_effect = lambda: events.append("periodic_started")
     monkeypatch.setattr(
@@ -327,6 +331,7 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
     main._run_application(
         start_paused=start_paused,
         stealth_bridge=bridge,
+        stealth_placement_recovery=placement_recovery,
         controller=controller,
         engine=engine,
         public_market_data=public_market_data,
@@ -337,6 +342,7 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
 
     assert events == [
         "signals_installed",
+        "placement_attempts_recovered",
         "bridge_hydrated",
         "dashboard_exposed",
         "reconciled",
@@ -402,6 +408,7 @@ def test_admin_pause_during_reconciliation_survives_readiness(monkeypatch) -> No
     main._run_application(
         start_paused=False,
         stealth_bridge=bridge,
+        stealth_placement_recovery=Mock(name="placement_recovery"),
         controller=controller,
         engine=engine,
         public_market_data=public_market_data,
@@ -442,6 +449,7 @@ def test_startup_failure_drains_every_started_component(monkeypatch) -> None:
         main._run_application(
             start_paused=False,
             stealth_bridge=bridge,
+            stealth_placement_recovery=Mock(name="placement_recovery"),
             controller=controller,
             engine=engine,
             public_market_data=public_market_data,
@@ -486,6 +494,7 @@ def test_hydration_failure_never_exposes_dashboard_or_later_stages(
         main._run_application(
             start_paused=False,
             stealth_bridge=bridge,
+            stealth_placement_recovery=Mock(name="placement_recovery"),
             controller=controller,
             engine=engine,
             public_market_data=public_market_data,
@@ -529,6 +538,7 @@ def test_background_thread_start_failure_never_publishes_readiness(
         main._run_application(
             start_paused=False,
             stealth_bridge=bridge,
+            stealth_placement_recovery=Mock(name="placement_recovery"),
             controller=controller,
             engine=engine,
             public_market_data=public_market_data,
@@ -612,6 +622,7 @@ def test_startup_exception_finishes_drain_even_if_state_is_already_draining(
         main._run_application(
             start_paused=False,
             stealth_bridge=bridge,
+            stealth_placement_recovery=Mock(name="placement_recovery"),
             controller=controller,
             engine=engine,
             public_market_data=public_market_data,

@@ -3954,6 +3954,7 @@ def test_due_time_persistence_failure_never_reveals_and_rebuilds_wake(
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
         log_callback=Mock(),
     )
@@ -4051,6 +4052,7 @@ def test_real_manager_continuous_hold_rebuilds_and_reveals_on_next_tick(
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
         log_callback=Mock(),
     )

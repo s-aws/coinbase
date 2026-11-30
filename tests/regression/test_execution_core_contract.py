@@ -541,6 +541,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
     manager_factory.assert_called_once_with(
         stealth_order_persistence=execution_persistence,
         stealth_parent_persistence=execution_persistence,
+        stealth_placement_persistence=execution_persistence,
         terminal_follow_up_persistence=execution_persistence,
         order_placement_hooks=placement_hooks,
         stealth_lifecycle_hooks=stealth_lifecycle_hooks,

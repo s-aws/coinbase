@@ -310,6 +310,7 @@ def _make_real_manager_with_revealed_order(stealth_order_id: str = "sid_smoke"):
     persistence = inert_stealth_persistence()
     mgr._stealth_order_persistence = persistence
     mgr._stealth_parent_persistence = persistence
+    mgr._stealth_placement_persistence = persistence
     mgr._product_metadata_reader = lambda _product_id: {"price_increment": "0.01"}
     mgr._mutation_claims = ClaimLedger(StealthMutationKind)
     mgr._placed_order_index = {}

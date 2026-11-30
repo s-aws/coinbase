@@ -20,6 +20,7 @@ from database.order import (
     create_order_parent_table,
     create_stealth_order_lifecycle_history_table,
     create_stealth_order_moves_table,
+    create_stealth_placement_attempts_table,
     create_stealth_order_reveal_history_table,
     create_stealth_order_snapshots_table,
     create_stealth_orders_table,
@@ -30,6 +31,7 @@ from database.order import (
 SCHEMA_INITIALIZERS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("order_parent", create_order_parent_table),
     ("stealth_orders", create_stealth_orders_table),
+    ("stealth_placement_attempts", create_stealth_placement_attempts_table),
     (
         "terminal_follow_up_decisions",
         create_terminal_follow_up_decisions_table,

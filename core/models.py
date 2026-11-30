@@ -19,6 +19,10 @@ from core.enums import (
     RepricingDistanceType,
     RepricingReferenceSource,
     RepricingUpdateMode,
+    StealthOrderStatus,
+    StealthPlacementAttemptKind,
+    StealthPlacementAttemptStatus,
+    TargetMovementType,
     TerminalFollowUpDecision,
 )
 
@@ -170,6 +174,83 @@ class HotpointDecayCandidate:
     product_id: str
     side: OrderSide
     price: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class StealthPlacementAttemptIntent:
+    """Immutable admission data written before one Coinbase placement call."""
+
+    attempt_id: str
+    placement_client_order_id: str
+    stealth_order_id: str
+    root_client_order_id: str
+    kind: StealthPlacementAttemptKind
+    product_id: str
+    side: OrderSide
+    size: Decimal
+    limit_price: Decimal
+    post_only: bool
+    target_movement: Decimal
+    target_movement_type: TargetMovementType
+    max_order_replacement: int
+    context: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class StealthPlacementAttempt:
+    """One persisted stealth placement-attempt journal entry."""
+
+    attempt_id: str
+    placement_client_order_id: str
+    stealth_order_id: str
+    root_client_order_id: str
+    kind: StealthPlacementAttemptKind
+    status: StealthPlacementAttemptStatus
+    product_id: str
+    side: OrderSide
+    size: Decimal
+    limit_price: Decimal
+    post_only: bool
+    target_movement: Decimal
+    target_movement_type: TargetMovementType
+    max_order_replacement: int
+    context: Mapping[str, Any]
+    exchange_order_id: Optional[str] = None
+    failure_reason: Optional[str] = None
+    recovery_attempt_count: int = 0
+    prepared_at: Optional[datetime] = None
+    finalized_at: Optional[datetime] = None
+    quarantined_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True, slots=True)
+class StealthPlacementAdmission:
+    """Result of atomic placement-parent and attempt preparation."""
+
+    attempt: StealthPlacementAttempt
+    replayed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class StealthAcceptedPlacementState:
+    """Canonical stealth state committed with accepted placement identity."""
+
+    status: StealthOrderStatus
+    revealed_size: Decimal
+    remaining_size: Decimal
+    visibility_score: Decimal
+    revealed_orders: Tuple[Mapping[str, Any], ...]
+    limit_price: Decimal
+    anchor_repricing_state: Mapping[str, Any]
+    last_placement_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class StealthPlacementFinalization:
+    """Typed result of an idempotent placement outcome commit."""
+
+    attempt: StealthPlacementAttempt
+    replayed: bool = False
 
 
 @dataclass(frozen=True, slots=True)

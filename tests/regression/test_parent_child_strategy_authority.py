@@ -39,6 +39,7 @@ def _manager() -> StealthOrderManager:
     return StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
         product_metadata_reader=_product_metadata,
     )

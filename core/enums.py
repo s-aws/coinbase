@@ -68,6 +68,25 @@ class OrderPlacementOutcome(str, Enum):
     INDETERMINATE = "INDETERMINATE"
 
 
+class StealthPlacementAttemptKind(str, Enum):
+    """Origin of one durable stealth exchange-placement attempt."""
+
+    REVEAL = "REVEAL"
+    POST_ONLY_RETRY = "POST_ONLY_RETRY"
+    MOVE = "MOVE"
+
+
+class StealthPlacementAttemptStatus(str, Enum):
+    """Durable state of one stealth placement-attempt journal row."""
+
+    PREPARED = "PREPARED"
+    ACCEPTED = "ACCEPTED"
+    REJECTED = "REJECTED"
+    INDETERMINATE = "INDETERMINATE"
+    ABORTED = "ABORTED"
+    QUARANTINED = "QUARANTINED"
+
+
 class CancelRequestOutcome(str, Enum):
     """Truthful classification of one exchange cancellation response.
 

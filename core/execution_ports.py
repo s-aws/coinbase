@@ -14,6 +14,7 @@ from threading import Event
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence
 
 from core.enums import (
+    OrderPlacementOutcome,
     OrderStatus,
     StealthLifecycleEvent,
     TerminalFollowUpDecision,
@@ -28,6 +29,11 @@ from core.models import (
     ManualMoveCommitResult,
     OrderExecutionObservation,
     ReconciliationPassCommit,
+    StealthAcceptedPlacementState,
+    StealthPlacementAdmission,
+    StealthPlacementAttempt,
+    StealthPlacementAttemptIntent,
+    StealthPlacementFinalization,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -404,6 +410,50 @@ class StealthParentPersistence(Protocol):
         *,
         reason: str,
     ) -> bool: ...
+
+
+class StealthPlacementPersistence(Protocol):
+    """Atomic placement admission, outcome, and restart-recovery journal."""
+
+    def prepare_stealth_placement_attempt(
+        self,
+        intent: StealthPlacementAttemptIntent,
+    ) -> StealthPlacementAdmission: ...
+
+    def finalize_stealth_placement_attempt(
+        self,
+        *,
+        placement_client_order_id: str,
+        outcome: OrderPlacementOutcome,
+        exchange_order_id: Optional[str],
+        failure_reason: Optional[str],
+        accepted_state: Optional[StealthAcceptedPlacementState] = None,
+    ) -> StealthPlacementFinalization: ...
+
+    def abort_stealth_placement_attempt(
+        self,
+        *,
+        placement_client_order_id: str,
+        failure_reason: str,
+    ) -> StealthPlacementFinalization: ...
+
+    def list_unresolved_stealth_placement_attempts(
+        self,
+    ) -> Sequence[StealthPlacementAttempt]: ...
+
+    def quarantine_stealth_placement_attempt(
+        self,
+        *,
+        placement_client_order_id: str,
+        failure_reason: str,
+    ) -> StealthPlacementFinalization: ...
+
+    def recover_accepted_stealth_placement_attempt(
+        self,
+        *,
+        placement_client_order_id: str,
+        exchange_order_id: str,
+    ) -> StealthPlacementFinalization: ...
 
 
 class CancelledOrderMovePersistence(Protocol):

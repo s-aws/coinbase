@@ -6,7 +6,9 @@ updates for strategy roots and directly linked rows in ``order_parent``.
 """
 
 import json
+import uuid
 from collections.abc import Mapping
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from psycopg2.errors import UniqueViolation
@@ -23,9 +25,12 @@ from core.enums import (
     FollowUpRevealDirection,
     ManualMoveCommitOutcome,
     OrderSide,
+    OrderPlacementOutcome,
     OrderStatus,
     StealthLifecycleEvent,
     StealthOrderStatus,
+    StealthPlacementAttemptKind,
+    StealthPlacementAttemptStatus,
     TargetMovementType,
     TerminalFollowUpDecision,
 )
@@ -39,6 +44,11 @@ from core.models import (
     ManualMoveCommitResult,
     OrderExecutionObservation,
     ReconciliationPassCommit,
+    StealthAcceptedPlacementState,
+    StealthPlacementAdmission,
+    StealthPlacementAttempt,
+    StealthPlacementAttemptIntent,
+    StealthPlacementFinalization,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -250,6 +260,60 @@ def create_stealth_orders_table(
             f"'{FollowUpRevealDirection.OPPOSITE.value}'"
         )
         print("stealth_orders table done.")
+
+
+def create_stealth_placement_attempts_table(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> None:
+    """Create the non-cascading journal admitted before stealth REST placement."""
+
+    create_table_query = """
+    CREATE TABLE IF NOT EXISTS stealth_placement_attempts (
+        attempt_id UUID PRIMARY KEY,
+        placement_client_order_id VARCHAR(40) UNIQUE NOT NULL,
+        stealth_order_id UUID NOT NULL,
+        root_client_order_id VARCHAR(40) NOT NULL,
+        attempt_kind VARCHAR(32) NOT NULL CHECK (
+            attempt_kind IN ('REVEAL', 'POST_ONLY_RETRY', 'MOVE')
+        ),
+        status VARCHAR(32) NOT NULL CHECK (
+            status IN (
+                'PREPARED', 'ACCEPTED', 'REJECTED', 'INDETERMINATE',
+                'ABORTED', 'QUARANTINED'
+            )
+        ),
+        product_id VARCHAR(32) NOT NULL,
+        side VARCHAR(10) NOT NULL CHECK (side IN ('BUY', 'SELL')),
+        base_size NUMERIC NOT NULL CHECK (base_size > 0),
+        limit_price NUMERIC NOT NULL CHECK (limit_price > 0),
+        post_only BOOLEAN NOT NULL,
+        target_movement NUMERIC NOT NULL,
+        target_movement_type VARCHAR(1) NOT NULL CHECK (
+            target_movement_type IN ('P', 'A')
+        ),
+        max_order_replacement INTEGER NOT NULL CHECK (
+            max_order_replacement >= 0
+        ),
+        context_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        exchange_order_id VARCHAR(64),
+        failure_reason VARCHAR(512),
+        recovery_attempt_count INTEGER NOT NULL DEFAULT 0,
+        prepared_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        finalized_at TIMESTAMPTZ,
+        quarantined_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (status <> 'ACCEPTED' OR exchange_order_id IS NOT NULL)
+    );
+    CREATE INDEX IF NOT EXISTS idx_stealth_placement_attempts_status
+        ON stealth_placement_attempts (status, prepared_at);
+    CREATE INDEX IF NOT EXISTS idx_stealth_placement_attempts_stealth
+        ON stealth_placement_attempts (stealth_order_id, prepared_at);
+    """
+    client = db_client if db_client is not None else DB_CLIENT
+    with client.get_cursor() as cursor:
+        cursor.execute(create_table_query)
+    print("stealth_placement_attempts table done.")
 
 
 def create_terminal_follow_up_decisions_table(
@@ -2462,8 +2526,9 @@ def clear_all_stealth_orders(
     Clear settled stealth orders only when no unresolved order remains.
     
     Deletes all records from the stealth_orders table. Due to cascading delete
-    constraints, related records in stealth_order_snapshots and 
-    stealth_order_reveal_history tables are automatically deleted.
+    constraints, related snapshots and reveal history are deleted. The
+    non-cascading ``stealth_placement_attempts`` journal is retained for
+    operator evidence; only the full reset utility erases it.
     
     Returns:
         Dict with clear operation result:
@@ -2508,7 +2573,10 @@ def clear_all_stealth_orders(
         
         print(f"? {result['message']}")
         if rows_deleted > 0:
-            print(f"   (Cascaded: snapshots and reveal history also deleted)")
+            print(
+                "   (Cascaded: snapshots and reveal history deleted; "
+                "placement-attempt journal retained)"
+            )
         
         return result
         
@@ -4217,6 +4285,988 @@ def get_stealth_order_lifecycle_history(
     LIMIT %s
     """
     return DB_CLIENT.execute_query(query, (stealth_order_id, limit))
+
+
+# ---------------------------------------------------------------------------
+# Durable stealth placement-attempt journal
+# ---------------------------------------------------------------------------
+
+
+@contextmanager
+def _stealth_placement_transaction(db_client: PostgresDB):
+    """Rollback every journal-domain failure while retaining the shared lock."""
+
+    with db_client.get_cursor() as cursor:
+        try:
+            yield cursor
+        except Exception:
+            # PostgresDB.get_cursor rolls back database-driver exceptions. The
+            # journal also raises domain validation errors while holding row
+            # locks, so close those transactions explicitly without widening
+            # the behavior of the shared database kernel in Stage 9.2A.
+            try:
+                cursor.execute("ROLLBACK")
+            except Exception as rollback_error:
+                logger.error(
+                    "Stealth placement transaction rollback failed: %s",
+                    rollback_error,
+                )
+            raise
+
+
+_STEALTH_PLACEMENT_ATTEMPT_SELECT = """
+    attempt_id, placement_client_order_id, stealth_order_id,
+    root_client_order_id, attempt_kind, status, product_id, side,
+    base_size, limit_price, post_only, target_movement,
+    target_movement_type, max_order_replacement, context_json,
+    exchange_order_id, failure_reason, recovery_attempt_count,
+    prepared_at, finalized_at, quarantined_at, updated_at
+"""
+
+
+def _placement_decimal(
+    value: Any,
+    field_name: str,
+    *,
+    positive: bool,
+    client_order_id: Optional[str] = None,
+) -> Decimal:
+    try:
+        normalized = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise DatabaseTransactionError(
+            f"Stealth placement {field_name} is invalid",
+            client_order_id=client_order_id,
+        ) from exc
+    if not normalized.is_finite() or (positive and normalized <= 0):
+        requirement = "finite and positive" if positive else "finite"
+        raise DatabaseTransactionError(
+            f"Stealth placement {field_name} must be {requirement}",
+            client_order_id=client_order_id,
+        )
+    return normalized
+
+
+def _normalized_placement_context(context: Mapping[str, Any]) -> Dict[str, Any]:
+    if not isinstance(context, Mapping):
+        raise DatabaseTransactionError(
+            "Stealth placement context must be a mapping"
+        )
+    try:
+        encoded = json.dumps(
+            dict(context),
+            default=_json_default_for_db,
+            sort_keys=True,
+        )
+        decoded = json.loads(encoded)
+    except (TypeError, ValueError) as exc:
+        raise DatabaseTransactionError(
+            "Stealth placement context is not JSON serializable"
+        ) from exc
+    if not isinstance(decoded, dict):
+        raise DatabaseTransactionError(
+            "Stealth placement context did not normalize to an object"
+        )
+    return decoded
+
+
+def _placement_attempt_from_values(values: Sequence[Any]) -> StealthPlacementAttempt:
+    context = values[14]
+    if isinstance(context, str):
+        context = json.loads(context)
+    if not isinstance(context, Mapping):
+        raise DatabaseTransactionError(
+            "Stealth placement attempt has malformed context",
+            client_order_id=str(values[1]),
+        )
+    return StealthPlacementAttempt(
+        attempt_id=str(values[0]),
+        placement_client_order_id=str(values[1]),
+        stealth_order_id=str(values[2]),
+        root_client_order_id=str(values[3]),
+        kind=StealthPlacementAttemptKind(str(values[4])),
+        status=StealthPlacementAttemptStatus(str(values[5])),
+        product_id=str(values[6]),
+        side=OrderSide(str(values[7])),
+        size=Decimal(values[8]),
+        limit_price=Decimal(values[9]),
+        post_only=bool(values[10]),
+        target_movement=Decimal(values[11]),
+        target_movement_type=TargetMovementType(str(values[12])),
+        max_order_replacement=int(values[13]),
+        context=dict(context),
+        exchange_order_id=(str(values[15]) if values[15] is not None else None),
+        failure_reason=(str(values[16]) if values[16] is not None else None),
+        recovery_attempt_count=int(values[17] or 0),
+        prepared_at=values[18],
+        finalized_at=values[19],
+        quarantined_at=values[20],
+    )
+
+
+def _placement_attempt_from_mapping(
+    row: Mapping[str, Any],
+) -> StealthPlacementAttempt:
+    return _placement_attempt_from_values(
+        [
+            row.get("attempt_id"),
+            row.get("placement_client_order_id"),
+            row.get("stealth_order_id"),
+            row.get("root_client_order_id"),
+            row.get("attempt_kind"),
+            row.get("status"),
+            row.get("product_id"),
+            row.get("side"),
+            row.get("base_size"),
+            row.get("limit_price"),
+            row.get("post_only"),
+            row.get("target_movement"),
+            row.get("target_movement_type"),
+            row.get("max_order_replacement"),
+            row.get("context_json"),
+            row.get("exchange_order_id"),
+            row.get("failure_reason"),
+            row.get("recovery_attempt_count"),
+            row.get("prepared_at"),
+            row.get("finalized_at"),
+            row.get("quarantined_at"),
+            row.get("updated_at"),
+        ]
+    )
+
+
+def _select_placement_attempt_for_update(
+    cursor,
+    placement_client_order_id: str,
+) -> Optional[StealthPlacementAttempt]:
+    cursor.execute(
+        f"""
+        SELECT {_STEALTH_PLACEMENT_ATTEMPT_SELECT}
+          FROM stealth_placement_attempts
+         WHERE placement_client_order_id = %s
+         FOR UPDATE
+        """,
+        (placement_client_order_id,),
+    )
+    row = cursor.fetchone()
+    return _placement_attempt_from_values(row) if row is not None else None
+
+
+def _validate_placement_attempt_replay(
+    existing: StealthPlacementAttempt,
+    intent: StealthPlacementAttemptIntent,
+    context: Mapping[str, Any],
+) -> None:
+    expected = (
+        str(intent.attempt_id),
+        str(intent.placement_client_order_id),
+        str(intent.stealth_order_id),
+        str(intent.root_client_order_id),
+        intent.kind,
+        str(intent.product_id),
+        intent.side,
+        Decimal(intent.size),
+        Decimal(intent.limit_price),
+        bool(intent.post_only),
+        Decimal(intent.target_movement),
+        intent.target_movement_type,
+        int(intent.max_order_replacement),
+        dict(context),
+    )
+    actual = (
+        existing.attempt_id,
+        existing.placement_client_order_id,
+        existing.stealth_order_id,
+        existing.root_client_order_id,
+        existing.kind,
+        existing.product_id,
+        existing.side,
+        existing.size,
+        existing.limit_price,
+        existing.post_only,
+        existing.target_movement,
+        existing.target_movement_type,
+        existing.max_order_replacement,
+        dict(existing.context),
+    )
+    if actual != expected:
+        raise DatabaseTransactionError(
+            "Stealth placement attempt replay conflicts with durable intent",
+            client_order_id=intent.placement_client_order_id,
+            stealth_order_id=intent.stealth_order_id,
+        )
+
+
+def prepare_stealth_placement_attempt(
+    intent: StealthPlacementAttemptIntent,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> StealthPlacementAdmission:
+    """Atomically validate flat ownership, prepare the parent, and journal intent."""
+
+    placement_client_order_id = str(intent.placement_client_order_id).strip()
+    stealth_order_id = str(intent.stealth_order_id).strip()
+    root_client_order_id = str(intent.root_client_order_id).strip()
+    product_id = str(intent.product_id).strip()
+    try:
+        uuid.UUID(str(intent.attempt_id))
+        uuid.UUID(stealth_order_id)
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise DatabaseTransactionError(
+            "Stealth placement attempt or logical identity is not a UUID",
+            client_order_id=placement_client_order_id or None,
+            stealth_order_id=stealth_order_id or None,
+        ) from exc
+    if not placement_client_order_id or len(placement_client_order_id) > 40:
+        raise DatabaseTransactionError(
+            "Stealth placement client_order_id is empty or too long",
+            client_order_id=placement_client_order_id or None,
+        )
+    if not root_client_order_id or len(root_client_order_id) > 40:
+        raise DatabaseTransactionError(
+            "Stealth placement root client_order_id is empty or too long",
+            client_order_id=placement_client_order_id,
+        )
+    if not product_id or len(product_id) > 32:
+        raise DatabaseTransactionError(
+            "Stealth placement product_id is empty or too long",
+            client_order_id=placement_client_order_id,
+        )
+    try:
+        attempt_kind = StealthPlacementAttemptKind(intent.kind)
+        side = OrderSide(intent.side)
+        target_movement_type = TargetMovementType(intent.target_movement_type)
+    except ValueError as exc:
+        raise DatabaseTransactionError(
+            "Stealth placement intent contains an invalid enum value",
+            client_order_id=placement_client_order_id,
+        ) from exc
+    size = _placement_decimal(
+        intent.size,
+        "size",
+        positive=True,
+        client_order_id=placement_client_order_id,
+    )
+    limit_price = _placement_decimal(
+        intent.limit_price,
+        "limit price",
+        positive=True,
+        client_order_id=placement_client_order_id,
+    )
+    target_movement = _placement_decimal(
+        intent.target_movement,
+        "target movement",
+        positive=False,
+        client_order_id=placement_client_order_id,
+    )
+    if int(intent.max_order_replacement) < 0:
+        raise DatabaseTransactionError(
+            "Stealth placement replacement limit cannot be negative",
+            client_order_id=placement_client_order_id,
+        )
+    context = _normalized_placement_context(intent.context)
+
+    client = db_client if db_client is not None else DB_CLIENT
+    with _stealth_placement_transaction(client) as cursor:
+        cursor.execute(
+            """
+            SELECT product_id, side, parent_order_id
+              FROM stealth_orders
+             WHERE stealth_order_id = %s
+             FOR UPDATE
+            """,
+            (stealth_order_id,),
+        )
+        stealth_row = cursor.fetchone()
+        if stealth_row is None:
+            raise DatabaseTransactionError(
+                "Stealth placement logical order does not exist",
+                client_order_id=placement_client_order_id,
+                stealth_order_id=stealth_order_id,
+            )
+        effective_root = str(stealth_row[2] or stealth_order_id)
+        if (
+            str(stealth_row[0]) != product_id
+            or str(stealth_row[1]) != side.value
+            or effective_root != root_client_order_id
+        ):
+            raise DatabaseTransactionError(
+                "Stealth placement logical identity conflicts with durable state",
+                client_order_id=placement_client_order_id,
+                stealth_order_id=stealth_order_id,
+            )
+
+        existing_attempt = _select_placement_attempt_for_update(
+            cursor,
+            placement_client_order_id,
+        )
+        if existing_attempt is not None:
+            _validate_placement_attempt_replay(existing_attempt, intent, context)
+            return StealthPlacementAdmission(
+                attempt=existing_attempt,
+                replayed=True,
+            )
+
+        cursor.execute(
+            """
+            SELECT id, client_order_id, parent_order_id, product_id, side,
+                   size, price, target_movement, target_movement_type,
+                   max_order_replacement, current_order_replacement,
+                   execution_owner_client_order_id
+              FROM order_parent
+             WHERE client_order_id = %s
+             FOR UPDATE
+            """,
+            (placement_client_order_id,),
+        )
+        parent = cursor.fetchone()
+        is_logical_placement = placement_client_order_id == stealth_order_id
+        if is_logical_placement:
+            if parent is None:
+                raise DatabaseTransactionError(
+                    "Stealth placement logical parent row does not exist",
+                    client_order_id=placement_client_order_id,
+                    stealth_order_id=stealth_order_id,
+                )
+            parent_root = str(parent[2] or parent[1])
+            if (
+                parent_root != root_client_order_id
+                or str(parent[3]) != product_id
+                or str(parent[4]) != side.value
+                or str(parent[11] or "") != stealth_order_id
+            ):
+                raise DatabaseTransactionError(
+                    "Stealth placement parent ownership conflict",
+                    client_order_id=placement_client_order_id,
+                    stealth_order_id=stealth_order_id,
+                )
+            cursor.execute(
+                "UPDATE order_parent SET price = %s WHERE client_order_id = %s",
+                (limit_price, placement_client_order_id),
+            )
+        else:
+            if parent is not None:
+                raise DatabaseTransactionError(
+                    "Stealth placement client_order_id already owns a parent row",
+                    client_order_id=placement_client_order_id,
+                    stealth_order_id=stealth_order_id,
+                )
+            cursor.execute(
+                _INSERT_ORDER_PARENT_SQL,
+                _order_parent_insert_params(
+                    client_order_id=placement_client_order_id,
+                    product_id=product_id,
+                    side=side.value,
+                    size=float(size),
+                    price=float(limit_price),
+                    status=OrderStatus.PENDING.value,
+                    target_movement=float(target_movement),
+                    target_movement_type=target_movement_type.value,
+                    max_order_replacement=int(intent.max_order_replacement),
+                    current_order_replacement=0,
+                    parent_order_id=root_client_order_id,
+                    execution_owner_client_order_id=stealth_order_id,
+                    enable_hotpoint_replication=False,
+                    auto_placed_by_hotpoint=False,
+                    externally_created=False,
+                ),
+            )
+            if cursor.fetchone() is None:
+                raise DatabaseTransactionError(
+                    "Stealth placement parent insert returned no row",
+                    client_order_id=placement_client_order_id,
+                    stealth_order_id=stealth_order_id,
+                )
+
+        cursor.execute(
+            """
+            INSERT INTO stealth_placement_attempts (
+                attempt_id, placement_client_order_id, stealth_order_id,
+                root_client_order_id, attempt_kind, status, product_id, side,
+                base_size, limit_price, post_only, target_movement,
+                target_movement_type, max_order_replacement, context_json
+            ) VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s::jsonb
+            )
+            """,
+            (
+                str(intent.attempt_id),
+                placement_client_order_id,
+                stealth_order_id,
+                root_client_order_id,
+                attempt_kind.value,
+                StealthPlacementAttemptStatus.PREPARED.value,
+                product_id,
+                side.value,
+                size,
+                limit_price,
+                bool(intent.post_only),
+                target_movement,
+                target_movement_type.value,
+                int(intent.max_order_replacement),
+                json.dumps(context, sort_keys=True),
+            ),
+        )
+        prepared = _select_placement_attempt_for_update(
+            cursor,
+            placement_client_order_id,
+        )
+        if prepared is None:
+            raise DatabaseTransactionError(
+                "Stealth placement attempt insert could not be read back",
+                client_order_id=placement_client_order_id,
+            )
+    return StealthPlacementAdmission(attempt=prepared)
+
+
+def _write_accepted_stealth_state(
+    cursor,
+    *,
+    stealth_order_id: str,
+    state: StealthAcceptedPlacementState,
+) -> None:
+    revealed_size = _placement_decimal(
+        state.revealed_size,
+        "accepted revealed size",
+        positive=False,
+    )
+    remaining_size = _placement_decimal(
+        state.remaining_size,
+        "accepted remaining size",
+        positive=False,
+    )
+    visibility_score = _placement_decimal(
+        state.visibility_score,
+        "accepted visibility score",
+        positive=False,
+    )
+    limit_price = _placement_decimal(
+        state.limit_price,
+        "accepted limit price",
+        positive=True,
+    )
+    if revealed_size < 0 or remaining_size < 0 or visibility_score < 0:
+        raise DatabaseTransactionError(
+            "Accepted stealth placement state contains a negative value",
+            stealth_order_id=stealth_order_id,
+        )
+    revealed_orders_json = json.dumps(
+        list(state.revealed_orders),
+        default=_json_default_for_db,
+    )
+    anchor_state_json = json.dumps(
+        dict(state.anchor_repricing_state),
+        default=_json_default_for_db,
+    )
+    cursor.execute(
+        """
+        UPDATE stealth_orders
+           SET status = %s,
+               revealed_size = %s,
+               remaining_size = %s,
+               visibility_score = %s,
+               revealed_orders = %s::jsonb,
+               last_placement_at = %s,
+               limit_price = %s,
+               anchor_repricing_state_json = %s::jsonb,
+               failure_reason = NULL,
+               updated_at = CURRENT_TIMESTAMP
+         WHERE stealth_order_id = %s
+        """,
+        (
+            state.status.value,
+            revealed_size,
+            remaining_size,
+            float(visibility_score),
+            revealed_orders_json,
+            state.last_placement_at,
+            limit_price,
+            anchor_state_json,
+            stealth_order_id,
+        ),
+    )
+    if cursor.rowcount != 1:
+        raise DatabaseTransactionError(
+            "Accepted stealth placement state did not update one logical row",
+            stealth_order_id=stealth_order_id,
+        )
+
+
+def _recovery_accepted_state(
+    cursor,
+    attempt: StealthPlacementAttempt,
+) -> StealthAcceptedPlacementState:
+    cursor.execute(
+        """
+        SELECT status, total_size, revealed_size, remaining_size,
+               visibility_score, revealed_orders, limit_price,
+               anchor_repricing_state_json
+          FROM stealth_orders
+         WHERE stealth_order_id = %s
+         FOR UPDATE
+        """,
+        (attempt.stealth_order_id,),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        raise DatabaseTransactionError(
+            "Recovery cannot find the logical stealth order",
+            client_order_id=attempt.placement_client_order_id,
+            stealth_order_id=attempt.stealth_order_id,
+        )
+    total_size = Decimal(row[1])
+    revealed_size = Decimal(row[2] or 0)
+    remaining_size = Decimal(row[3] or 0)
+    visibility_score = Decimal(str(row[4] or 0))
+    revealed_orders = row[5]
+    if isinstance(revealed_orders, str):
+        revealed_orders = json.loads(revealed_orders)
+    if not isinstance(revealed_orders, list):
+        raise DatabaseTransactionError(
+            "Recovery found malformed stealth reveal history",
+            client_order_id=attempt.placement_client_order_id,
+            stealth_order_id=attempt.stealth_order_id,
+        )
+    anchor_state = row[7]
+    if isinstance(anchor_state, str):
+        anchor_state = json.loads(anchor_state)
+    if not isinstance(anchor_state, Mapping):
+        raise DatabaseTransactionError(
+            "Recovery found malformed anchor repricing state",
+            client_order_id=attempt.placement_client_order_id,
+            stealth_order_id=attempt.stealth_order_id,
+        )
+
+    now = datetime.now(timezone.utc)
+    existing_event = next(
+        (
+            event
+            for event in revealed_orders
+            if isinstance(event, Mapping)
+            and str(
+                event.get("placement_client_order_id")
+                or event.get("placed_order_id")
+                or ""
+            ) == attempt.placement_client_order_id
+        ),
+        None,
+    )
+    context = dict(attempt.context)
+    event = {
+        "reveal_number": (
+            1
+            if attempt.kind is StealthPlacementAttemptKind.MOVE
+            else len(revealed_orders) + 1
+        ),
+        "revealed_size": float(attempt.size),
+        "placement_price": float(attempt.limit_price),
+        "placed_order_id": attempt.placement_client_order_id,
+        "placement_client_order_id": attempt.placement_client_order_id,
+        "exchange_order_id": attempt.exchange_order_id,
+        "placement_success": True,
+        "placement_status": (
+            "recovered_move"
+            if attempt.kind is StealthPlacementAttemptKind.MOVE
+            else "recovered"
+        ),
+        "placement_error": None,
+        "reveal_time": now.isoformat(),
+        "market_bid": context.get("market_bid"),
+        "market_ask": context.get("market_ask"),
+        "market_source": context.get("market_source"),
+        "recovered_from_order_history": True,
+    }
+    if attempt.kind is StealthPlacementAttemptKind.MOVE:
+        event.update({
+            "move_reason": context.get("move_reason"),
+            "move_notes": context.get("move_notes"),
+            "previous_exchange_order_id": context.get(
+                "previous_exchange_order_id"
+            ),
+            "previous_submitted_price": context.get(
+                "previous_submitted_price"
+            ),
+        })
+        if existing_event is None:
+            revealed_orders = [event]
+        status = StealthOrderStatus.REVEALED
+        anchor_state = {}
+        logical_limit_price = attempt.limit_price
+    else:
+        if existing_event is None:
+            if revealed_size + attempt.size > total_size:
+                raise DatabaseTransactionError(
+                    "Recovery placement size exceeds logical stealth size",
+                    client_order_id=attempt.placement_client_order_id,
+                    stealth_order_id=attempt.stealth_order_id,
+                )
+            revealed_size += attempt.size
+            remaining_size = total_size - revealed_size
+            visibility_score = (
+                revealed_size / total_size if total_size > 0 else Decimal(0)
+            )
+            revealed_orders.append(event)
+        status = (
+            StealthOrderStatus.REVEALED
+            if remaining_size <= 0
+            else StealthOrderStatus.TRIGGERED
+        )
+        logical_limit_price = Decimal(row[6])
+
+    normalized_anchor_state = dict(anchor_state)
+    normalized_anchor_state.update({
+        "active_placement_client_order_id": attempt.placement_client_order_id,
+        "active_exchange_order_id": attempt.exchange_order_id,
+        "active_exchange_price": float(attempt.limit_price),
+        "current_logical_limit_price": float(attempt.limit_price),
+    })
+    return StealthAcceptedPlacementState(
+        status=status,
+        revealed_size=revealed_size,
+        remaining_size=remaining_size,
+        visibility_score=visibility_score,
+        revealed_orders=tuple(dict(event) for event in revealed_orders),
+        limit_price=logical_limit_price,
+        anchor_repricing_state=normalized_anchor_state,
+        last_placement_at=now,
+    )
+
+
+_IMMUTABLE_PLACEMENT_ATTEMPT_STATUSES = frozenset({
+    StealthPlacementAttemptStatus.ACCEPTED,
+    StealthPlacementAttemptStatus.REJECTED,
+    StealthPlacementAttemptStatus.ABORTED,
+})
+
+
+def _commit_stealth_placement_status(
+    *,
+    placement_client_order_id: str,
+    desired_status: StealthPlacementAttemptStatus,
+    exchange_order_id: Optional[str],
+    failure_reason: Optional[str],
+    accepted_state: Optional[StealthAcceptedPlacementState],
+    allow_recovery: bool,
+    db_client: Optional[PostgresDB],
+) -> StealthPlacementFinalization:
+    normalized_exchange_order_id = (
+        str(exchange_order_id).strip() if exchange_order_id is not None else None
+    )
+    if normalized_exchange_order_id == "":
+        normalized_exchange_order_id = None
+    normalized_failure_reason = (
+        str(failure_reason)[:512] if failure_reason is not None else None
+    )
+    if (
+        desired_status is StealthPlacementAttemptStatus.ACCEPTED
+        and normalized_exchange_order_id is None
+    ):
+        raise DatabaseTransactionError(
+            "Accepted stealth placement requires exchange order_id evidence",
+            client_order_id=placement_client_order_id,
+        )
+
+    client = db_client if db_client is not None else DB_CLIENT
+    with _stealth_placement_transaction(client) as cursor:
+        attempt = _select_placement_attempt_for_update(
+            cursor,
+            placement_client_order_id,
+        )
+        if attempt is None:
+            raise DatabaseTransactionError(
+                "Stealth placement attempt does not exist",
+                client_order_id=placement_client_order_id,
+            )
+        if attempt.status in _IMMUTABLE_PLACEMENT_ATTEMPT_STATUSES:
+            if (
+                attempt.status is desired_status
+                and attempt.exchange_order_id == normalized_exchange_order_id
+                and attempt.failure_reason == normalized_failure_reason
+            ):
+                return StealthPlacementFinalization(
+                    attempt=attempt,
+                    replayed=True,
+                )
+            raise DatabaseTransactionError(
+                "Stealth placement final evidence is immutable",
+                client_order_id=placement_client_order_id,
+            )
+        if attempt.status is desired_status:
+            if (
+                attempt.exchange_order_id == normalized_exchange_order_id
+                and attempt.failure_reason == normalized_failure_reason
+            ):
+                return StealthPlacementFinalization(
+                    attempt=attempt,
+                    replayed=True,
+                )
+            raise DatabaseTransactionError(
+                "Stealth placement outcome replay conflicts with durable evidence",
+                client_order_id=placement_client_order_id,
+            )
+        if attempt.status is not StealthPlacementAttemptStatus.PREPARED and not (
+            allow_recovery
+            and desired_status is StealthPlacementAttemptStatus.ACCEPTED
+            and attempt.status in {
+                StealthPlacementAttemptStatus.INDETERMINATE,
+                StealthPlacementAttemptStatus.QUARANTINED,
+            }
+        ):
+            raise DatabaseTransactionError(
+                "Stealth placement attempt cannot make the requested transition",
+                client_order_id=placement_client_order_id,
+            )
+
+        if desired_status is StealthPlacementAttemptStatus.ACCEPTED:
+            state = accepted_state
+            if state is None:
+                if not allow_recovery:
+                    raise DatabaseTransactionError(
+                        "Live accepted placement omitted canonical stealth state",
+                        client_order_id=placement_client_order_id,
+                    )
+                recovery_attempt = StealthPlacementAttempt(
+                    attempt_id=attempt.attempt_id,
+                    placement_client_order_id=attempt.placement_client_order_id,
+                    stealth_order_id=attempt.stealth_order_id,
+                    root_client_order_id=attempt.root_client_order_id,
+                    kind=attempt.kind,
+                    status=attempt.status,
+                    product_id=attempt.product_id,
+                    side=attempt.side,
+                    size=attempt.size,
+                    limit_price=attempt.limit_price,
+                    post_only=attempt.post_only,
+                    target_movement=attempt.target_movement,
+                    target_movement_type=attempt.target_movement_type,
+                    max_order_replacement=attempt.max_order_replacement,
+                    context=attempt.context,
+                    exchange_order_id=normalized_exchange_order_id,
+                    failure_reason=attempt.failure_reason,
+                    recovery_attempt_count=attempt.recovery_attempt_count,
+                    prepared_at=attempt.prepared_at,
+                    finalized_at=attempt.finalized_at,
+                    quarantined_at=attempt.quarantined_at,
+                )
+                state = _recovery_accepted_state(cursor, recovery_attempt)
+            validation_error = _record_accepted_execution_with_cursor(
+                cursor,
+                client_order_id=attempt.placement_client_order_id,
+                root_client_order_id=attempt.root_client_order_id,
+                exchange_order_id=normalized_exchange_order_id,
+                product_id=attempt.product_id,
+                accepted_side=attempt.side.value,
+                accepted_size=attempt.size,
+            )
+            if validation_error is not None:
+                raise DatabaseTransactionError(
+                    validation_error,
+                    client_order_id=placement_client_order_id,
+                )
+            _write_accepted_stealth_state(
+                cursor,
+                stealth_order_id=attempt.stealth_order_id,
+                state=state,
+            )
+            cursor.execute(
+                """
+                UPDATE order_parent
+                   SET status = CASE WHEN status = %s THEN %s ELSE status END
+                 WHERE client_order_id = %s
+                """,
+                (
+                    OrderStatus.FAILED.value,
+                    OrderStatus.PENDING.value,
+                    placement_client_order_id,
+                ),
+            )
+        else:
+            cursor.execute(
+                "UPDATE order_parent SET status = %s WHERE client_order_id = %s",
+                (OrderStatus.FAILED.value, placement_client_order_id),
+            )
+            if cursor.rowcount != 1:
+                raise DatabaseTransactionError(
+                    "Stealth placement outcome has no placement parent row",
+                    client_order_id=placement_client_order_id,
+                )
+
+        cursor.execute(
+            """
+            UPDATE stealth_placement_attempts
+               SET status = %s,
+                   exchange_order_id = %s,
+                   failure_reason = %s,
+                   finalized_at = CURRENT_TIMESTAMP,
+                   quarantined_at = CASE
+                       WHEN %s = 'QUARANTINED' THEN quarantined_at
+                       ELSE NULL
+                   END,
+                   updated_at = CURRENT_TIMESTAMP
+             WHERE placement_client_order_id = %s
+            """,
+            (
+                desired_status.value,
+                normalized_exchange_order_id,
+                normalized_failure_reason,
+                desired_status.value,
+                placement_client_order_id,
+            ),
+        )
+        finalized = _select_placement_attempt_for_update(
+            cursor,
+            placement_client_order_id,
+        )
+        if finalized is None:
+            raise DatabaseTransactionError(
+                "Finalized stealth placement attempt could not be read back",
+                client_order_id=placement_client_order_id,
+            )
+    return StealthPlacementFinalization(attempt=finalized)
+
+
+def finalize_stealth_placement_attempt(
+    *,
+    placement_client_order_id: str,
+    outcome: OrderPlacementOutcome,
+    exchange_order_id: Optional[str],
+    failure_reason: Optional[str],
+    accepted_state: Optional[StealthAcceptedPlacementState] = None,
+    db_client: Optional[PostgresDB] = None,
+) -> StealthPlacementFinalization:
+    """Persist one classified REST outcome without permitting resubmission."""
+
+    desired_status = {
+        OrderPlacementOutcome.ACCEPTED: StealthPlacementAttemptStatus.ACCEPTED,
+        OrderPlacementOutcome.REJECTED: StealthPlacementAttemptStatus.REJECTED,
+        OrderPlacementOutcome.INDETERMINATE: (
+            StealthPlacementAttemptStatus.INDETERMINATE
+        ),
+    }[OrderPlacementOutcome(outcome)]
+    return _commit_stealth_placement_status(
+        placement_client_order_id=placement_client_order_id,
+        desired_status=desired_status,
+        exchange_order_id=exchange_order_id,
+        failure_reason=failure_reason,
+        accepted_state=accepted_state,
+        allow_recovery=False,
+        db_client=db_client,
+    )
+
+
+def abort_stealth_placement_attempt(
+    *,
+    placement_client_order_id: str,
+    failure_reason: str,
+    db_client: Optional[PostgresDB] = None,
+) -> StealthPlacementFinalization:
+    """Record that a prepared attempt was locally stopped before REST placement."""
+
+    return _commit_stealth_placement_status(
+        placement_client_order_id=placement_client_order_id,
+        desired_status=StealthPlacementAttemptStatus.ABORTED,
+        exchange_order_id=None,
+        failure_reason=failure_reason,
+        accepted_state=None,
+        allow_recovery=False,
+        db_client=db_client,
+    )
+
+
+def list_unresolved_stealth_placement_attempts(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> List[StealthPlacementAttempt]:
+    """Return every attempt whose acceptance truth still requires recovery."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_query(
+        f"""
+        SELECT {_STEALTH_PLACEMENT_ATTEMPT_SELECT}
+          FROM stealth_placement_attempts
+         WHERE status = ANY(%s)
+         ORDER BY prepared_at, placement_client_order_id
+        """,
+        ([
+            StealthPlacementAttemptStatus.PREPARED.value,
+            StealthPlacementAttemptStatus.INDETERMINATE.value,
+            StealthPlacementAttemptStatus.QUARANTINED.value,
+        ],),
+    )
+    return [_placement_attempt_from_mapping(row) for row in rows]
+
+
+def quarantine_stealth_placement_attempt(
+    *,
+    placement_client_order_id: str,
+    failure_reason: str,
+    db_client: Optional[PostgresDB] = None,
+) -> StealthPlacementFinalization:
+    """Persist fail-closed recovery evidence without manufacturing an outcome."""
+
+    reason = str(failure_reason)[:512]
+    client = db_client if db_client is not None else DB_CLIENT
+    with _stealth_placement_transaction(client) as cursor:
+        attempt = _select_placement_attempt_for_update(
+            cursor,
+            placement_client_order_id,
+        )
+        if attempt is None:
+            raise DatabaseTransactionError(
+                "Stealth placement attempt does not exist",
+                client_order_id=placement_client_order_id,
+            )
+        if attempt.status in _IMMUTABLE_PLACEMENT_ATTEMPT_STATUSES:
+            raise DatabaseTransactionError(
+                "Final stealth placement evidence cannot be quarantined",
+                client_order_id=placement_client_order_id,
+            )
+        cursor.execute(
+            """
+            UPDATE stealth_placement_attempts
+               SET status = %s,
+                   failure_reason = %s,
+                   recovery_attempt_count = recovery_attempt_count + 1,
+                   quarantined_at = CURRENT_TIMESTAMP,
+                   updated_at = CURRENT_TIMESTAMP
+             WHERE placement_client_order_id = %s
+            """,
+            (
+                StealthPlacementAttemptStatus.QUARANTINED.value,
+                reason,
+                placement_client_order_id,
+            ),
+        )
+        quarantined = _select_placement_attempt_for_update(
+            cursor,
+            placement_client_order_id,
+        )
+        if quarantined is None:
+            raise DatabaseTransactionError(
+                "Quarantined stealth placement attempt could not be read back",
+                client_order_id=placement_client_order_id,
+            )
+    return StealthPlacementFinalization(attempt=quarantined)
+
+
+def recover_accepted_stealth_placement_attempt(
+    *,
+    placement_client_order_id: str,
+    exchange_order_id: str,
+    db_client: Optional[PostgresDB] = None,
+) -> StealthPlacementFinalization:
+    """Atomically apply exact exchange acceptance evidence during startup."""
+
+    return _commit_stealth_placement_status(
+        placement_client_order_id=placement_client_order_id,
+        desired_status=StealthPlacementAttemptStatus.ACCEPTED,
+        exchange_order_id=exchange_order_id,
+        failure_reason=None,
+        accepted_state=None,
+        allow_recovery=True,
+        db_client=db_client,
+    )
 
 
 # ---------------------------------------------------------------------------

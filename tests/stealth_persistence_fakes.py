@@ -5,8 +5,18 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Dict, List, Mapping, Optional
 
-from core.enums import FollowUpKind, TerminalFollowUpDecision
+from core.enums import (
+    FollowUpKind,
+    OrderPlacementOutcome,
+    StealthPlacementAttemptStatus,
+    TerminalFollowUpDecision,
+)
 from core.models import (
+    StealthAcceptedPlacementState,
+    StealthPlacementAdmission,
+    StealthPlacementAttempt,
+    StealthPlacementAttemptIntent,
+    StealthPlacementFinalization,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -19,6 +29,10 @@ class InertStealthPersistence:
     def __init__(self) -> None:
         self._terminal_decisions: Dict[
             tuple[str, str], TerminalFollowUpCommitResult
+        ] = {}
+        self._placement_attempts: Dict[str, StealthPlacementAttempt] = {}
+        self.accepted_stealth_states: Dict[
+            str, StealthAcceptedPlacementState
         ] = {}
 
     def ensure_stealth_order_storage(self) -> None:
@@ -120,6 +134,173 @@ class InertStealthPersistence:
 
     def record_accepted_execution(self, **_kwargs: Any) -> bool:
         return True
+
+    def prepare_stealth_placement_attempt(
+        self,
+        intent: StealthPlacementAttemptIntent,
+    ) -> StealthPlacementAdmission:
+        existing = self._placement_attempts.get(
+            intent.placement_client_order_id
+        )
+        if existing is not None:
+            return StealthPlacementAdmission(attempt=existing, replayed=True)
+        if intent.placement_client_order_id == intent.stealth_order_id:
+            if not self.update_order_parent_price(
+                intent.placement_client_order_id,
+                float(intent.limit_price),
+            ):
+                raise RuntimeError("order_parent price update did not complete")
+        else:
+            parent_id = self.insert_order_parent(
+                client_order_id=intent.placement_client_order_id,
+                product_id=intent.product_id,
+                side=intent.side.value,
+                size=float(intent.size),
+                price=float(intent.limit_price),
+                target_movement=float(intent.target_movement),
+                target_movement_type=intent.target_movement_type.value,
+                max_order_replacement=intent.max_order_replacement,
+                current_order_replacement=0,
+                status="PENDING",
+                parent_order_id=intent.root_client_order_id,
+                execution_owner_client_order_id=intent.stealth_order_id,
+            )
+            if parent_id is None:
+                raise RuntimeError("order_parent insert returned no row id")
+        attempt = StealthPlacementAttempt(
+            attempt_id=intent.attempt_id,
+            placement_client_order_id=intent.placement_client_order_id,
+            stealth_order_id=intent.stealth_order_id,
+            root_client_order_id=intent.root_client_order_id,
+            kind=intent.kind,
+            status=StealthPlacementAttemptStatus.PREPARED,
+            product_id=intent.product_id,
+            side=intent.side,
+            size=intent.size,
+            limit_price=intent.limit_price,
+            post_only=intent.post_only,
+            target_movement=intent.target_movement,
+            target_movement_type=intent.target_movement_type,
+            max_order_replacement=intent.max_order_replacement,
+            context=dict(intent.context),
+        )
+        self._placement_attempts[intent.placement_client_order_id] = attempt
+        return StealthPlacementAdmission(attempt=attempt)
+
+    def finalize_stealth_placement_attempt(
+        self,
+        *,
+        placement_client_order_id: str,
+        outcome: OrderPlacementOutcome,
+        exchange_order_id: Optional[str],
+        failure_reason: Optional[str],
+        accepted_state: Optional[StealthAcceptedPlacementState] = None,
+    ) -> StealthPlacementFinalization:
+        attempt = self._placement_attempts[placement_client_order_id]
+        status = {
+            OrderPlacementOutcome.ACCEPTED: (
+                StealthPlacementAttemptStatus.ACCEPTED
+            ),
+            OrderPlacementOutcome.REJECTED: (
+                StealthPlacementAttemptStatus.REJECTED
+            ),
+            OrderPlacementOutcome.INDETERMINATE: (
+                StealthPlacementAttemptStatus.INDETERMINATE
+            ),
+        }[outcome]
+        if attempt.status is status:
+            return StealthPlacementFinalization(
+                attempt=attempt,
+                replayed=True,
+            )
+        if outcome is OrderPlacementOutcome.ACCEPTED:
+            if not self.record_accepted_execution(
+                client_order_id=attempt.placement_client_order_id,
+                root_client_order_id=attempt.root_client_order_id,
+                exchange_order_id=str(exchange_order_id),
+                product_id=attempt.product_id,
+                side=attempt.side.value,
+                intended_size=attempt.size,
+            ):
+                raise RuntimeError("accepted execution identity was not persisted")
+        else:
+            self.update_order_parent_status(
+                placement_client_order_id,
+                "FAILED",
+            )
+        finalized = replace(
+            attempt,
+            status=status,
+            exchange_order_id=exchange_order_id,
+            failure_reason=failure_reason,
+        )
+        self._placement_attempts[placement_client_order_id] = finalized
+        if accepted_state is not None:
+            self.accepted_stealth_states[
+                placement_client_order_id
+            ] = accepted_state
+        return StealthPlacementFinalization(attempt=finalized)
+
+    def abort_stealth_placement_attempt(
+        self,
+        *,
+        placement_client_order_id: str,
+        failure_reason: str,
+    ) -> StealthPlacementFinalization:
+        attempt = replace(
+            self._placement_attempts[placement_client_order_id],
+            status=StealthPlacementAttemptStatus.ABORTED,
+            failure_reason=failure_reason,
+        )
+        self._placement_attempts[placement_client_order_id] = attempt
+        return StealthPlacementFinalization(attempt=attempt)
+
+    def list_unresolved_stealth_placement_attempts(
+        self,
+    ) -> List[StealthPlacementAttempt]:
+        return [
+            attempt
+            for attempt in self._placement_attempts.values()
+            if attempt.status in {
+                StealthPlacementAttemptStatus.PREPARED,
+                StealthPlacementAttemptStatus.INDETERMINATE,
+                StealthPlacementAttemptStatus.QUARANTINED,
+            }
+        ]
+
+    def quarantine_stealth_placement_attempt(
+        self,
+        *,
+        placement_client_order_id: str,
+        failure_reason: str,
+    ) -> StealthPlacementFinalization:
+        attempt = replace(
+            self._placement_attempts[placement_client_order_id],
+            status=StealthPlacementAttemptStatus.QUARANTINED,
+            failure_reason=failure_reason,
+            recovery_attempt_count=(
+                self._placement_attempts[
+                    placement_client_order_id
+                ].recovery_attempt_count + 1
+            ),
+        )
+        self._placement_attempts[placement_client_order_id] = attempt
+        return StealthPlacementFinalization(attempt=attempt)
+
+    def recover_accepted_stealth_placement_attempt(
+        self,
+        *,
+        placement_client_order_id: str,
+        exchange_order_id: str,
+    ) -> StealthPlacementFinalization:
+        attempt = replace(
+            self._placement_attempts[placement_client_order_id],
+            status=StealthPlacementAttemptStatus.ACCEPTED,
+            exchange_order_id=exchange_order_id,
+            failure_reason=None,
+        )
+        self._placement_attempts[placement_client_order_id] = attempt
+        return StealthPlacementFinalization(attempt=attempt)
 
     def update_order_parent_execution_statuses(
         self,

@@ -4,14 +4,35 @@ import os
 import subprocess
 import sys
 import uuid
+from dataclasses import replace
+from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from psycopg2 import sql
+from psycopg2.extensions import TRANSACTION_STATUS_IDLE
 
-from core.enums import OrderSide, OrderStatus, TargetMovementType
+from core.enums import (
+    OrderPlacementOutcome,
+    OrderSide,
+    OrderStatus,
+    StealthOrderStatus,
+    StealthPlacementAttemptKind,
+    StealthPlacementAttemptStatus,
+    TargetMovementType,
+)
+from core.exceptions import DatabaseTransactionError
+from core.models import (
+    StealthAcceptedPlacementState,
+    StealthPlacementAttemptIntent,
+)
 from database.database import PostgresDB
-from database.order import update_order_parent_execution_statuses
+from database.execution_persistence import DatabaseOrderPersistenceAdapter
+from database.order import (
+    clear_all_stealth_orders,
+    update_order_parent_execution_statuses,
+)
 from database.schema import (
     ALLOWED_DEPLOYMENT_TABLES,
     REQUIRED_TABLES,
@@ -58,7 +79,7 @@ def fresh_runtime_schema(monkeypatch):
 
 
 def test_database_schema_bootstrap_is_complete_and_idempotent():
-    assert len(REQUIRED_TABLES) == 12
+    assert len(REQUIRED_TABLES) == 13
     assert "conditional_orders" not in REQUIRED_TABLES
 
     initialize_database_schema()
@@ -232,6 +253,362 @@ def test_database_schema_bootstrap_is_complete_and_idempotent():
     )
     assert len(terminal_child_guard) == 1
 
+    placement_attempt_columns = db.execute_query(
+        """
+        SELECT column_name, data_type, is_nullable
+          FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name = 'stealth_placement_attempts'
+           AND column_name = ANY(%s)
+         ORDER BY ordinal_position
+        """,
+        ([
+            "attempt_id",
+            "placement_client_order_id",
+            "stealth_order_id",
+            "root_client_order_id",
+            "attempt_kind",
+            "status",
+            "exchange_order_id",
+            "context_json",
+        ],),
+    )
+    assert [row["column_name"] for row in placement_attempt_columns] == [
+        "attempt_id",
+        "placement_client_order_id",
+        "stealth_order_id",
+        "root_client_order_id",
+        "attempt_kind",
+        "status",
+        "context_json",
+        "exchange_order_id",
+    ]
+    placement_attempt_foreign_keys = db.execute_query(
+        """
+        SELECT constraint_name
+          FROM information_schema.table_constraints
+         WHERE table_schema = current_schema()
+           AND table_name = 'stealth_placement_attempts'
+           AND constraint_type = 'FOREIGN KEY'
+        """
+    )
+    assert placement_attempt_foreign_keys == []
+
+
+def _seed_stealth_placement_root(
+    db: PostgresDB,
+    stealth_order_id: str,
+) -> None:
+    with db.get_cursor() as cursor:
+        cursor.execute(
+            """
+            INSERT INTO order_parent (
+                client_order_id, product_id, side, size, price, status,
+                target_movement, target_movement_type,
+                execution_owner_client_order_id
+            ) VALUES (%s, 'BTC-USDC', 'BUY', 1, 90000, 'PENDING',
+                      0.004, 'P', %s)
+            """,
+            (stealth_order_id, stealth_order_id),
+        )
+        cursor.execute(
+            """
+            INSERT INTO stealth_orders (
+                stealth_order_id, product_id, side, total_size,
+                remaining_size, limit_price, status,
+                reveal_condition_type, reveal_condition_json,
+                anchor_repricing_state_json
+            ) VALUES (%s, 'BTC-USDC', 'BUY', 1, 1, 90000,
+                      'TRIGGERED', 'time_delay', '{}'::jsonb, '{}'::jsonb)
+            """,
+            (stealth_order_id,),
+        )
+
+
+def _placement_intent(
+    *,
+    stealth_order_id: str,
+    placement_client_order_id: str,
+    attempt_id: str,
+) -> StealthPlacementAttemptIntent:
+    return StealthPlacementAttemptIntent(
+        attempt_id=attempt_id,
+        placement_client_order_id=placement_client_order_id,
+        stealth_order_id=stealth_order_id,
+        root_client_order_id=stealth_order_id,
+        kind=StealthPlacementAttemptKind.REVEAL,
+        product_id="BTC-USDC",
+        side=OrderSide.BUY,
+        size=Decimal("1"),
+        limit_price=Decimal("90000"),
+        post_only=False,
+        target_movement=Decimal("0.004"),
+        target_movement_type=TargetMovementType.PERCENTAGE,
+        max_order_replacement=2,
+        context={"source": "regression"},
+    )
+
+
+def test_placement_admission_and_acceptance_are_atomic(
+    fresh_runtime_schema,
+    monkeypatch,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    initialize_database_schema()
+    stealth_order_id = str(uuid.uuid4())
+    placement_client_order_id = str(uuid.uuid4())
+    attempt_id = str(uuid.uuid4())
+    try:
+        _seed_stealth_placement_root(db, stealth_order_id)
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        intent = _placement_intent(
+            stealth_order_id=stealth_order_id,
+            placement_client_order_id=placement_client_order_id,
+            attempt_id=attempt_id,
+        )
+
+        admitted = persistence.prepare_stealth_placement_attempt(intent)
+        replayed = persistence.prepare_stealth_placement_attempt(intent)
+
+        assert admitted.replayed is False
+        assert replayed.replayed is True
+        parent_and_attempt = db.execute_query(
+            """
+            SELECT p.parent_order_id, p.execution_owner_client_order_id,
+                   a.status, a.attempt_kind
+              FROM order_parent AS p
+              JOIN stealth_placement_attempts AS a
+                ON a.placement_client_order_id = p.client_order_id
+             WHERE p.client_order_id = %s
+            """,
+            (placement_client_order_id,),
+        )
+        assert parent_and_attempt == [{
+            "parent_order_id": stealth_order_id,
+            "execution_owner_client_order_id": stealth_order_id,
+            "status": StealthPlacementAttemptStatus.PREPARED.value,
+            "attempt_kind": StealthPlacementAttemptKind.REVEAL.value,
+        }]
+
+        reveal_event = {
+            "reveal_number": 1,
+            "placement_client_order_id": placement_client_order_id,
+            "exchange_order_id": "exchange-order-atomic",
+            "placement_success": True,
+        }
+        finalized = persistence.finalize_stealth_placement_attempt(
+            placement_client_order_id=placement_client_order_id,
+            outcome=OrderPlacementOutcome.ACCEPTED,
+            exchange_order_id="exchange-order-atomic",
+            failure_reason=None,
+            accepted_state=StealthAcceptedPlacementState(
+                status=StealthOrderStatus.REVEALED,
+                revealed_size=Decimal("1"),
+                remaining_size=Decimal("0"),
+                visibility_score=Decimal("1"),
+                revealed_orders=(reveal_event,),
+                limit_price=Decimal("90000"),
+                anchor_repricing_state={
+                    "active_placement_client_order_id": (
+                        placement_client_order_id
+                    ),
+                    "active_exchange_order_id": "exchange-order-atomic",
+                },
+                last_placement_at=datetime.utcnow(),
+            ),
+        )
+
+        assert finalized.attempt.status is (
+            StealthPlacementAttemptStatus.ACCEPTED
+        )
+        accepted_rows = db.execute_query(
+            """
+            SELECT a.status, a.exchange_order_id,
+                   e.exchange_order_id AS execution_exchange_order_id,
+                   s.status AS stealth_status, s.remaining_size
+              FROM stealth_placement_attempts AS a
+              JOIN order_execution_state AS e
+                ON e.client_order_id = a.placement_client_order_id
+              JOIN stealth_orders AS s
+                ON s.stealth_order_id = a.stealth_order_id
+             WHERE a.placement_client_order_id = %s
+            """,
+            (placement_client_order_id,),
+        )
+        assert accepted_rows[0]["status"] == "ACCEPTED"
+        assert accepted_rows[0]["exchange_order_id"] == "exchange-order-atomic"
+        assert (
+            accepted_rows[0]["execution_exchange_order_id"]
+            == "exchange-order-atomic"
+        )
+        assert accepted_rows[0]["stealth_status"] == "REVEALED"
+        assert Decimal(accepted_rows[0]["remaining_size"]) == 0
+    finally:
+        db.disconnect()
+
+
+def test_prepared_placement_can_recover_accepted_state_atomically(
+    fresh_runtime_schema,
+    monkeypatch,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    initialize_database_schema()
+    stealth_order_id = str(uuid.uuid4())
+    placement_client_order_id = str(uuid.uuid4())
+    try:
+        _seed_stealth_placement_root(db, stealth_order_id)
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        persistence.prepare_stealth_placement_attempt(
+            _placement_intent(
+                stealth_order_id=stealth_order_id,
+                placement_client_order_id=placement_client_order_id,
+                attempt_id=str(uuid.uuid4()),
+            )
+        )
+
+        recovered = (
+            persistence.recover_accepted_stealth_placement_attempt(
+                placement_client_order_id=placement_client_order_id,
+                exchange_order_id="exchange-order-recovered",
+            )
+        )
+
+        assert recovered.attempt.status is (
+            StealthPlacementAttemptStatus.ACCEPTED
+        )
+        rows = db.execute_query(
+            """
+            SELECT a.status, a.exchange_order_id,
+                   e.exchange_order_id AS execution_exchange_order_id,
+                   s.status AS stealth_status, s.revealed_size,
+                   s.remaining_size, s.revealed_orders
+              FROM stealth_placement_attempts AS a
+              JOIN order_execution_state AS e
+                ON e.client_order_id = a.placement_client_order_id
+              JOIN stealth_orders AS s
+                ON s.stealth_order_id = a.stealth_order_id
+             WHERE a.placement_client_order_id = %s
+            """,
+            (placement_client_order_id,),
+        )
+        assert rows[0]["status"] == "ACCEPTED"
+        assert rows[0]["exchange_order_id"] == "exchange-order-recovered"
+        assert (
+            rows[0]["execution_exchange_order_id"]
+            == "exchange-order-recovered"
+        )
+        assert rows[0]["stealth_status"] == "REVEALED"
+        assert Decimal(rows[0]["revealed_size"]) == 1
+        assert Decimal(rows[0]["remaining_size"]) == 0
+        reveal_history = rows[0]["revealed_orders"]
+        assert len(reveal_history) == 1
+        assert (
+            reveal_history[0]["placement_client_order_id"]
+            == placement_client_order_id
+        )
+        assert reveal_history[0]["recovered_from_order_history"] is True
+    finally:
+        db.disconnect()
+
+
+def test_conflicting_placement_replay_rolls_back_domain_transaction(
+    fresh_runtime_schema,
+    monkeypatch,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    initialize_database_schema()
+    stealth_order_id = str(uuid.uuid4())
+    placement_client_order_id = str(uuid.uuid4())
+    try:
+        _seed_stealth_placement_root(db, stealth_order_id)
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        intent = _placement_intent(
+            stealth_order_id=stealth_order_id,
+            placement_client_order_id=placement_client_order_id,
+            attempt_id=str(uuid.uuid4()),
+        )
+        persistence.prepare_stealth_placement_attempt(intent)
+
+        with pytest.raises(
+            DatabaseTransactionError,
+            match="replay conflicts with durable intent",
+        ):
+            persistence.prepare_stealth_placement_attempt(
+                replace(intent, limit_price=Decimal("90000.01"))
+            )
+
+        assert db._conn is not None
+        assert (
+            db._conn.get_transaction_status() == TRANSACTION_STATUS_IDLE
+        )
+    finally:
+        db.disconnect()
+
+
+def test_failed_journal_insert_rolls_back_parent_and_guarded_cleanup_retains_journal(
+    fresh_runtime_schema,
+    monkeypatch,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    initialize_database_schema()
+    stealth_order_id = str(uuid.uuid4())
+    first_placement_id = str(uuid.uuid4())
+    second_placement_id = str(uuid.uuid4())
+    shared_attempt_id = str(uuid.uuid4())
+    try:
+        _seed_stealth_placement_root(db, stealth_order_id)
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        first = _placement_intent(
+            stealth_order_id=stealth_order_id,
+            placement_client_order_id=first_placement_id,
+            attempt_id=shared_attempt_id,
+        )
+        persistence.prepare_stealth_placement_attempt(first)
+
+        with pytest.raises(Exception):
+            persistence.prepare_stealth_placement_attempt(
+                _placement_intent(
+                    stealth_order_id=stealth_order_id,
+                    placement_client_order_id=second_placement_id,
+                    attempt_id=shared_attempt_id,
+                )
+            )
+        assert db.execute_query(
+            "SELECT client_order_id FROM order_parent WHERE client_order_id = %s",
+            (second_placement_id,),
+        ) == []
+
+        persistence.abort_stealth_placement_attempt(
+            placement_client_order_id=first_placement_id,
+            failure_reason="operator test abort",
+        )
+        db.execute_update(
+            "UPDATE stealth_orders SET status = 'CANCELLED' "
+            "WHERE stealth_order_id = %s",
+            (stealth_order_id,),
+        )
+        result = clear_all_stealth_orders(db_client=db)
+
+        assert result["success"] is True
+        retained = db.execute_query(
+            """
+            SELECT status FROM stealth_placement_attempts
+             WHERE placement_client_order_id = %s
+            """,
+            (first_placement_id,),
+        )
+        assert retained == [{"status": "ABORTED"}]
+    finally:
+        db.disconnect()
+
 
 def test_schema_bootstrap_does_not_import_live_runtime_configuration():
     source = (PROJECT_ROOT / "database" / "order.py").read_text(encoding="utf-8")
@@ -331,7 +708,7 @@ def test_runtime_database_bootstrap_verifies_target_and_required_schema(
     assert f"Configured runtime database: {configured_target}" in result.stdout
     assert "Connected database identity:" in result.stdout
     assert "Fresh trading-state check:" in result.stdout
-    assert "12 required tables verified" in result.stdout
+    assert "13 required tables verified" in result.stdout
     assert (
         f"Runtime database schema bootstrap complete for {configured_target}."
         in result.stdout

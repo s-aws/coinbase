@@ -53,6 +53,7 @@ def _manager(**kwargs) -> StealthOrderManager:
     return StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
         **kwargs,
     )

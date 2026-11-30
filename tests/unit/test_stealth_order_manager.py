@@ -24,6 +24,7 @@ def _manager(*, persistence=None, rest_client=None, **kwargs):
     return StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
         rest_client=rest_client,
         product_metadata_reader=_PRODUCT_METADATA.get,

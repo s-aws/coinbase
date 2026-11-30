@@ -113,6 +113,7 @@ def test_follow_up_stealth_order_keeps_flat_parent_hierarchy():
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
     )
 

@@ -192,6 +192,11 @@ idempotent `database.schema` implementation and verifies every required table.
 It does not delete rows/tables, contact Coinbase, or start the engine.
 `main.py` deliberately does not perform full schema DDL.
 
+At runtime, unresolved durable stealth placement attempts are reconciled
+against fully paginated authenticated Coinbase order history before stealth
+orders are hydrated. Missing, duplicate, incomplete, or contradictory evidence
+fails startup closed; the runtime never blindly resubmits a prepared attempt.
+
 ### 4. Validate and deploy the complete engine
 
 ```bash

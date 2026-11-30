@@ -93,6 +93,7 @@ from core.enums import (
     StealthLifecycleEvent,
     StealthMutationKind,
     StealthOrderStatus,
+    StealthPlacementAttemptKind,
     TargetMovementType,
 )
 from core.exceptions import (
@@ -109,6 +110,7 @@ from core.execution_ports import (
     OrderPlacementHooks,
     StealthOrderPersistence,
     StealthParentPersistence,
+    StealthPlacementPersistence,
     StealthLifecycleHooks,
     TerminalFollowUpPersistence,
 )
@@ -118,6 +120,8 @@ from core.models import (
     PendingRearmState,
     RepricingPolicy,
     RepricingState,
+    StealthAcceptedPlacementState,
+    StealthPlacementAttemptIntent,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -268,6 +272,7 @@ class StealthOrderManager:
         *,
         stealth_order_persistence: StealthOrderPersistence,
         stealth_parent_persistence: StealthParentPersistence,
+        stealth_placement_persistence: StealthPlacementPersistence,
         terminal_follow_up_persistence: TerminalFollowUpPersistence,
         log_callback=None,
         order_placement_hooks: Optional[OrderPlacementHooks] = None,
@@ -284,6 +289,7 @@ class StealthOrderManager:
         Args:
             stealth_order_persistence: Authoritative stealth-state and audit storage.
             stealth_parent_persistence: Flat parent/placement row storage.
+            stealth_placement_persistence: Atomic placement-attempt journal.
             terminal_follow_up_persistence: Atomic terminal-child persistence.
             log_callback: Optional logging callback (log_type, message). Defaults to proper logging_service.
             order_placement_hooks: Ordered pre/post submission hooks.
@@ -292,6 +298,7 @@ class StealthOrderManager:
         """
         self._stealth_order_persistence = stealth_order_persistence
         self._stealth_parent_persistence = stealth_parent_persistence
+        self._stealth_placement_persistence = stealth_placement_persistence
         self._terminal_follow_up_persistence = terminal_follow_up_persistence
         self.logger = get_logger("StealthOrderManager")
         self.log_callback = log_callback or self._default_log
@@ -1268,6 +1275,7 @@ class StealthOrderManager:
     # post-only intent of TOP_OF_BOOK / MIDPOINT reveals and charge the
     # operator the wrong fee tier.
     POST_ONLY_MAX_ATTEMPTS = 3
+    PLACEMENT_FINALIZATION_MAX_ATTEMPTS = 3
 
     def _get_price_increment(self, product_id: str) -> Optional[str]:
         """Return the current authoritative price increment, when available."""
@@ -1573,6 +1581,144 @@ class StealthOrderManager:
             },
         )
         return False
+
+    def _prepare_durable_placement_attempt(
+        self,
+        order: Dict[str, Any],
+        intent: StealthPlacementAttemptIntent,
+    ) -> bool:
+        """Commit admission before REST; a replay is potentially already sent."""
+
+        try:
+            admission = (
+                self._stealth_placement_persistence
+                .prepare_stealth_placement_attempt(intent)
+            )
+        except Exception as error:
+            get_runtime_controller().request_pause()
+            self.log_callback(
+                "error",
+                {
+                    "event": "stealth_placement_admission_failed",
+                    "stealth_order_id": order.get("stealth_order_id"),
+                    "placement_client_order_id": (
+                        intent.placement_client_order_id
+                    ),
+                    "error": str(error),
+                    "note": "No Coinbase placement request was made.",
+                },
+            )
+            return False
+        if admission.replayed:
+            get_runtime_controller().request_pause()
+            self.log_callback(
+                "error",
+                {
+                    "event": "stealth_placement_admission_replayed",
+                    "stealth_order_id": order.get("stealth_order_id"),
+                    "placement_client_order_id": (
+                        intent.placement_client_order_id
+                    ),
+                    "attempt_status": admission.attempt.status.value,
+                    "note": (
+                        "The durable attempt may already have been sent; "
+                        "Coinbase placement was not repeated."
+                    ),
+                },
+            )
+            return False
+        return True
+
+    def _retry_placement_journal_write(
+        self,
+        order: Dict[str, Any],
+        *,
+        placement_client_order_id: str,
+        stage: str,
+        operation: Callable[[], Any],
+    ) -> bool:
+        """Retry only the local journal write, never the exchange request."""
+
+        last_error: Optional[Exception] = None
+        for attempt_number in range(
+            1,
+            self.PLACEMENT_FINALIZATION_MAX_ATTEMPTS + 1,
+        ):
+            try:
+                result = operation()
+                if result is not False and result is not None:
+                    return True
+                last_error = RuntimeError(
+                    "placement journal operation did not complete"
+                )
+            except Exception as error:
+                last_error = error
+            get_runtime_controller().request_pause()
+            if attempt_number < self.PLACEMENT_FINALIZATION_MAX_ATTEMPTS:
+                time.sleep(0.05 * attempt_number)
+
+        self.log_callback(
+            "error",
+            {
+                "event": "stealth_placement_journal_write_failed",
+                "stealth_order_id": order.get("stealth_order_id"),
+                "placement_client_order_id": placement_client_order_id,
+                "stage": stage,
+                "attempts": self.PLACEMENT_FINALIZATION_MAX_ATTEMPTS,
+                "error": str(last_error),
+                "note": (
+                    "No exchange request was repeated; the prepared attempt "
+                    "must be resolved by startup recovery."
+                ),
+            },
+        )
+        return False
+
+    def _finalize_durable_placement_attempt(
+        self,
+        order: Dict[str, Any],
+        *,
+        placement_client_order_id: str,
+        outcome: OrderPlacementOutcome,
+        exchange_order_id: Optional[str],
+        failure_reason: Optional[str],
+        accepted_state: Optional[StealthAcceptedPlacementState] = None,
+    ) -> bool:
+        return self._retry_placement_journal_write(
+            order,
+            placement_client_order_id=placement_client_order_id,
+            stage=f"finalize_{outcome.value.lower()}",
+            operation=lambda: (
+                self._stealth_placement_persistence
+                .finalize_stealth_placement_attempt(
+                    placement_client_order_id=placement_client_order_id,
+                    outcome=outcome,
+                    exchange_order_id=exchange_order_id,
+                    failure_reason=failure_reason,
+                    accepted_state=accepted_state,
+                )
+            ),
+        )
+
+    def _abort_durable_placement_attempt(
+        self,
+        order: Dict[str, Any],
+        *,
+        placement_client_order_id: str,
+        failure_reason: str,
+    ) -> bool:
+        return self._retry_placement_journal_write(
+            order,
+            placement_client_order_id=placement_client_order_id,
+            stage="abort_before_rest",
+            operation=lambda: (
+                self._stealth_placement_persistence
+                .abort_stealth_placement_attempt(
+                    placement_client_order_id=placement_client_order_id,
+                    failure_reason=failure_reason,
+                )
+            ),
+        )
 
     def _record_terminal_placement_failure(
         self,
@@ -3575,11 +3721,87 @@ class StealthOrderManager:
 
             rest_client = self._require_rest_client()
 
+            # Prepare the replacement identity before cancelling the live
+            # order. If admission fails, neither exchange mutation occurs.
+            placement_client_order_id = str(uuid.uuid4())
+            placement_size = safe_float(
+                order.get("remaining_size"),
+                default=0.0,
+            )
+            try:
+                inherited_tm, inherited_tm_type, _src = \
+                    self._resolve_target_movement_for_plan(sid, order)
+                effective_tm = (
+                    plan.new_target_movement
+                    if plan.new_target_movement is not None
+                    else inherited_tm
+                )
+                effective_tm_type = (
+                    plan.new_target_movement_type
+                    if plan.new_target_movement_type is not None
+                    else inherited_tm_type
+                )
+                move_intent = StealthPlacementAttemptIntent(
+                    attempt_id=str(uuid.uuid4()),
+                    placement_client_order_id=placement_client_order_id,
+                    stealth_order_id=sid,
+                    root_client_order_id=plan.root_parent_client_order_id,
+                    kind=StealthPlacementAttemptKind.MOVE,
+                    product_id=str(order["product_id"]),
+                    side=OrderSide(str(order["side"]).upper()),
+                    size=Decimal(str(placement_size)),
+                    limit_price=Decimal(str(new_price)),
+                    post_only=False,
+                    target_movement=Decimal(str(effective_tm or 0)),
+                    target_movement_type=TargetMovementType(
+                        effective_tm_type
+                        or TargetMovementType.PERCENTAGE.value
+                    ),
+                    max_order_replacement=int(
+                        order.get("max_order_replacements") or 0
+                    ),
+                    context={
+                        "move_reason": (
+                            plan.reason.value
+                            if plan.reason is not None
+                            else None
+                        ),
+                        "move_notes": plan.notes,
+                        "previous_exchange_order_id": (
+                            plan.old_exchange_order_id
+                        ),
+                        "previous_submitted_price": (
+                            plan.old_submitted_price
+                        ),
+                        "market_bid": plan.market_bid,
+                        "market_ask": plan.market_ask,
+                        "market_source": plan.reveal_plan.market_source,
+                    },
+                )
+            except (TypeError, ValueError) as intent_error:
+                get_runtime_controller().request_pause()
+                raise StealthMoveError(
+                    f"move placement intent is invalid: {intent_error}",
+                    stealth_order_id=sid,
+                    stage="prepare",
+                ) from intent_error
+            if not self._prepare_durable_placement_attempt(order, move_intent):
+                raise StealthMoveError(
+                    "move placement admission did not complete; runtime paused",
+                    stealth_order_id=sid,
+                    stage="prepare",
+                )
+
             # === CANCEL ===
             try:
                 with get_runtime_controller().track_inflight(INFLIGHT_REST_PLACE):
                     rest_client.cancel_orders(order_ids=[plan.old_exchange_order_id])
             except Exception as cancel_exc:
+                self._abort_durable_placement_attempt(
+                    order,
+                    placement_client_order_id=placement_client_order_id,
+                    failure_reason=f"old-order cancel failed: {cancel_exc}",
+                )
                 self.log_callback(
                     "error",
                     {
@@ -3619,56 +3841,6 @@ class StealthOrderManager:
             )
 
             # === PLACE ===
-            placement_client_order_id = str(uuid.uuid4())
-
-            # Pre-insert the chain-linked parent row before REST so websocket
-            # acceptance cannot race in and create a detached root.
-            placement_parent_inserted = False
-            placement_parent_error: Optional[Exception] = None
-            try:
-                inherited_tm, inherited_tm_type, _src = \
-                    self._resolve_target_movement_for_plan(sid, order)
-                effective_tm = (
-                    plan.new_target_movement
-                    if plan.new_target_movement is not None
-                    else inherited_tm
-                )
-                effective_tm_type = (
-                    plan.new_target_movement_type
-                    if plan.new_target_movement_type is not None
-                    else inherited_tm_type
-                )
-                placement_parent_id = self._stealth_parent_persistence.insert_order_parent(
-                    client_order_id=placement_client_order_id,
-                    product_id=order["product_id"],
-                    side=order["side"],
-                    size=safe_float(order.get("remaining_size"), default=0.0),
-                    price=new_price,
-                    target_movement=effective_tm if effective_tm is not None else 0.0,
-                    target_movement_type=effective_tm_type or "P",
-                    max_order_replacement=int(order.get("max_order_replacements") or 0),
-                    current_order_replacement=0,
-                    status=OrderStatus.PENDING.value,
-                    parent_order_id=plan.root_parent_client_order_id,
-                    execution_owner_client_order_id=sid,
-                )
-                placement_parent_inserted = placement_parent_id is not None
-                if not placement_parent_inserted:
-                    placement_parent_error = RuntimeError(
-                        "order_parent insert returned no row id"
-                    )
-            except Exception as parent_insert_error:
-                placement_parent_error = parent_insert_error
-                self.log_callback(
-                    "warning",
-                    {
-                        "event": "stealth_move_order_parent_insert_failed",
-                        "stealth_order_id": sid,
-                        "placement_client_order_id": placement_client_order_id,
-                        "error": str(parent_insert_error),
-                    },
-                )
-
             order_result = None
             try:
                 with get_runtime_controller().track_inflight(INFLIGHT_REST_PLACE):
@@ -3676,7 +3848,7 @@ class StealthOrderManager:
                         product_id=order["product_id"],
                         side=order["side"],
                         limit_price=str(new_price),
-                        base_size=str(safe_float(order.get("remaining_size"), default=0.0)),
+                        base_size=str(placement_size),
                         client_order_id=placement_client_order_id,
                         post_only=False,
                     )
@@ -3695,6 +3867,13 @@ class StealthOrderManager:
                     classification.failure_reason
                     or f"placement outcome {classification.outcome.value}"
                 )
+                self._finalize_durable_placement_attempt(
+                    order,
+                    placement_client_order_id=placement_client_order_id,
+                    outcome=classification.outcome,
+                    exchange_order_id=classification.exchange_order_id,
+                    failure_reason=failure_reason,
+                )
                 self._record_terminal_placement_failure(
                     order,
                     placement_client_order_id=placement_client_order_id,
@@ -3702,7 +3881,7 @@ class StealthOrderManager:
                     submitted_price=new_price,
                     failure_reason=failure_reason,
                     outcome=classification.outcome,
-                    attempted_size=safe_float(order.get("remaining_size"), default=0.0),
+                    attempted_size=placement_size,
                     market_data={
                         "bid": plan.market_bid,
                         "ask": plan.market_ask,
@@ -3727,7 +3906,6 @@ class StealthOrderManager:
                         "new_placement_client_order_id": placement_client_order_id,
                         "placement_outcome": classification.outcome.value,
                         "failure_reason": failure_reason,
-                        "parent_row_pre_inserted": placement_parent_inserted,
                     },
                 )
                 try:
@@ -3756,11 +3934,6 @@ class StealthOrderManager:
                 )
 
             new_exchange_order_id = classification.exchange_order_id
-            index_succeeded = self._index_accepted_placement(
-                order,
-                placement_client_order_id,
-                source="move_acceptance",
-            )
 
             # === RESET STATE ===
             now = datetime.utcnow()
@@ -3779,21 +3952,11 @@ class StealthOrderManager:
                 f"move:{plan.reason.value if plan.reason is not None else 'unknown'}"
             )
 
-            order["anchor_repricing_state_json"] = fresh_state
-            if plan.reset_reveal_counters:
-                order["revealed_orders"] = []
-            order["limit_price"] = new_price
-            if plan.new_target_movement is not None:
-                order["target_movement"] = plan.new_target_movement
-            if plan.new_target_movement_type is not None:
-                order["target_movement_type"] = plan.new_target_movement_type
-            order["updated_at"] = now
-
             # Record a single reveal event for the new placement so the
             # audit history accounts for the move.
             move_reveal_event = {
                 "reveal_number": 1,
-                "revealed_size": safe_float(order.get("remaining_size"), default=0.0),
+                "revealed_size": placement_size,
                 "placement_price": new_price,
                 "placed_order_id": placement_client_order_id,
                 "placement_client_order_id": placement_client_order_id,
@@ -3813,32 +3976,53 @@ class StealthOrderManager:
                 "previous_exchange_order_id": plan.old_exchange_order_id,
                 "previous_submitted_price": plan.old_submitted_price,
             }
-            order.setdefault("revealed_orders", []).append(move_reveal_event)
-            identity_persisted = self._run_accepted_local_finalization_step(
+            accepted_move_events = (
+                [move_reveal_event]
+                if plan.reset_reveal_counters
+                else [
+                    *order.get("revealed_orders", []),
+                    move_reveal_event,
+                ]
+            )
+            accepted_move_state = StealthAcceptedPlacementState(
+                status=StealthOrderStatus.REVEALED,
+                revealed_size=Decimal(str(order.get("revealed_size") or 0)),
+                remaining_size=Decimal(str(order.get("remaining_size") or 0)),
+                visibility_score=Decimal(
+                    str(order.get("visibility_score") or 0)
+                ),
+                revealed_orders=tuple(accepted_move_events),
+                limit_price=Decimal(str(new_price)),
+                anchor_repricing_state=fresh_state,
+                last_placement_at=now,
+            )
+            identity_persisted = self._finalize_durable_placement_attempt(
                 order,
                 placement_client_order_id=placement_client_order_id,
+                outcome=OrderPlacementOutcome.ACCEPTED,
                 exchange_order_id=new_exchange_order_id,
-                stage="move.persist_execution_identity",
-                operation=lambda: (
-                    self._stealth_parent_persistence.record_accepted_execution(
-                        client_order_id=placement_client_order_id,
-                        root_client_order_id=plan.root_parent_client_order_id,
-                        exchange_order_id=new_exchange_order_id,
-                        product_id=order["product_id"],
-                        side=order["side"],
-                        intended_size=safe_float(
-                            order.get("remaining_size"),
-                            default=0.0,
-                        ),
-                    )
-                ),
-                incomplete_message=(
-                    "accepted move execution identity was not persisted"
-                ),
-                reveal_event=move_reveal_event,
+                failure_reason=None,
+                accepted_state=accepted_move_state,
             )
             if not identity_persisted:
                 get_runtime_controller().request_pause()
+
+            order["anchor_repricing_state_json"] = fresh_state
+            order["revealed_orders"] = accepted_move_events
+            order["limit_price"] = new_price
+            order["status"] = StealthOrderStatus.REVEALED.value
+            if plan.new_target_movement is not None:
+                order["target_movement"] = plan.new_target_movement
+            if plan.new_target_movement_type is not None:
+                order["target_movement_type"] = plan.new_target_movement_type
+            order["updated_at"] = now
+            order["last_placement_at"] = now
+
+            index_succeeded = self._index_accepted_placement(
+                order,
+                placement_client_order_id,
+                source="move_acceptance",
+            )
             if not index_succeeded:
                 self._record_accepted_local_finalization_error(
                     order,
@@ -3849,16 +4033,6 @@ class StealthOrderManager:
                         order.get("placement_index_error")
                         or "accepted placement could not be indexed"
                     ),
-                    reveal_event=move_reveal_event,
-                )
-
-            if placement_parent_error is not None:
-                self._record_accepted_local_finalization_error(
-                    order,
-                    placement_client_order_id=placement_client_order_id,
-                    exchange_order_id=new_exchange_order_id,
-                    stage="move.preinsert_parent",
-                    error=placement_parent_error,
                     reveal_event=move_reveal_event,
                 )
 
@@ -6125,73 +6299,12 @@ class StealthOrderManager:
             ):
                 return None
 
-        placement_parent_errors: Dict[str, Exception] = {}
-        root_parent_for_placement = (
-            resolve_stealth_chain_root(order)
-            if client_order_id != stealth_order_id
-            else None
-        )
+        root_parent_for_placement = resolve_stealth_chain_root(order)
         try:
             inherited_tm, inherited_tm_type, _src = \
                 self._resolve_target_movement_for_plan(stealth_order_id, order)
         except Exception:
             inherited_tm, inherited_tm_type = None, None
-
-        def _pre_insert_placement_row(coid: str, price: float) -> bool:
-            if coid == stealth_order_id or root_parent_for_placement is None:
-                if self._stealth_parent_persistence.update_order_parent_price(
-                    coid,
-                    price,
-                ):
-                    return True
-                parent_update_error = RuntimeError(
-                    "order_parent price update did not complete"
-                )
-                placement_parent_errors[coid] = parent_update_error
-                self.log_callback("warning", {
-                    "event": "reveal_placement_order_parent_price_update_failed",
-                    "stealth_order_id": stealth_order_id,
-                    "placement_client_order_id": coid,
-                    "error": str(parent_update_error),
-                })
-                return False
-            try:
-                placement_parent_id = self._stealth_parent_persistence.insert_order_parent(
-                    client_order_id=coid,
-                    product_id=order["product_id"],
-                    side=order["side"],
-                    size=slice_size,
-                    price=price,
-                    target_movement=inherited_tm if inherited_tm is not None else 0.0,
-                    target_movement_type=inherited_tm_type or "P",
-                    max_order_replacement=int(order.get("max_order_replacements") or 0),
-                    current_order_replacement=0,
-                    status=OrderStatus.PENDING.value,
-                    parent_order_id=root_parent_for_placement,
-                    execution_owner_client_order_id=stealth_order_id,
-                )
-                if placement_parent_id is None:
-                    parent_insert_error = RuntimeError(
-                        "order_parent insert returned no row id"
-                    )
-                    placement_parent_errors[coid] = parent_insert_error
-                    self.log_callback("warning", {
-                        "event": "reveal_placement_order_parent_pre_insert_failed",
-                        "stealth_order_id": stealth_order_id,
-                        "placement_client_order_id": coid,
-                        "error": str(parent_insert_error),
-                    })
-                    return False
-                return True
-            except Exception as parent_insert_error:
-                placement_parent_errors[coid] = parent_insert_error
-                self.log_callback("warning", {
-                    "event": "reveal_placement_order_parent_pre_insert_failed",
-                    "stealth_order_id": stealth_order_id,
-                    "placement_client_order_id": coid,
-                    "error": str(parent_insert_error),
-                })
-                return False
 
         max_attempts = self.POST_ONLY_MAX_ATTEMPTS if retry_post_only else 1
         attempt_price = float(order_for_submission["limit_price"])
@@ -6201,9 +6314,64 @@ class StealthOrderManager:
         classification = None
         post_only_attempts: List[Dict[str, Any]] = []
         retry_abort_reason = None
+        admission_blocked = False
+
+        try:
+            placement_side = OrderSide(str(order["side"]).upper())
+            placement_target_type = TargetMovementType(
+                inherited_tm_type or TargetMovementType.PERCENTAGE.value
+            )
+        except ValueError as identity_error:
+            get_runtime_controller().request_pause()
+            self.log_callback("error", {
+                "event": "stealth_placement_identity_invalid",
+                "stealth_order_id": stealth_order_id,
+                "error": str(identity_error),
+                "note": "No Coinbase placement request was made.",
+            })
+            return None
 
         for attempt_num in range(1, max_attempts + 1):
-            _pre_insert_placement_row(attempt_coid, attempt_price)
+            attempt_intent = StealthPlacementAttemptIntent(
+                attempt_id=str(uuid.uuid4()),
+                placement_client_order_id=attempt_coid,
+                stealth_order_id=stealth_order_id,
+                root_client_order_id=root_parent_for_placement,
+                kind=(
+                    StealthPlacementAttemptKind.REVEAL
+                    if attempt_num == 1
+                    else StealthPlacementAttemptKind.POST_ONLY_RETRY
+                ),
+                product_id=str(order["product_id"]),
+                side=placement_side,
+                size=Decimal(str(slice_size)),
+                limit_price=Decimal(str(attempt_price)),
+                post_only=retry_post_only,
+                target_movement=Decimal(str(inherited_tm or 0)),
+                target_movement_type=placement_target_type,
+                max_order_replacement=int(
+                    order.get("max_order_replacements") or 0
+                ),
+                context={
+                    "configured_limit_price": (
+                        reveal_plan.configured_limit_price
+                    ),
+                    "reveal_pricing_policy": (
+                        reveal_plan.reveal_pricing_policy
+                    ),
+                    "reveal_price_source": reveal_plan.reveal_price_source,
+                    "market_bid": market_bid,
+                    "market_ask": market_ask,
+                    "market_source": market_data.get("source"),
+                    "post_only_attempt_number": attempt_num,
+                },
+            )
+            if not self._prepare_durable_placement_attempt(
+                order,
+                attempt_intent,
+            ):
+                admission_blocked = True
+                break
             try:
                 with get_runtime_controller().track_inflight(INFLIGHT_REST_PLACE):
                     order_result = rest_client.place_limit_order(
@@ -6231,6 +6399,19 @@ class StealthOrderManager:
             if classification.accepted:
                 break
 
+            outcome_finalized = self._finalize_durable_placement_attempt(
+                order,
+                placement_client_order_id=attempt_coid,
+                outcome=classification.outcome,
+                exchange_order_id=classification.exchange_order_id,
+                failure_reason=classification.failure_reason,
+            )
+            if not outcome_finalized:
+                retry_abort_reason = (
+                    "placement outcome could not be persisted; runtime paused"
+                )
+                break
+
             is_retryable_post_only = (
                 retry_post_only
                 and classification.outcome is OrderPlacementOutcome.REJECTED
@@ -6246,10 +6427,6 @@ class StealthOrderManager:
                 "client_order_id": attempt_coid,
                 "failure_reason": rejected_failure_reason,
             })
-            self._mark_placement_parent_failed(
-                attempt_coid,
-                stealth_order_id=stealth_order_id,
-            )
             if attempt_num == max_attempts:
                 break
 
@@ -6309,6 +6486,9 @@ class StealthOrderManager:
             })
             attempt_price = next_price
             attempt_coid = next_coid
+
+        if admission_blocked:
+            return None
 
         if classification is None or not classification.accepted:
             failure_outcome = (
@@ -6374,18 +6554,10 @@ class StealthOrderManager:
         actual_submitted_price = float(order_for_submission["limit_price"])
         post_only_retried = bool(post_only_attempts)
 
-        # Acceptance is already proven. Establish local ownership immediately
-        # at the acceptance boundary, before hooks, lifecycle subscribers, or
-        # database I/O can block while a websocket OPEN/FILL event arrives.
-        index_succeeded = self._index_accepted_placement(
-            order,
-            placed_order_id,
-            source="reveal_acceptance",
-        )
-
         # Record the accepted reveal and consume size only after acceptance,
         # but before any fallible local-finalization callback. This prevents a
         # live accepted order from remaining TRIGGERED and being resubmitted.
+        accepted_at = datetime.utcnow()
         reveal_event = {
             "reveal_number": len(order["revealed_orders"]) + 1,
             "revealed_size": slice_size,
@@ -6396,7 +6568,7 @@ class StealthOrderManager:
             "placement_success": placement_success,  # ✓ Track if actually placed on exchange
             "placement_status": "placed",
             "placement_error": None,
-            "reveal_time": datetime.utcnow(),
+            "reveal_time": accepted_at,
             "market_price": market_data.get("price"),
             "market_bid": market_bid,
             "market_ask": market_ask,
@@ -6416,35 +6588,59 @@ class StealthOrderManager:
             "post_only_retry_attempts": len(post_only_attempts),
         }
 
-        accepted_identity_persisted = self._run_accepted_local_finalization_step(
+        next_revealed_size = order["revealed_size"] + slice_size
+        next_remaining_size = order["total_size"] - next_revealed_size
+        next_visibility_score = next_revealed_size / order["total_size"]
+        next_status = (
+            StealthOrderStatus.REVEALED
+            if next_remaining_size <= 0
+            else StealthOrderStatus(str(order["status"]))
+        )
+        next_anchor_state = self._normalize_anchor_repricing_state(
+            order.get("anchor_repricing_state_json")
+        )
+        next_anchor_state["active_placement_client_order_id"] = placed_order_id
+        next_anchor_state["active_exchange_order_id"] = exchange_order_id
+        next_anchor_state["active_exchange_price"] = actual_submitted_price
+        next_anchor_state[
+            "current_logical_limit_price"
+        ] = actual_submitted_price
+        accepted_state = StealthAcceptedPlacementState(
+            status=next_status,
+            revealed_size=Decimal(str(next_revealed_size)),
+            remaining_size=Decimal(str(max(next_remaining_size, 0))),
+            visibility_score=Decimal(str(next_visibility_score)),
+            revealed_orders=tuple(
+                [*order["revealed_orders"], reveal_event]
+            ),
+            limit_price=Decimal(str(order["limit_price"])),
+            anchor_repricing_state=next_anchor_state,
+            last_placement_at=accepted_at,
+        )
+        accepted_identity_persisted = self._finalize_durable_placement_attempt(
             order,
             placement_client_order_id=placed_order_id,
+            outcome=OrderPlacementOutcome.ACCEPTED,
             exchange_order_id=exchange_order_id,
-            stage="reveal.persist_execution_identity",
-            operation=lambda: (
-                self._stealth_parent_persistence.record_accepted_execution(
-                    client_order_id=placed_order_id,
-                    root_client_order_id=(
-                        root_parent_for_placement or placed_order_id
-                    ),
-                    exchange_order_id=exchange_order_id,
-                    product_id=order["product_id"],
-                    side=order["side"],
-                    intended_size=slice_size,
-                )
-            ),
-            incomplete_message=(
-                "accepted execution identity was not persisted"
-            ),
-            reveal_event=reveal_event,
+            failure_reason=None,
+            accepted_state=accepted_state,
         )
         if not accepted_identity_persisted:
             get_runtime_controller().request_pause()
+
+        # Exchange acceptance is proven. Index in-memory ownership even when
+        # the local journal is temporarily unavailable so websocket events
+        # cannot arrive as an unowned placement.
+        index_succeeded = self._index_accepted_placement(
+            order,
+            placed_order_id,
+            source="reveal_acceptance",
+        )
         
         order["revealed_orders"].append(reveal_event)
-        order["revealed_size"] += slice_size
-        order["remaining_size"] = order["total_size"] - order["revealed_size"]
-        order["visibility_score"] = order["revealed_size"] / order["total_size"]
+        order["revealed_size"] = next_revealed_size
+        order["remaining_size"] = next_remaining_size
+        order["visibility_score"] = next_visibility_score
         
         if order["remaining_size"] <= 0:
             order["status"] = StealthOrderStatus.REVEALED.value
@@ -6453,15 +6649,9 @@ class StealthOrderManager:
         # current state once this slice is explicitly accepted.
         order["failure_reason"] = None
         
-        order["updated_at"] = datetime.utcnow()
-        order["last_placement_at"] = datetime.utcnow()
-
-        anchor_state = self._normalize_anchor_repricing_state(order.get("anchor_repricing_state_json"))
-        anchor_state["active_placement_client_order_id"] = placed_order_id
-        anchor_state["active_exchange_order_id"] = exchange_order_id
-        anchor_state["active_exchange_price"] = actual_submitted_price
-        anchor_state["current_logical_limit_price"] = actual_submitted_price
-        order["anchor_repricing_state_json"] = anchor_state
+        order["updated_at"] = accepted_at
+        order["last_placement_at"] = accepted_at
+        order["anchor_repricing_state_json"] = next_anchor_state
 
         if not index_succeeded:
             self._record_accepted_local_finalization_error(
@@ -6473,17 +6663,6 @@ class StealthOrderManager:
                     order.get("placement_index_error")
                     or "accepted placement could not be indexed"
                 ),
-                reveal_event=reveal_event,
-            )
-
-        placement_parent_error = placement_parent_errors.get(placed_order_id)
-        if placement_parent_error is not None:
-            self._record_accepted_local_finalization_error(
-                order,
-                placement_client_order_id=placed_order_id,
-                exchange_order_id=exchange_order_id,
-                stage="reveal.preinsert_parent",
-                error=placement_parent_error,
                 reveal_event=reveal_event,
             )
 

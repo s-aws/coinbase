@@ -72,6 +72,7 @@ def _manager_for(order: dict) -> StealthOrderManager:
     manager = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
         log_callback=MagicMock(),
     )

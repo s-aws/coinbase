@@ -40,6 +40,7 @@ def _make_manager():
     mgr = StealthOrderManager(
         stealth_order_persistence=persistence,
         stealth_parent_persistence=persistence,
+        stealth_placement_persistence=persistence,
         terminal_follow_up_persistence=persistence,
         log_callback=MagicMock(),
         product_metadata_reader=_PRODUCT_METADATA.get,
