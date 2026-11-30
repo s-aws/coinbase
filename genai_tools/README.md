@@ -71,6 +71,12 @@ tracked Python inventory, so a source change requires explicit capability/debt
 review. Stage 3D hardens both authenticated fee candidates: imports are inert,
 scope disclosure precedes authenticated-client construction, output is
 allowlisted, and only public adapter methods are used.
+Stage 3E hardens the retained reset-owned candle backfill: imports are inert,
+scope disclosure precedes every database connection and Coinbase request,
+inputs and total request count are bounded, response rows are validated before
+exact-decimal persistence, and incomplete standalone work exits nonzero. The
+destructive reset reports but deliberately ignores that optional-history
+status after required-schema recreation succeeds.
 
 `audit_order_lifecycle.py` requires one client or exchange identifier, prints
 its sanitized database and query scope before connecting, and performs one
@@ -84,11 +90,25 @@ it is tracked. Example, after separate operator authorization:
 
 This metadata is source governance only. It does not import a tool, inspect a
 runtime target, isolate credentials, sandbox execution, or grant operator
-authorization. The lifecycle audit and both fee diagnostics enforce their own
-disclosure/read-only boundaries; candle and final-contract work remains
+authorization. The lifecycle audit, both fee diagnostics, and candle backfill
+enforce their own scope-disclosure boundaries; final-contract work remains
 separately gated in
 [`OPERATOR_TOOLBOX_SAFETY.md`](../genai_data/design_specs/OPERATOR_TOOLBOX_SAFETY.md).
 Presence in this directory still grants no execution authority.
+
+After separate operator authorization, preview the default 24-completed-hour
+configured-product plan without contacting Coinbase or PostgreSQL:
+
+```bash
+./.venv/bin/python3.14 -m genai_tools.backfill_candles --dry-run
+```
+
+Execution uses the authenticated Get Product Candles adapter and may create or
+widen `market_candle_1m` before idempotent per-chunk upserts. The fixed request
+ceiling is 1,000. Output contains only sanitized failure types/codes; raw
+Coinbase responses and exception text are not emitted. The table is optional
+archival telemetry retained for future analysis and has no current runtime
+reader.
 
 The fee tools intentionally answer different questions. After separate
 operator authorization, inspect the current configured schedules with exactly

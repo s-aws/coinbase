@@ -78,8 +78,12 @@ lazy telemetry paths. `market_tick` DDL, inserts, retention, and history reads
 run through `database/market_data_persistence.py`; the live recorder uses a
 fixed bounded in-process queue and adds no deployment prerequisite or schema
 migration. After required schema recreation, direct reset-script
-execution preserves the existing best-effort Coinbase candle backfill;
-per-product failures are logged and may leave optional history incomplete.
+execution preserves the best-effort authenticated Coinbase candle backfill.
+It discloses the sanitized database/product/window/request scope before side
+effects, validates each response chunk, and emits a structured result. A
+nonzero or unexpected ordinary failure is reported but deliberately does not
+replace successful required-schema recreation; optional history may therefore
+remain incomplete.
 
 ### Dashboard WebSocket listener (`dashboard_server.py`)
 

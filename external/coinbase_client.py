@@ -525,9 +525,9 @@ class CoinbaseRestClient:
         """Fetch historical OHLC candles for a product.
 
         Wraps Coinbase's ``GET /api/v3/brokerage/products/{product_id}/candles``.
-        Used by the slide-calibration backfill tool to populate
-        ``market_candle_1m`` so the calibration chart has historical
-        market context before the live tick recorder accumulates a day.
+        Used by the operator-owned archival backfill tool to populate the
+        optional ``market_candle_1m`` telemetry table retained for future
+        analysis. There is currently no runtime reader for that table.
 
         Coinbase caps each call at **350 candles**, so callers wanting a
         full day of 1-minute data (1440 candles) must page in <=350-candle
@@ -544,9 +544,9 @@ class CoinbaseRestClient:
                 ``"SIX_HOUR"``, ``"ONE_DAY"``.
 
         Returns:
-            List of candle dicts ordered newest-first, each with keys
-            ``start, low, high, open, close, volume`` (all as strings per
-            Coinbase's response shape).
+            List of candle dicts with keys ``start, low, high, open, close,
+            volume`` (all as strings per Coinbase's response shape). Callers
+            must not depend on response ordering.
 
         Raises:
             Exception: Propagated from the SDK on transport / auth failure.

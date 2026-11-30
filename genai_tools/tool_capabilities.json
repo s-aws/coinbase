@@ -31,12 +31,12 @@
     },
     {
       "path": "genai_tools/backfill_candles.py",
-      "source_sha256": "69aa5cf7c5fe96a6c1b0ee4a390143a71e537fcc14b699f57e5bd0d30b4d76db",
+      "source_sha256": "d086c9be102dea119244d78fa593d91b5649ffef9170d94a6f2bb320a636348e",
       "review_state": "stage_3_candidate",
       "execution_authority": "not_granted",
       "entrypoint": "main",
       "target_scope": "configured_or_explicit_product_candles",
-      "runtime_scope_disclosure": "not_enforced",
+      "runtime_scope_disclosure": "enforced",
       "supported_callers": [
         "__dangerous_delete_all_tables__.py"
       ],
@@ -45,10 +45,7 @@
         "postgres_ddl",
         "postgres_write"
       ],
-      "observable_debt": [
-        "implicit_database_client",
-        "sys_path_mutation"
-      ]
+      "observable_debt": []
     },
     {
       "path": "genai_tools/check_live_fee_tier.py",

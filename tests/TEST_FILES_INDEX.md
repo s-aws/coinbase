@@ -1,6 +1,6 @@
 # Test Files Index
 
-Generated from the current checkout on 2026-11-29. Module summaries
+Generated from the current checkout on 2026-11-30. Module summaries
 describe test intent, not measured coverage. Case counts vary with parametrization.
 Run the complete gate from [README.md](README.md); focused selections require
 an explicit user request.
@@ -70,7 +70,7 @@ an explicit user request.
 | [test_order_processing.py](integration/test_order_processing.py) | 13 | Integration tests for complete order processing workflows. |
 | [test_stealth_order_workflow.py](integration/test_stealth_order_workflow.py) | 6 | Integration tests for stealth order workflows. |
 
-## tests/regression (85 files)
+## tests/regression (86 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -78,6 +78,7 @@ an explicit user request.
 | [test_anchor_reprice_phantom_parent.py](regression/test_anchor_reprice_phantom_parent.py) | 23 | Regression coverage for revealed anchor repricing. |
 | [test_cancel_burst_resource_bounds.py](regression/test_cancel_burst_resource_bounds.py) | 14 | Cancellation bursts and reconnect/restart recovery retain bounded dashboard and engine runtime state. |
 | [test_cancel_followup_stealth_id_passthrough.py](regression/test_cancel_followup_stealth_id_passthrough.py) | 8 | Regression: 2026-05-04 phantom-child / stranded-exposure incident plus exact cancellation evidence. |
+| [test_candle_backfill.py](regression/test_candle_backfill.py) | 18 | Bounded authenticated candle planning, exact-decimal persistence, sanitized failures, target-bound DDL, and best-effort reset containment. |
 | [test_configuration_cloudflare_fallback.py](regression/test_configuration_cloudflare_fallback.py) | 3 | Regression coverage for transient malformed Coinbase gateway responses. |
 | [test_core_functionality.py](regression/test_core_functionality.py) | 10 | Regression tests - Critical path tests that must always pass before deployment. |
 | [test_create_limit_order_span_smoke.py](regression/test_create_limit_order_span_smoke.py) | 13 | Compatibility-adapter routing, admission rejection, and legacy response coverage. |
@@ -118,7 +119,7 @@ an explicit user request.
 | [test_operator_cancel_followups.py](regression/test_operator_cancel_followups.py) | 8 | An accepted project cancel stops new automation, not exchange accounting. |
 | [test_operator_cancel_lifecycle.py](regression/test_operator_cancel_lifecycle.py) | 15 | Intentional stealth cancellation stops automation without losing venue truth. |
 | [test_operator_protocol.py](regression/test_operator_protocol.py) | 25 | Complete operator JSON-RPC contracts, producer recovery, response-first bootstrap notification gating and catch-up, correlation, discriminants, formats, and backup versions. |
-| [test_operator_toolbox_safety.py](regression/test_operator_toolbox_safety.py) | 9 | Source-only exact Stage 1/2/3B retired-path absence plus schema-validated retained inventory, full-source digests, main guards, capability/debt baseline, sole database writer/reset caller, and known mutation/credential-output signatures. |
+| [test_operator_toolbox_safety.py](regression/test_operator_toolbox_safety.py) | 13 | Source-only exact Stage 1/2/3B retired-path absence plus schema-validated retained inventory, full-source digests, hardened Stage 3C-3E contracts, capability/debt baseline, sole database writer/reset caller, and known mutation/credential-output signatures. |
 | [test_order_id_regression.py](regression/test_order_id_regression.py) | 3 | Regression guards for critical order ID and hierarchy behavior. |
 | [test_parent_child_strategy_authority.py](regression/test_parent_child_strategy_authority.py) | 7 | Root-owned strategy definitions remain distinct from child execution ownership. |
 | [test_parent_row_before_ws_delta.py](regression/test_parent_row_before_ws_delta.py) | 6 | Regression: order_parent row must exist BEFORE _process_ws_order_delta. |

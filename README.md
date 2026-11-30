@@ -111,9 +111,11 @@ repository root is the current directory.
 Do not use `__dangerous_delete_all_tables__.py` as an installation step. It
 permanently drops every table in the target database before invoking the same
 schema bootstrap used by normal deployment and tests. After schema recreation,
-direct script execution preserves the existing best-effort Coinbase candle
-backfill; API failures can leave that optional history incomplete even though
-the required runtime schema was recreated successfully.
+direct script execution preserves the best-effort authenticated Coinbase
+candle backfill. It discloses its sanitized target and bounded request plan,
+then reports incomplete optional history without changing successful required
+runtime-schema recreation into reset failure. The candle table is retained for
+future analysis and currently has no runtime reader.
 
 ### 2. Install the runtime
 

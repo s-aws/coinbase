@@ -26,8 +26,9 @@ Example:
 
 After required schema recreation succeeds, direct script execution preserves
 the existing reset workflow by requesting the default market-candle backfill.
-That backfill is best-effort: individual Coinbase/API failures are logged by
-the backfill utility and can leave candle history incomplete.
+That optional history remains best-effort: its structured nonzero status is
+reported but does not turn successful canonical schema recreation into a
+failed reset.
 """
 
 from database.database import PostgresDB
@@ -146,6 +147,37 @@ def main() -> None:
         db.disconnect()
 
 
+def _run_default_candle_backfill() -> int:
+    """Run the optional default backfill without changing reset success.
+
+    Passing an explicit empty argument list prevents future reset arguments
+    from being reinterpreted as candle-tool arguments. The backfill normally
+    contains its operational failures and returns a truthful nonzero status;
+    this final defensive boundary also prevents an unexpected ordinary
+    exception from replacing successful schema recreation. Operator
+    interruption remains interruptible because ``BaseException`` is not
+    swallowed.
+    """
+
+    try:
+        status = backfill_candles.main([])
+    except Exception as exc:
+        print(
+            "\n⚠ Optional candle backfill incomplete: "
+            f"unexpected {type(exc).__name__}"
+        )
+        return 1
+
+    if status:
+        print(
+            "\n⚠ Optional candle backfill incomplete; "
+            f"tool exited with status {status}."
+        )
+    else:
+        print("\n✓ Optional candle backfill completed.")
+    return status
+
+
 if __name__ == "__main__":
     main()
-    backfill_candles.main()
+    _run_default_candle_backfill()

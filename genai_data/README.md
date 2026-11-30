@@ -63,7 +63,8 @@ This is a multithreaded Coinbase trading engine with:
 - Instance-owned market metrics, bounded best-effort `market_tick`
   persistence, bounded 250 ms redundant-public-event correlation, and passive
   fixed-size public-replica generation/sequence/heartbeat health, with
-  `market_candle_1m` candle backfill retained for future analysis. Correlation
+  authenticated `market_candle_1m` candle backfill retained for future
+  analysis. The candle table currently has no runtime reader. Correlation
   health and public counter observations have no strategy authority.
 - Cross-venue support libraries remain under `market_intel/` and `external/`,
   but currently have no supported operator entrypoint.
@@ -133,8 +134,9 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
   global Hotpoint control surface is supported.
 - Risk utility script: `__dangerous_delete_all_tables__.py` (destructive manual
   reset only). Its recreation phase delegates to `database/schema.py`; it does
-  preserve the existing best-effort Coinbase candle backfill afterward, whose
-  failures may leave optional history incomplete.
+  preserve the bounded, scope-disclosing, best-effort Coinbase candle backfill
+  afterward. Incomplete optional history is reported but does not replace
+  successful required-schema recreation.
 
 ## Quick Troubleshooting Pointers
 

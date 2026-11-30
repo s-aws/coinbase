@@ -2,6 +2,34 @@
 
 ## Status
 
+- Completed implementation objective: Operator Toolbox Safety Stage 3E. The
+  reset-owned authenticated candle backfill now has inert imports, finite and
+  request-bounded completed-minute planning, exact product/DB/window scope
+  disclosure before side effects, dry-run isolation, full-batch response
+  validation, exact Decimal persistence, an explicit database-bound store,
+  target-local DDL readiness, truthful structured incomplete status, and a
+  reset wrapper that reports but does not promote optional-history failure.
+- Approval: after focused caller, history, Coinbase endpoint, product scope,
+  window/chunk, database target, schema precision, failure, test, deployment,
+  reset, and blast-radius review, the operator explicitly approved Stage 3E on
+  2026-11-30.
+- Preserved boundaries: no trading runtime, order identity, UI/API/protocol,
+  deployment, bootstrap, production REST-adapter behavior, required runtime
+  schema, or reset-required-schema semantics change. The optional candle table
+  still has no runtime reader. No operator tool, live database, Coinbase
+  request, deployment, reset, or Git push is executed during implementation.
+- Accepted deferral: `market_tick` has the same fixed two-decimal telemetry
+  precision fault, but it is a live recorder and startup-metrics source. Its
+  persistence/migration/latency blast radius requires a separate focused
+  review rather than expansion of Stage 3E.
+- Validation: the complete local non-external gate passes 2,010 tests with 17
+  skipped and 11 external tests deselected. Twenty-seven fake/in-memory candle
+  cases plus the static governance contract cover planning, validation,
+  exact-decimal persistence, failure continuation, target-local DDL, and reset
+  containment without external I/O. Changed-Python compilation and diff check
+  pass. Repository-graph build/check reports 372 files, 8,791 symbols, 1,630
+  indexed tests, and 207 semantic records with no parse findings, fatal errors,
+  or mismatches.
 - Completed implementation objective: Operator Toolbox Safety Stage 3D. The
   two authenticated fee diagnostics now have inert imports, explicit exchange
   targets, sanitized pre-client disclosure, public REST-adapter access,
@@ -455,11 +483,11 @@ are complete and validated.
 
 ### Pending Operator-Toolbox Safety Checklist
 
-Status: Stages 1, 2, and 3A-3D are complete and validated through the local
-suite. Stage 3D's two-tool source changes, twelve fake-client cases, reduced
-capability/debt contract, documentation, and graph are reconciled. Stage 3E
-reset-owned candle hardening is next but remains unapproved; Stage 3F and
-negative-maker/rebate production behavior remain separately gated. Do not
+Status: Stages 1, 2, and 3A-3E are complete through the current implementation
+and validation gate. Stage 3E hardens the reset-owned candle path without
+executing it or changing best-effort reset success. Stage 3F, `market_tick`
+precision consistency, negative-maker/rebate production behavior, the future
+CLI, and modular-monolith checklist item 9 remain separately gated. Do not
 execute a tool or turn this work into a parallel operator CLI implementation.
 
 ### Cancelled-Parent Move Follow-up Checklist

@@ -736,8 +736,11 @@ class TestStealthOrderMovesAuditTable:
         assert "REQUIRED_TABLES" in src
         assert "create_stealth_order_moves_table" not in src
         assert "from genai_tools import backfill_candles" in src
-        assert src.index("main()", src.index('if __name__ == "__main__":')) < src.index(
-            "backfill_candles.main()"
+        main_guard = src.index('if __name__ == "__main__":')
+        assert "backfill_candles.main([])" in src
+        assert src.index("main()", main_guard) < src.index(
+            "_run_default_candle_backfill()",
+            main_guard,
         )
 
     def _build_executor_fixture(self):

@@ -416,7 +416,12 @@ naive UTC `TIMESTAMP`; history and retention SQL converts current time to naive
 UTC before comparing cutoffs.
 
 ### `market_candle_1m`
-1-minute OHLC fallback table used for chart backfill.
+Optional archival 1-minute Coinbase OHLC/volume telemetry retained for future
+analysis. There is currently no runtime reader. The reset-owned operator
+backfill owns its lazy DDL and exact-decimal upserts through one explicit
+database-bound store. OHLC and volume use unconstrained PostgreSQL `NUMERIC`;
+storage preparation widens the former fixed-scale columns but cannot restore
+precision discarded by an older write.
 
 ## API Payload Shapes in Active Use
 

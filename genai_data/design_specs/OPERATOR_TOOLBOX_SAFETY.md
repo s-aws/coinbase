@@ -8,11 +8,12 @@
   the Stage 3A static capability/debt contract, Stage 3B reduction from ten
   retained candidates to seven, and Stage 3C consolidation of four overlapping
   PostgreSQL probes into one hardened lifecycle audit, and Stage 3D hardening
-  of the two authenticated fee diagnostics.
+  of the two authenticated fee diagnostics, plus Stage 3E hardening of the
+  reset-owned candle backfill.
 - Approval: the operator approved each separately reviewed Stage 1, Stage 2,
   Stage 3A, Stage 3B, and Stage 3C implementation boundary on 2026-11-29 and
-  approved Stage 3D on 2026-11-30.
-- Later candle and final-contract hardening remains separately gated.
+  approved Stages 3D and 3E on 2026-11-30.
+- Final-contract hardening remains separately gated.
 
 This specification records the reviewed safety boundary for tracked source in
 `genai_tools/`. Current source and tests remain the evidence for implemented
@@ -585,13 +586,124 @@ missing-fallback, and background-thread debt is deleted from the schema.
 8. The task is committed once with `Harden authenticated fee diagnostics` and
    is not pushed.
 
+## Stage 3E: Approved Reset-Owned Candle Hardening
+
+The retained candle path had no current reader after its experimental chart
+consumer was retired, but the operator explicitly retained it as optional
+future-analysis telemetry and as the default post-recreation reset step. Its
+implementation still carried unsafe historical assumptions: unbounded or
+non-finite lookbacks, an empty explicit-product list that silently selected all
+configured products, scope output without a database target, raw exception
+text, success status after incomplete chunks, an implicit shared database
+client, process-global table readiness, silent malformed-row omission, binary
+float conversion, and fixed two-decimal price storage despite a configured
+`0.0001` price increment.
+
+The hardened module remains one path for both explicit standalone use and the
+reset caller. It plans only completed UTC minute buckets in non-overlapping
+half-open chunks of at most 300 candles, requires one or more explicit product
+arguments when `--products` is present, normalizes duplicate products, rejects
+non-finite/non-positive lookbacks, and fails preflight above a fixed 1,000 REST
+request ceiling. The default seven-product, 24-hour reset plan remains 35
+sequential authenticated Get Product Candles requests.
+
+Before constructing the authenticated client or opening a database cursor, the
+tool writes sanitized scope to stderr: configured database host/port/name/user,
+exact products, completed UTC interval, chunk/granularity/request count and
+ceiling, optional-table DDL/upsert action, and no exchange mutation. Dry-run
+uses that same plan but constructs no Coinbase client and opens no database
+cursor.
+
+Each Coinbase list is validated as one atomic batch before persistence:
+required mapping fields, integral minute-aligned unique timestamps within the
+requested half-open interval, finite positive OHLC, nonnegative volume, and
+OHLC ordering. Missing trading minutes and an empty response remain valid.
+Validated Coinbase strings become `Decimal` without an intermediate float and
+are sorted only for deterministic persistence; response ordering has no
+authority.
+
+`MarketCandleStore` is now bound to one explicit `PostgresDB` instance. Its
+readiness state and lock are instance-owned, so preparation for one target
+cannot suppress DDL for another target or a later recreated table. Preparation
+creates `market_candle_1m` with unconstrained PostgreSQL `NUMERIC` fields and
+idempotently widens legacy fixed-scale OHLC/volume columns. Widening preserves
+stored values but cannot reconstruct precision discarded by an earlier write.
+Each validated chunk remains one independent idempotent `ON CONFLICT` upsert
+transaction.
+
+Fetch, validation, or write failure is recorded with an allowlisted code and
+exception type, never raw exception or response text; later independent chunks
+continue. Standalone incomplete work returns nonzero. After successful
+required-schema recreation, the destructive reset invokes the same default
+entrypoint with an explicit empty argument list, reports its status, and
+deliberately does not convert optional-history failure into reset failure. A
+defensive ordinary-exception boundary preserves that rule while allowing an
+operator `KeyboardInterrupt` to propagate.
+
+The manifest keeps authenticated REST-read plus PostgreSQL DDL/write
+capabilities and its sole supported reset caller. The record moves to enforced
+scope disclosure and empty observable debt. The manifest-wide static contract
+remains conservatively `not_enforced` until separately approved Stage 3F.
+
+## Stage 3E Blast Radius
+
+- Runtime and supported entrypoints: no trading-runtime caller or behavior
+  changes. Standalone module and direct reset invocation remain the only paths.
+- Identifiers: no order identifier is read or written; product IDs are exact
+  configured or explicit endpoint/storage targets.
+- Concurrency and locks: process-global candle readiness is removed; the one
+  database-bound store owns its short readiness lock. The tool remains
+  sequential.
+- Transactions and existing data: storage preparation is one DDL transaction;
+  each validated chunk is one independent upsert transaction. Legacy candle
+  columns widen only when the tool is actually run; previously rounded values
+  remain rounded outside the refreshed window.
+- Failure, retry, recovery, and reset: there is no retry. Independent failures
+  continue and produce truthful incomplete status. Reset reports and ignores
+  optional-history status only after required-schema recreation succeeds.
+- UI, API, protocol, deployment, and bootstrap: unchanged. Candle backfill is
+  not a deployment or bootstrap prerequisite and the table has no runtime
+  reader.
+- Tests: injected fake settings, REST clients, stores, databases, and reset
+  entrypoints cover dry-run isolation, request planning, exact decimals,
+  malformed batches, failure continuation/sanitization, target-bound DDL,
+  truthful exit status, and reset containment.
+- External state: implementation and validation do not execute the backfill,
+  contact Coinbase, open a live database, deploy, reset, or push Git history.
+
+## Stage 3E Acceptance Criteria
+
+1. Imports are inert; no module-scope configuration/client/database
+   construction or `sys.path` mutation remains.
+2. Product/window/request inputs are deterministic and bounded before resource
+   construction; the default behavior remains 24 completed UTC hours for all
+   configured products.
+3. Sanitized exact scope precedes client construction and database connection;
+   dry-run performs neither external action.
+4. Only the public authenticated REST adapter is used. Returned candle batches
+   are fully validated before any row from the batch is written.
+5. One explicit database-bound store owns DDL and exact-decimal upserts; no
+   implicit `database.order.DB_CLIENT` or cross-target readiness flag remains.
+6. Incomplete standalone work returns nonzero with sanitized structured
+   findings, while reset schema success remains success and operator interrupt
+   remains interruptible.
+7. The exact four-tool manifest validates with the candle record declaring
+   enforced disclosure, its existing three capabilities, empty debt, matching
+   digest, sole reset caller, and no execution authority.
+8. Fake-only regression coverage, complete local non-external suite,
+   changed-Python compilation, diff check, and repository-graph build/check
+   pass without executing an operator tool or external command.
+9. The task is committed once with `Harden reset-owned candle backfill` and is
+   not pushed.
+
 ## Separately Gated Later Work
 
-- Stage 3E: harden reset-owned candle backfill without changing its
-  best-effort reset semantics.
 - Stage 3F: replace remaining temporary debt allowances with the final
   reduced-debt contract and require sanitized pre-side-effect target disclosure
   across every retained side-effecting tool.
+- Correct the separate `market_tick` fixed two-decimal telemetry precision
+  fault only after a focused review of its live recorder, existing-table
+  migration, startup metrics warm-load, and runtime lock/latency blast radius.
 - Review Coinbase negative maker-rate/rebate behavior against the production
   profitability model before accepting or valuing negative schedules.
 - A future CLI or operator-console command path must cross the existing typed
@@ -700,3 +812,23 @@ missing-fallback, and background-thread debt is deleted from the schema.
   deployment, bootstrap, reset, candle backfill, database state, and exchange
   state remain unchanged. No operator tool, live database command, Coinbase
   request, deployment, reset, or Git push was executed.
+
+## Stage 3E Implementation Evidence
+
+- The exact four-entry manifest validates. The candle record has a matching
+  full-source digest, sole reset caller, enforced scope disclosure, its three
+  reviewed capabilities, empty observable debt, and no execution authority.
+- Twenty-seven fake/in-memory cases cover inert dry run, completed-minute and
+  ceiling-bounded planning, exact products and target disclosure, batch
+  rejection, exact decimals, independent failure continuation, target-local
+  DDL, truthful status, reset containment, and interrupt propagation. Static
+  governance separately freezes the reviewed capability contract.
+- The complete local non-external suite passes with 2,010 tests, 17 skipped,
+  and 11 external tests deselected. Changed-Python compilation and
+  `git diff --check` pass.
+- Repository-graph build/check reports 372 files, 8,791 symbols, 1,630 indexed
+  tests, and 207 semantic records with no parse findings, fatal errors, or
+  mismatches.
+- Runtime, required schema, UI, API, protocol, deployment, and bootstrap remain
+  unchanged. No operator tool, live database command, Coinbase request,
+  deployment, reset, or Git push was executed.

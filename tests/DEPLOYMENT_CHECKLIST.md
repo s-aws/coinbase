@@ -112,8 +112,11 @@ For database preparation without launching the engine, use:
   account/routing scope; follow `docs/EXTERNAL_TESTING_RUNBOOK.md`.
 - Git commit, push, rollback, database provisioning, DNS/TLS, and service-unit
   installation remain outside these scripts.
-- Candle backfill is not part of normal deployment. It remains a best-effort
-  post-recreation step of the operator-only destructive reset workflow.
+- Authenticated candle backfill is not part of normal deployment. It remains a
+  bounded, scope-disclosing, best-effort post-recreation step of the
+  operator-only destructive reset workflow. Incomplete optional history is
+  reported without changing successful required-schema recreation into reset
+  failure.
 
 Focused pytest selections require an explicit user request. The automated
 release validator always runs the complete local non-external suite.

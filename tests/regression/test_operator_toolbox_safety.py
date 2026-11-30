@@ -122,14 +122,7 @@ EXPECTED_CAPABILITY_PATHS = {
     },
 }
 
-EXPECTED_DEBT_PATHS = {
-    "implicit_database_client": {
-        "genai_tools/backfill_candles.py",
-    },
-    "sys_path_mutation": {
-        "genai_tools/backfill_candles.py",
-    },
-}
+EXPECTED_DEBT_PATHS = {}
 
 ORDER_MUTATION_TOKENS = {
     "buy",
@@ -411,6 +404,47 @@ def test_stage_3d_fee_diagnostics_have_hardened_static_contract() -> None:
     assert "_FILL_PAGE_CEILING = 1_000" in order_source
 
 
+def test_stage_3e_candle_backfill_has_hardened_static_contract() -> None:
+    backfill_path = "genai_tools/backfill_candles.py"
+    backfill_record = next(
+        record for record in _manifest_tools() if record["path"] == backfill_path
+    )
+    source = _tool_source(backfill_path)
+    tree = _tool_tree(backfill_path)
+    module_call_names = {
+        _call_name(call) for call in _module_scope_calls(tree)
+    }
+    all_call_names = {
+        _call_name(call) for call in ast.walk(tree) if isinstance(call, ast.Call)
+    }
+
+    assert backfill_record["target_scope"] == (
+        "configured_or_explicit_product_candles"
+    )
+    assert backfill_record["runtime_scope_disclosure"] == "enforced"
+    assert backfill_record["execution_authority"] == "not_granted"
+    assert backfill_record["capabilities"] == [
+        "coinbase_authenticated_rest_read",
+        "postgres_ddl",
+        "postgres_write",
+    ]
+    assert backfill_record["observable_debt"] == []
+    assert backfill_record["supported_callers"] == [
+        "__dangerous_delete_all_tables__.py"
+    ]
+    assert "load_runtime_settings" not in module_call_names
+    assert "build_rest_client" not in module_call_names
+    assert "PostgresDB" not in module_call_names
+    assert "MarketCandleStore" not in module_call_names
+    assert "sys.path.insert" not in module_call_names
+    assert "rest_client.get_candles" in all_call_names
+    assert "candle_store.ensure_storage" in all_call_names
+    assert "candle_store.upsert_candles" in all_call_names
+    assert "_REQUEST_CEILING = 1_000" in source
+    assert 'nargs="+"' in source
+    assert "database.order" not in source
+
+
 def test_stage_3_observable_capability_and_debt_baseline_is_frozen() -> None:
     assert _manifest_paths_by_value("capabilities") == EXPECTED_CAPABILITY_PATHS
     assert _manifest_paths_by_value("observable_debt") == EXPECTED_DEBT_PATHS
@@ -430,7 +464,10 @@ def test_stage_3_observable_capability_and_debt_baseline_is_frozen() -> None:
         if "build_rest_client" in module_call_names:
             import_time_clients.add(path)
 
-    assert module_path_mutators == EXPECTED_DEBT_PATHS["sys_path_mutation"]
+    assert module_path_mutators == EXPECTED_DEBT_PATHS.get(
+        "sys_path_mutation",
+        set(),
+    )
     assert import_time_settings == EXPECTED_DEBT_PATHS.get(
         "import_time_runtime_settings",
         set(),

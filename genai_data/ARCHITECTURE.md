@@ -796,12 +796,14 @@ health proof. `scripts/bootstrap_runtime_database.sh` remains the database-only
 entry point. The destructive reset uses the same initialization and required
 table verification after dropping public tables, but is never called by
 deployment automation. Direct reset-script execution then preserves its
-existing best-effort candle backfill.
+best-effort authenticated candle backfill. The tool reports incomplete history
+without changing successful required-schema recreation into reset failure.
 
 Analytics support tables are created lazily by their telemetry paths rather
 than included in the required runtime bootstrap:
 - `market_tick` (bounded live recorder through the market persistence adapter)
-- `market_candle_1m` (historical candle fallback)
+- `market_candle_1m` (optional exact-decimal archival candles retained for
+  future analysis; no current runtime reader)
 
 Those two tables are the only non-runtime public tables allowed by the fresh
 deployment guard, and their existing rows do not make a trading target stale.

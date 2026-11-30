@@ -578,7 +578,10 @@ Correlated `v1.runtime.status` poller used by deployment. A healthy result requi
 `PAUSED`, admission closed, no stop transition, and zero in-flight work.
 
 ### Market-data persistence helpers
-- `database/market_candle_store.py`
+- `database/market_candle_store.py`: explicit-database, exact-Decimal storage
+  for the optional `market_candle_1m` archive. It creates or widens legacy
+  numeric columns and performs idempotent per-chunk upserts; no runtime reader
+  currently consumes this table.
 
 ## `external/` (Exchange and External Feed Clients)
 
@@ -618,11 +621,14 @@ Correlated `v1.runtime.status` poller used by deployment. A healthy result requi
   repeatable-read/read-only transaction are covered without executing it
   against a database. Stage 3D hardens the two fee candidates with inert
   imports, sanitized pre-client disclosure, public adapters, allowlisted
-  output, and fake-client contracts. The `tool_capabilities.json` manifest and
-  schema freeze the exact four remaining Python candidates' source digests,
-  capabilities, supported callers, disclosure state, and observable debt
-  without granting execution authority. Candle and final-contract hardening
-  remain separately gated.
+  output, and fake-client contracts. Stage 3E hardens the reset-owned candle
+  backfill with a fixed request ceiling, explicit products and database target,
+  completed-minute chunks, strict response validation, exact-decimal storage,
+  per-chunk transactions, sanitized scope/results, and an inert dry run. The
+  `tool_capabilities.json` manifest and schema freeze the exact four remaining
+  Python candidates' source digests, capabilities, supported callers,
+  disclosure state, and observable debt without granting execution authority.
+  Final-contract hardening remains separately gated.
 
 ## `integration/` (Runtime Adapters and Hook Registries)
 
