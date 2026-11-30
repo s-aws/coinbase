@@ -114,6 +114,13 @@ class DatabaseOrderPersistenceAdapter:
 
         return order_db.get_parent_orders(db_client=self._db_client)
 
+    def list_reconciliation_order_statuses(self) -> Dict[str, str]:
+        """Read the narrow local status view used by drift reconciliation."""
+
+        return order_db.list_reconciliation_order_statuses(
+            db_client=self._db_client
+        )
+
     def get_parent_orders_by_client_ids(
         self,
         client_order_ids: Sequence[str],

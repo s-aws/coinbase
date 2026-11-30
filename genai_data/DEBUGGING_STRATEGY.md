@@ -110,8 +110,8 @@ validation:
   - `build_stealth_move_plan` / `execute_stealth_move`
 
 - `core/startup_reconciler.py`
-  - drift classification
-  - missed-fill audit ownership partition
+  - injected local-status evidence validation and drift classification
+  - unavailable-evidence handling; repair remains in exact execution
 
 - `database/order.py`
   - schema and canonical writes

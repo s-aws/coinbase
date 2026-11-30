@@ -299,18 +299,21 @@ Responsibilities:
   late-hook stop before terminal publication
 
 ### `core/startup_reconciler.py`
-Exchange truth diff and missed-fill audit.
+Read-only exchange-open/local-status drift classification.
 Responsibilities:
 - open-order drift classification
-- optional safe auto-heal (`RECONCILED_CLOSED`)
-- historical fill audit vs local ledger
-- ownership partition using `order_event_stream` submission evidence
+- consume one narrow injected local order-status reader; no database import,
+  SQL, writer, or connection lifecycle
 - distinguish an explicit empty exchange order list from unavailable/malformed
   REST data, exhaust cursor pagination, and propagate failed local reads as an
   unavailable reconciliation
+- emit a report only; startup and periodic owned contradictions are routed by
+  composition into authoritative exact-execution commands, while unknown
+  exchange orders remain report-only
 
 ### `core/periodic_reconciler.py`
-Background deep audit loop wrapper around startup reconciler behavior.
+Background deep-audit loop around the same injected REST and local-status
+readers. It owns cadence/thread shutdown but no repair or persistence authority.
 
 ### `core/orderbook.py`
 Sole thread-safe runtime `OrderBook` implementation. It owns the installed

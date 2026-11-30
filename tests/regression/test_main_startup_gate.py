@@ -27,6 +27,22 @@ pytestmark = pytest.mark.regression
 TEST_REST_CLIENT = object()
 
 
+class _OrderStatusReader:
+    def __init__(self, statuses=None, error=None):
+        self.statuses = dict(statuses or {})
+        self.error = error
+        self.calls = 0
+
+    def list_reconciliation_order_statuses(self):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return dict(self.statuses)
+
+
+TEST_ORDER_STATUS_READER = _OrderStatusReader()
+
+
 def _bare_order_engine() -> main.OrderEngine:
     """Build only the lifecycle surface needed by deterministic race tests."""
 
@@ -86,6 +102,7 @@ def test_unavailable_reconciliation_result_blocks_activation_and_engine(
             engine=engine,
             public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
+            reconciliation_order_status_reader=TEST_ORDER_STATUS_READER,
         )
 
     bridge.activate_decisions.assert_not_called()
@@ -108,6 +125,7 @@ def test_reconciliation_exception_blocks_activation_and_engine(monkeypatch) -> N
             engine=engine,
             public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
+            reconciliation_order_status_reader=TEST_ORDER_STATUS_READER,
         )
 
     bridge.activate_decisions.assert_not_called()
@@ -134,6 +152,7 @@ def test_activation_failure_blocks_periodic_reconciler_and_engine(monkeypatch) -
             engine=engine,
             public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
+            reconciliation_order_status_reader=TEST_ORDER_STATUS_READER,
         )
 
     periodic_factory.assert_not_called()
@@ -144,6 +163,11 @@ def test_activation_failure_blocks_periodic_reconciler_and_engine(monkeypatch) -
 def test_successful_startup_crosses_each_gate_in_order(monkeypatch) -> None:
     events = []
     bridge, controller, engine, public_market_data = _actors()
+    startup_reconciliation = Mock(
+        side_effect=lambda **_kwargs: (
+            events.append("reconcile") or _reconciliation_report()
+        )
+    )
     periodic_reconciler = Mock(name="periodic_reconciler")
     periodic_factory = Mock(
         name="PeriodicReconciler",
@@ -152,11 +176,7 @@ def test_successful_startup_crosses_each_gate_in_order(monkeypatch) -> None:
     monkeypatch.setattr(
         main,
         "run_startup_reconciliation",
-        Mock(
-            side_effect=lambda **_kwargs: (
-                events.append("reconcile") or _reconciliation_report()
-            )
-        ),
+        startup_reconciliation,
     )
     monkeypatch.setattr(main, "PeriodicReconciler", periodic_factory)
     bridge.activate_decisions.side_effect = lambda: events.append("activate")
@@ -190,6 +210,7 @@ def test_successful_startup_crosses_each_gate_in_order(monkeypatch) -> None:
         engine=engine,
         public_market_data=public_market_data,
         rest_client=TEST_REST_CLIENT,
+        reconciliation_order_status_reader=TEST_ORDER_STATUS_READER,
     )
 
     assert events == [
@@ -204,7 +225,16 @@ def test_successful_startup_crosses_each_gate_in_order(monkeypatch) -> None:
         "engine_wait",
     ]
     periodic_factory.assert_called_once()
+    startup_reconciliation.assert_called_once_with(
+        rest_client=TEST_REST_CLIENT,
+        order_status_reader=TEST_ORDER_STATUS_READER,
+        fail_on_drift=False,
+    )
     assert periodic_factory.call_args.kwargs["rest_client"] is TEST_REST_CLIENT
+    assert (
+        periodic_factory.call_args.kwargs["order_status_reader"]
+        is TEST_ORDER_STATUS_READER
+    )
     assert callable(periodic_factory.call_args.kwargs["on_report"])
     route_periodic_drift = periodic_factory.call_args.kwargs["on_report"]
     engine.request_authoritative_execution.reset_mock()
@@ -301,6 +331,7 @@ def test_application_exposes_dashboard_only_inside_starting_barrier(
         engine=engine,
         public_market_data=public_market_data,
         rest_client=TEST_REST_CLIENT,
+        reconciliation_order_status_reader=TEST_ORDER_STATUS_READER,
         operator_transport=operator_transport,
     )
 
@@ -375,6 +406,7 @@ def test_admin_pause_during_reconciliation_survives_readiness(monkeypatch) -> No
         engine=engine,
         public_market_data=public_market_data,
         rest_client=TEST_REST_CLIENT,
+        reconciliation_order_status_reader=TEST_ORDER_STATUS_READER,
         operator_transport=operator_transport,
     )
 
@@ -414,6 +446,7 @@ def test_startup_failure_drains_every_started_component(monkeypatch) -> None:
             engine=engine,
             public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
+            reconciliation_order_status_reader=TEST_ORDER_STATUS_READER,
             operator_transport=operator_transport,
         )
 
@@ -457,6 +490,7 @@ def test_hydration_failure_never_exposes_dashboard_or_later_stages(
             engine=engine,
             public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
+            reconciliation_order_status_reader=TEST_ORDER_STATUS_READER,
             operator_transport=operator_transport,
         )
 
@@ -499,6 +533,7 @@ def test_background_thread_start_failure_never_publishes_readiness(
             engine=engine,
             public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
+            reconciliation_order_status_reader=TEST_ORDER_STATUS_READER,
             operator_transport=operator_transport,
         )
 
@@ -541,6 +576,7 @@ def test_shutdown_before_worker_readiness_cannot_reopen_admission(
             engine=engine,
             public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
+            reconciliation_order_status_reader=TEST_ORDER_STATUS_READER,
         )
 
     assert controller.state is EngineState.DRAINING
@@ -580,6 +616,7 @@ def test_startup_exception_finishes_drain_even_if_state_is_already_draining(
             engine=engine,
             public_market_data=public_market_data,
             rest_client=TEST_REST_CLIENT,
+            reconciliation_order_status_reader=TEST_ORDER_STATUS_READER,
             operator_transport=operator_transport,
         )
 
@@ -1260,20 +1297,6 @@ def test_engine_start_paused_invalid_value_fails_closed(monkeypatch) -> None:
         )
 
 
-class _QueryDB:
-    def __init__(self, rows=None, error=None):
-        self.rows = rows
-        self.error = error
-
-    def execute_query(self, _sql, _params=None):
-        if self.error is not None:
-            raise self.error
-        return list(self.rows or ())
-
-    def disconnect(self):
-        return None
-
-
 def test_local_open_query_failure_makes_reconciliation_unavailable(
     monkeypatch,
 ) -> None:
@@ -1282,15 +1305,16 @@ def test_local_open_query_failure_makes_reconciliation_unavailable(
         "_fetch_exchange_open_client_order_ids",
         lambda _rest_client: {"exchange-coid"},
     )
-    with patch(
-        "database.database.PostgresDB",
-        return_value=_QueryDB(error=RuntimeError("local DB unavailable")),
-    ):
-        report = startup_reconciler.run_startup_reconciliation(
-            rest_client=TEST_REST_CLIENT,
-        )
+    order_status_reader = _OrderStatusReader(
+        error=RuntimeError("local DB unavailable")
+    )
+    report = startup_reconciler.run_startup_reconciliation(
+        rest_client=TEST_REST_CLIENT,
+        order_status_reader=order_status_reader,
+    )
 
     assert report is None
+    assert order_status_reader.calls == 1
 
 
 class _RestClient:
@@ -1318,6 +1342,7 @@ def test_malformed_exchange_response_cannot_be_treated_as_zero_open_orders(
     rest_client = _RestClient(response)
     report = startup_reconciler.run_startup_reconciliation(
         rest_client=rest_client,
+        order_status_reader=_OrderStatusReader(),
     )
 
     assert report is None

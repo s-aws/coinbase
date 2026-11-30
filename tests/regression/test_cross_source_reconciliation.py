@@ -856,8 +856,11 @@ def test_existing_entry_id_requires_all_immutable_fill_fields_to_match(
 
 def test_periodic_reconciler_routes_read_only_report() -> None:
     callback = Mock()
+    rest_client = Mock()
+    order_status_reader = Mock()
     reconciler = PeriodicReconciler(
-        rest_client=Mock(),
+        rest_client=rest_client,
+        order_status_reader=order_status_reader,
         interval_seconds=1,
         on_report=callback,
     )
@@ -865,7 +868,7 @@ def test_periodic_reconciler_routes_read_only_report() -> None:
     with patch(
         "core.periodic_reconciler.run_startup_reconciliation",
         return_value=report,
-    ), patch.object(
+    ) as run_reconciliation, patch.object(
         reconciler._shutdown_event,
         "wait",
         side_effect=[False, True],
@@ -874,3 +877,8 @@ def test_periodic_reconciler_routes_read_only_report() -> None:
 
     callback.assert_called_once_with(report)
     assert reconciler.iterations == 1
+    run_reconciliation.assert_called_once_with(
+        rest_client=rest_client,
+        order_status_reader=order_status_reader,
+        fail_on_drift=False,
+    )

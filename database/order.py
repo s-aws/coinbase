@@ -6,6 +6,7 @@ updates for strategy roots and directly linked rows in ``order_parent``.
 """
 
 import json
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from psycopg2.errors import UniqueViolation
@@ -1348,6 +1349,62 @@ def get_parent_orders(
     query = "SELECT * FROM order_parent"
     client = db_client if db_client is not None else DB_CLIENT
     return client.execute_query(query)
+
+
+def list_reconciliation_order_statuses(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> Dict[str, str]:
+    """Read and validate the complete local status view used for drift audit."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_query(
+        "SELECT client_order_id, status FROM order_parent"
+    )
+    statuses: Dict[str, str] = {}
+    for row_index, row in enumerate(rows or ()):
+        if not isinstance(row, Mapping):
+            raise OrderPersistenceError(
+                "Reconciliation status query returned a non-mapping row",
+                operation="read",
+                table="order_parent",
+                row_index=row_index,
+            )
+        raw_client_order_id = row.get("client_order_id")
+        if not isinstance(raw_client_order_id, str):
+            raise OrderPersistenceError(
+                "Reconciliation status row has no text client_order_id",
+                operation="read",
+                table="order_parent",
+                row_index=row_index,
+            )
+        client_order_id = raw_client_order_id.strip()
+        if not client_order_id:
+            raise OrderPersistenceError(
+                "Reconciliation status row has an empty client_order_id",
+                operation="read",
+                table="order_parent",
+                row_index=row_index,
+            )
+        raw_status = row.get("status")
+        if not isinstance(raw_status, str) or not raw_status.strip():
+            raise OrderPersistenceError(
+                "Reconciliation status row has an empty status",
+                operation="read",
+                table="order_parent",
+                client_order_id=client_order_id,
+                row_index=row_index,
+            )
+        if client_order_id in statuses:
+            raise OrderPersistenceError(
+                "Reconciliation status query returned a duplicate normalized "
+                "client_order_id",
+                operation="read",
+                table="order_parent",
+                client_order_id=client_order_id,
+            )
+        statuses[client_order_id] = raw_status.strip().upper()
+    return statuses
 
 
 def get_parent_orders_by_client_ids(

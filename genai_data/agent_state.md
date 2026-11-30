@@ -165,35 +165,36 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: modular-monolith checklist item 7, Stage 7.4 boundary
-  closeout; item 7 is complete.
-- Approved behavior: freeze the exact operator transport constructor and
-  projection-wrapper capability surfaces in the existing regression contract;
-  retain the empty item-7 import-debt sentinel; correct the stale graph startup
-  symbol; and mark item 7 complete only after the full validation gate passes.
-- Verified implementation boundary: production constructs one transport;
-  every operator mutation/control crosses `ExecutionCore`; owner-backed reads
-  cross `OperatorProjectionStore`; execution and market-data owners receive
-  only `DashboardExecutionProjectionSink`; and the transport lifecycle remains
-  owned by `main.py`. No additional handler/module extraction is required for
-  ownership and would be cosmetic churn.
-- Explicit non-goals: no runtime behavior, authentication, UI redesign,
-  TypeScript/build-chain, CLI, protocol/schema, database/schema/data, exchange,
-  deployment, production-database, or Git-push change.
-- Accepted deferrals: the unused position projection remains for the future
-  operator-console review; local-only pre-reveal cancellation parent-projection
-  drift remains a separate lifecycle fault; and durable operator/audit events
-  remain checklist item 9.
-- Approval: the operator approved the focused Stage 7.4 implementation plan and
-  its explicit deferrals on 2026-11-29.
-- Validation: the complete local non-external gate passed 1,952 tests with 17
+- Completed objective: modular-monolith checklist item 8, Stage 8.1 injected
+  reconciliation order-status reader. Checklist item 8 remains open for its
+  separately gated Stage 8.2 audit-surface closeout.
+- Approved behavior: replace the startup reconciler's hidden `PostgresDB`
+  construction with one narrow consumer-owned reader supplied by `main.py`;
+  use the existing composed database client and cursor lock; make malformed
+  local status evidence unavailable rather than silently omitting it; preserve
+  the read-only report and existing explicit exact-execution commands; and
+  retire the last item-8 reverse import while retaining an empty sentinel.
+- Implemented scope: startup/periodic open-order drift reading, the canonical
+  database helper and existing persistence adapter, composition wiring,
+  boundary and behavioral regression coverage, the Stage 8 design record,
+  living documentation, checklist state, and repository graph.
+- Explicit non-goals: no auto-heal, historical-fill backfill, guessed terminal
+  status, new operator repair command, exact-execution behavior, schema/data,
+  exchange endpoint, UI/API/CLI, deployment/bootstrap/reset, production
+  database, stale audit-utility deletion, or Git-push change.
+- Accepted deferral: Stage 8.2 will separately decide removal of the obsolete
+  root audit scripts and `genai_tools/inspect_drifted_orders.py`; checklist item
+  8 remains open after Stage 8.1.
+- Approval: the operator approved the focused Stage 8.1 implementation plan,
+  shared-client concurrency choice, fail-closed malformed-evidence behavior,
+  and explicit deferral on 2026-11-29.
+- Validation: the complete local non-external gate passed 1,960 tests with 17
   skipped and 11 external tests deselected. Changed-Python compilation and diff
-  checks passed. Repository graph build/check reports 443 files, 9,099 symbols,
-  1,591 indexed tests, and 206 semantic records with no fatal errors, parse
+  checks passed. Repository graph build/check reports 444 files, 9,104 symbols,
+  1,591 indexed tests, and 207 semantic records with no fatal errors, parse
   findings, or mismatches.
-- Next gate: modular-monolith checklist item 8 reconciliation/auditing
-  isolation. It requires a fresh focused review and is not approved for
-  implementation.
+- Next gate: Stage 8.2 historical-audit surface closeout. It requires a fresh
+  focused review and is not approved for implementation.
 
 ## Completed Automation Checklist
 
@@ -365,7 +366,12 @@ are complete and validated.
    the empty import-debt sentinel, and reconciles graph/documentation evidence
    without changing runtime behavior. Complete and validated.
 8. Isolate reconciliation and historical auditing behind injected readers and
-   explicit repair commands.
+   explicit repair commands. Stage 8.1 is complete and validated: startup and
+   periodic open-set reconciliation share one injected read-only local-status
+   capability; canonical SQL remains in `database.order`; malformed local
+   evidence fails closed; and the empty item-8 reverse-import group is frozen.
+   Stage 8.2 must separately decide the obsolete historical audit utilities, so
+   this checklist item remains open.
 9. Reassess process boundaries and durable messaging only after the in-process
    contracts and failure semantics are stable. This item must explicitly make
    every stealth lifecycle audit transition eventually durable through an

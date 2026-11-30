@@ -603,6 +603,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
         stealth_queries=bridge,
     )
     assert runtime.execution_core is execution_core
+    assert runtime.reconciliation_order_status_reader is execution_persistence
     assert runtime.operator_projection is operator_projection
     assert runtime.operator_transport is operator_transport
     assert runtime.controller is controller

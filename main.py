@@ -40,7 +40,10 @@ from core.order_engine import OrderEngine
 from core.orderbook import OrderBook
 from core.periodic_reconciler import PeriodicReconciler
 from core.runtime_controller import RuntimeController, get_runtime_controller
-from core.startup_reconciler import run_startup_reconciliation
+from core.startup_reconciler import (
+    ReconciliationOrderStatusReader,
+    run_startup_reconciliation,
+)
 from core.stealth_order_manager import StealthOrderManager
 from dashboard_server import (
     DashboardExecutionProjectionSink,
@@ -97,6 +100,7 @@ class ApplicationRuntime:
     stealth_manager: StealthOrderManager
     stealth_bridge: StealthOrderBridge
     execution_core: ExecutionCore
+    reconciliation_order_status_reader: ReconciliationOrderStatusReader
     operator_projection: OperatorProjectionStore
     operator_transport: OperatorWebSocketTransport
     engine: OrderEngine
@@ -351,6 +355,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         stealth_manager=stealth_manager,
         stealth_bridge=stealth_bridge,
         execution_core=execution_core,
+        reconciliation_order_status_reader=execution_persistence,
         operator_projection=operator_projection,
         operator_transport=operator_transport,
         engine=engine,
@@ -366,11 +371,13 @@ def _run_reconciled_engine(
     engine: OrderEngine,
     public_market_data: PublicMarketDataComponent,
     rest_client: Any,
+    reconciliation_order_status_reader: ReconciliationOrderStatusReader,
 ) -> None:
     """Cross the startup safety barrier, then run the engine."""
 
     report = run_startup_reconciliation(
         rest_client=rest_client,
+        order_status_reader=reconciliation_order_status_reader,
         fail_on_drift=False,
     )
     if report is None:
@@ -413,6 +420,7 @@ def _run_reconciled_engine(
 
     periodic_reconciler = PeriodicReconciler(
         rest_client=rest_client,
+        order_status_reader=reconciliation_order_status_reader,
         on_report=_route_periodic_drift,
     )
     if not controller.start_startup_component(
@@ -481,6 +489,7 @@ def _run_application(
     engine: OrderEngine,
     public_market_data: PublicMarketDataComponent,
     rest_client: Any,
+    reconciliation_order_status_reader: ReconciliationOrderStatusReader,
     operator_transport: OperatorWebSocketTransport,
 ) -> None:
     """Own the startup barrier from passive hydration to readiness."""
@@ -517,6 +526,9 @@ def _run_application(
             engine=engine,
             public_market_data=public_market_data,
             rest_client=rest_client,
+            reconciliation_order_status_reader=(
+                reconciliation_order_status_reader
+            ),
         )
     finally:
         try:
@@ -553,6 +565,9 @@ def main(*, environ: Optional[Mapping[str, str]] = None) -> None:
         engine=runtime.engine,
         public_market_data=runtime.public_market_data,
         rest_client=runtime.rest_client,
+        reconciliation_order_status_reader=(
+            runtime.reconciliation_order_status_reader
+        ),
         operator_transport=runtime.operator_transport,
     )
 

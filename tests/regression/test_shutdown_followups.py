@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import threading
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
@@ -12,6 +11,12 @@ from core.startup_reconciler import run_startup_reconciliation
 
 
 pytestmark = pytest.mark.regression
+
+
+def _order_status_reader(statuses):
+    return SimpleNamespace(
+        list_reconciliation_order_statuses=lambda: dict(statuses)
+    )
 
 
 def test_open_set_reconciliation_reports_without_mutating() -> None:
@@ -26,11 +31,12 @@ def test_open_set_reconciliation_reports_without_mutating() -> None:
             "has_next": False,
         }
     )
-    with patch(
-        "core.startup_reconciler._fetch_local_order_statuses",
-        return_value={"local-only": "OPEN", "finished": "FILLED"},
-    ):
-        report = run_startup_reconciliation(rest_client=rest)
+    report = run_startup_reconciliation(
+        rest_client=rest,
+        order_status_reader=_order_status_reader(
+            {"local-only": "OPEN", "finished": "FILLED"}
+        ),
+    )
 
     assert report is not None
     assert report.unknown_to_local == ["exchange-only"]
@@ -45,11 +51,12 @@ def test_terminal_local_order_open_at_exchange_is_reported() -> None:
             "has_next": False,
         }
     )
-    with patch(
-        "core.startup_reconciler._fetch_local_order_statuses",
-        return_value={"conflict": "CANCELLED"},
-    ):
-        report = run_startup_reconciliation(rest_client=rest)
+    report = run_startup_reconciliation(
+        rest_client=rest,
+        order_status_reader=_order_status_reader(
+            {"conflict": "CANCELLED"}
+        ),
+    )
 
     assert report is not None
     assert report.open_on_exchange_terminal_locally == ["conflict"]
@@ -59,16 +66,17 @@ def test_pre_reveal_rows_are_not_treated_as_exchange_open() -> None:
     rest = SimpleNamespace(
         list_orders=lambda **_kwargs: {"orders": [], "has_next": False}
     )
-    with patch(
-        "core.startup_reconciler._fetch_local_order_statuses",
-        return_value={
-            "hidden": "HIDDEN",
-            "pending": "PENDING",
-            "triggered": "TRIGGERED",
-            "open": "OPEN",
-        },
-    ):
-        report = run_startup_reconciliation(rest_client=rest)
+    report = run_startup_reconciliation(
+        rest_client=rest,
+        order_status_reader=_order_status_reader(
+            {
+                "hidden": "HIDDEN",
+                "pending": "PENDING",
+                "triggered": "TRIGGERED",
+                "open": "OPEN",
+            }
+        ),
+    )
 
     assert report is not None
     assert report.closed_on_exchange_open_locally == ["open"]

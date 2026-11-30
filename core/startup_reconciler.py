@@ -9,6 +9,7 @@ execution reconciler instead of stamping a synthetic terminal status.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol, Set
 
@@ -23,6 +24,12 @@ class ReconciliationRestClient(Protocol):
     """Read-only exchange capability required by open-set reconciliation."""
 
     def list_orders(self, **kwargs: Any) -> Any: ...
+
+
+class ReconciliationOrderStatusReader(Protocol):
+    """Complete local identity/status evidence required by reconciliation."""
+
+    def list_reconciliation_order_statuses(self) -> Mapping[str, str]: ...
 
 
 _TERMINAL_LOCAL_STATUSES = frozenset(
@@ -144,39 +151,53 @@ def _fetch_exchange_open_client_order_ids(
         cursor = next_cursor
 
 
-def _fetch_local_order_statuses() -> Dict[str, Optional[str]]:
-    """Read the canonical flat execution rows once for one coherent diff."""
+def _fetch_local_order_statuses(
+    order_status_reader: ReconciliationOrderStatusReader,
+) -> Dict[str, str]:
+    """Validate one complete injected local identity/status snapshot."""
 
-    from database.database import PostgresDB
+    raw_statuses = order_status_reader.list_reconciliation_order_statuses()
+    if not isinstance(raw_statuses, Mapping):
+        raise RuntimeError(
+            "Local reconciliation order statuses were not a mapping"
+        )
 
-    database = PostgresDB()
-    try:
-        statuses: Dict[str, Optional[str]] = {}
-        for row in database.execute_query(
-            "SELECT client_order_id, status FROM order_parent"
-        ) or ():
-            if not isinstance(row, dict) or not row.get("client_order_id"):
-                continue
-            status = row.get("status")
-            statuses[str(row["client_order_id"])] = (
-                str(status).upper() if status else None
+    statuses: Dict[str, str] = {}
+    for raw_client_order_id, raw_status in raw_statuses.items():
+        if not isinstance(raw_client_order_id, str):
+            raise RuntimeError(
+                "Local reconciliation evidence contained a non-text "
+                "client_order_id"
             )
-        return statuses
-    finally:
-        try:
-            database.disconnect()
-        except Exception:
-            pass
+        client_order_id = raw_client_order_id.strip()
+        if not client_order_id:
+            raise RuntimeError(
+                "Local reconciliation evidence contained an empty "
+                "client_order_id"
+            )
+        if not isinstance(raw_status, str) or not raw_status.strip():
+            raise RuntimeError(
+                "Local reconciliation evidence contained an empty status for "
+                f"client_order_id={client_order_id}"
+            )
+        if client_order_id in statuses:
+            raise RuntimeError(
+                "Local reconciliation evidence contained duplicate normalized "
+                f"client_order_id={client_order_id}"
+            )
+        statuses[client_order_id] = raw_status.strip().upper()
+    return statuses
 
 
 def run_startup_reconciliation(
     *,
     rest_client: ReconciliationRestClient,
+    order_status_reader: ReconciliationOrderStatusReader,
     fail_on_drift: bool = False,
 ) -> Optional[ReconciliationReport]:
     """Compare exchange OPEN identities with local rows without mutation."""
 
-    logger.info("Startup reconciliation: starting (REST OPEN vs local DB)")
+    logger.info("Startup reconciliation: starting (REST OPEN vs local status)")
     try:
         exchange_ids = _fetch_exchange_open_client_order_ids(rest_client)
     except Exception:
@@ -186,10 +207,10 @@ def run_startup_reconciliation(
         )
         return None
     try:
-        local_statuses = _fetch_local_order_statuses()
+        local_statuses = _fetch_local_order_statuses(order_status_reader)
     except Exception:
         logger.exception(
-            "Startup reconciliation skipped: local DB read failed"
+            "Startup reconciliation skipped: local status evidence unavailable"
         )
         return None
 
@@ -229,14 +250,14 @@ def run_startup_reconciliation(
             )
         for client_order_id in report.open_on_exchange_terminal_locally:
             logger.warning(
-                "Drift: exchange shows OPEN but local DB marked terminal "
+                "Drift: exchange shows OPEN but local status is terminal "
                 "client_order_id=%s",
                 client_order_id,
                 extra={"client_order_id": client_order_id},
             )
         for client_order_id in report.closed_on_exchange_open_locally:
             logger.warning(
-                "Drift: local DB shows exchange-active but REST OPEN omits "
+                "Drift: local status shows exchange-active but REST OPEN omits "
                 "client_order_id=%s",
                 client_order_id,
                 extra={"client_order_id": client_order_id},

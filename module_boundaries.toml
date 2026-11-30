@@ -132,6 +132,4 @@ item_5_execution_facade = []
 item_6_market_data_component = [
 ]
 item_7_operator_transport = []
-item_8_reconciliation = [
-    "core.startup_reconciler -> database.database",
-]
+item_8_reconciliation = []

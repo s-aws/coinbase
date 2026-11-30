@@ -734,10 +734,17 @@ Stealth status is operational state, not display-only metadata:
 Startup and periodic drift audit:
 - Pull every page of exchange open orders via REST; malformed pagination,
   missing order IDs, and repeated cursors make the reconciliation unavailable.
-- Pull local open view from `order_parent` (excluding terminal and pre-reveal stealth statuses).
+- Pull the complete local `client_order_id`/status view through one narrow
+  consumer-owned reader backed by the database adapter composed in `main.py`.
+  The reconciliation modules contain no SQL, database import, writer, or
+  connection lifecycle. The reader reuses the existing serialized database
+  client for one statement snapshot.
+- Classify the local open view by excluding terminal and pre-reveal stealth
+  statuses.
 - Diff into `unknown_to_local`, `open_on_exchange_terminal_locally`, `closed_on_exchange_open_locally`, `in_sync`.
 - Startup accepts only an explicit Coinbase `orders` list plus successful local
-  queries. Missing/malformed REST data or failed local reads produce no
+  queries. Missing/malformed REST data, malformed local identity/status rows,
+  duplicate normalized identities, or failed local reads produce no
   authoritative report and therefore cannot activate stealth decisions or the
   engine loop. An explicit empty `orders: []` is valid exchange truth.
 - Owned closed-on-exchange/local-open and open-on-exchange/local-terminal

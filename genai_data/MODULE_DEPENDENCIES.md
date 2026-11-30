@@ -169,6 +169,16 @@ the typed core and owner-backed projection. The unused position projection,
 local-only cancellation parent-projection drift, authentication, and durable
 operator auditing remain separately tracked concerns rather than hidden
 prerequisites for this dependency-boundary closeout.
+Stage 8.1 adds the consumer-owned `ReconciliationOrderStatusReader`. The
+canonical two-column query remains in `database.order`; the existing
+`DatabaseOrderPersistenceAdapter` delegates it through the explicit composed
+client; and `main.py` supplies the same narrow capability to startup and
+periodic drift passes. Reconciliation modules contain no persistence import,
+SQL, writer, or connection lifecycle. Malformed local identity/status evidence
+is unavailable rather than silently omitted. Reports and the existing explicit
+exact-execution repair commands are unchanged. The item-8 reverse import is
+retired and its empty debt group remains a sentinel; Stage 8.2 historical-audit
+surface closeout is separately gated, so checklist item 8 is not complete.
 The separately approved terminal-follow-up checkpoint adds required
 `TerminalFollowUpPersistence` to `OrderEngine` and `StealthOrderManager`. The
 consumer-owned protocol and typed domain records stay in the execution/domain
@@ -178,7 +188,7 @@ transaction scope. The canonical helper owns the new atomic transaction, so no
 parallel repository or reverse import is introduced. Stage 5.4C.4 subsequently
 resolves the factual execution-progress boundary while retaining the same
 terminal-decision key.
-The frozen totals are one reverse import, zero runtime import cycles, 19
+The frozen totals are zero reverse imports, zero runtime import cycles, 19
 broad constructor capabilities, and five reflection signatures.
 
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It
@@ -221,17 +231,17 @@ without either execution importing a market-data owner or market data
 importing execution. No reverse edge, cycle, broad constructor capability, or
 reflection debt is added; item 6 remains empty.
 
-These directions describe the target modular monolith. Existing reverse edges
-are exact debt entries rather than broad package exemptions. Items 4 and 5
+These directions describe the target modular monolith. Reverse-edge debt uses
+exact entries rather than broad package exemptions. Items 4 through 8 have
 retired their forbidden edges and retain empty groups in the machine contract
-so regression is visible. The remaining edges are grouped by the later
-checklist item expected to retire them:
+so regression remains visible:
 
 - item 6: empty after Stage 6.2 extracted public-feed ownership; retained as a
   regression sentinel;
 - item 7: complete after Stages 7.1-7.4; its debt group is empty and retained as
   a regression sentinel;
-- item 8: reconciliation directly constructing persistence access.
+- item 8: empty after Stage 8.1 injected the local order-status reader; retained
+  as a regression sentinel while Stage 8.2 audit-surface closeout remains open.
 
 Allowed-direction edges may be added without expanding architectural debt.
 Every runtime module must still have one declared zone, and any new reverse

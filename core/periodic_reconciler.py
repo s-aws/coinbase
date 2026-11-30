@@ -36,6 +36,7 @@ import threading
 from typing import Callable, Optional
 
 from core.startup_reconciler import (
+    ReconciliationOrderStatusReader,
     ReconciliationReport,
     ReconciliationRestClient,
     run_startup_reconciliation,
@@ -65,6 +66,7 @@ class PeriodicReconciler:
         self,
         *,
         rest_client: ReconciliationRestClient,
+        order_status_reader: ReconciliationOrderStatusReader,
         interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
         on_report: Optional[Callable[[ReconciliationReport], None]] = None,
     ) -> None:
@@ -74,6 +76,7 @@ class PeriodicReconciler:
             )
         self.interval_seconds = interval_seconds
         self.rest_client = rest_client
+        self.order_status_reader = order_status_reader
         self.on_report = on_report
 
         self._shutdown_event = threading.Event()
@@ -133,6 +136,7 @@ class PeriodicReconciler:
             try:
                 report = run_startup_reconciliation(
                     rest_client=self.rest_client,
+                    order_status_reader=self.order_status_reader,
                     fail_on_drift=False,
                 )
                 if report is not None and self.on_report is not None:
