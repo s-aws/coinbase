@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Durable lifecycle direction, quarantine recovery, Stage 9.2A, and inactive Stage 9.2B implementation approved on 2026-11-30 |
+| Operator approval | Durable lifecycle direction, quarantine recovery, and Stages 9.2A, 9.2B, and 9.2D implementation approved on 2026-11-30 |
 | Checklist or objective | Modular-monolith checklist item 9 |
-| Last evidence review | 2026-11-30 lifecycle producer, transaction, projection, retention, deployment, test, documentation, and dependency review based on `28fd7c64` |
-| Active implementation | None; Stages 9.2A and 9.2B are complete, and every operational cutover stage is deferred |
+| Last evidence review | 2026-11-30 lifecycle producer, transaction, projection, retention, deployment, test, documentation, and dependency review |
+| Active implementation | None; Stages 9.2A, 9.2B, and delivery-only Stage 9.2D are complete; producer cutover remains deferred |
 
 ## Problem
 
@@ -35,6 +35,11 @@ Stage 9.2B establishes only the transition vocabulary and persistence shape
 needed by that later cutover. It deliberately leaves every runtime producer,
 hook, projection, and delivery path unchanged so an unused table cannot create
 a partial durability claim.
+
+Stage 9.2D activates the delivery side without activating any producer. The
+runtime can lease, project, retry, quarantine, inspect, and exactly requeue an
+outbox row, while the existing synchronous hook remains the only producer path
+until the separately approved Stage 9.2C atomic cutover.
 
 ## Stage 9.2A Contract
 
@@ -83,7 +88,8 @@ a partial durability claim.
   `client_order_id` values, explicit `status_from` and `status_to`, UTC
   occurrence time, detached context, optional placement `client_order_id`, and
   optional Coinbase `order_id` evidence.
-- `stealth_lifecycle_outbox` is a required but inactive table. Unique
+- Stage 9.2B introduced `stealth_lifecycle_outbox` as a required but inactive
+  table. Unique
   `event_id` prevents duplicate identity, and identity-backed `outbox_id` plus
   `(client_order_id, outbox_id)` supports deterministic per-logical-order
   delivery order.
@@ -95,9 +101,9 @@ a partial durability claim.
 - The lifecycle event constraint includes the existing
   `REVEAL_ATTEMPTED` enum value, but Stage 9.2B does not create a producer for
   that currently unproduced event.
-- The table has no delivery status, lease, attempt, retry, quarantine, or
-  acknowledgement fields. Those belong to the separately reviewed dispatcher
-  stage rather than an inactive storage contract.
+- Stage 9.2B originally added no delivery metadata. Stage 9.2D extends that
+  forward-compatible table in place; it does not change the Stage 9.2B
+  producer transaction rule.
 
 ## Stage 9.2B Non-Goals and Failure Semantics
 
@@ -112,16 +118,63 @@ a partial durability claim.
   backfill, producer repair, lifecycle mapping repair, or operator-health
   surface is part of this stage.
 
+## Stage 9.2D Delivery Contract
+
+- Contract version 2 adds the generic `ERROR` lifecycle event. Version 1 rows
+  remain readable, while `ERROR` is rejected unless its contract version is at
+  least 2. `REVEAL_ATTEMPTED` still has no producer.
+- Delivery metadata is enum-backed: `PENDING`, `LEASED`, `RETRY`, `DELIVERED`,
+  or `QUARANTINED`, with an attempt count, due time, bounded lease, last error,
+  and delivery/quarantine timestamps. Owned delivery code changes those
+  metadata fields; it does not rewrite the transition envelope.
+- One in-process dispatcher claims due rows with PostgreSQL
+  `FOR UPDATE SKIP LOCKED`. An earlier non-delivered row blocks later rows for
+  the same logical `client_order_id`, including when the earlier row is
+  quarantined. Other logical lanes may continue.
+- An expired lease is reclaimable. Each claim increments its attempt count.
+  Projection failure rolls back every projection and acknowledgement, then
+  releases the exact lease to bounded exponential retry or quarantine.
+- Event stream, lifecycle history, eligible lifecycle snapshot, latest
+  lifecycle marker, and outbox acknowledgement commit in one database
+  transaction. Stable `event_id` uniqueness and outbox-order markers make a
+  replay idempotent.
+- Projection failure does not change canonical trading state and does not
+  pause trading. It affects only delivery for the logical lane containing the
+  failed event.
+- Runtime health reports worker/storage state, counts by delivery status,
+  oldest undelivered time, and bounded quarantine details. The exact
+  `v1.audit.stealth_lifecycle.requeue` operator command requeues only the named
+  quarantined `event_id`, resets its attempt budget, and wakes the worker.
+- Guarded stealth cleanup locks the canonical order and outbox tables and
+  refuses deletion while any outbox row is not `DELIVERED`. The non-cascading
+  outbox remains retained; only the full operator reset erases it.
+- Startup probes storage and starts delivery after placement-attempt recovery
+  but before stealth bridge hydration. Probe failure fails startup closed.
+  Shutdown is bounded; a lease left by an unresponsive database call expires
+  and is reclaimable on a later startup.
+- Deployment health requires the worker running, storage available, and zero
+  quarantined rows. Delivery policy uses code-owned bounded defaults; Stage
+  9.2D adds no configuration surface, broker, package, or process.
+
+## Stage 9.2D Non-Goals
+
+- No runtime lifecycle producer constructs or inserts an outbox row. Canonical
+  state mutation plus outbox insertion remains the Stage 9.2C atomic-cutover
+  requirement.
+- Existing synchronous fail-soft hooks and projections remain active and are
+  not bypassed or removed.
+- No historical backfill, delivered-row purge/retention policy, general audit
+  repair command, UI workflow, process split, or Coinbase behavior changes.
+
 ## Deferred Stages
 
 Stage 9.2C will cut over all lifecycle producers together and remove the
-synchronous lifecycle registry. It cannot ship without Stage 9.2D bounded
-leased delivery, retry/quarantine, idempotent projections, operator health, and
-the minimum guard that prevents cleanup from orphaning pending outbox rows.
-Stage 9.3 reconciles the remaining retention and operations surface, and Stage
-9.4 reassesses whether any process split is justified.
+synchronous lifecycle registry. Its Stage 9.2D prerequisites are now present,
+but the producer transaction changes and cutover remain separately gated.
+Stage 9.3 reconciles delivered-row retention and the remaining operations
+surface, and Stage 9.4 reassesses whether any process split is justified.
 
-None of those deferred stages is authorized by the Stage 9.2B approval.
+None of those deferred stages is authorized by the Stage 9.2D approval.
 
 ## Acceptance Evidence
 
@@ -148,5 +201,15 @@ build/check also pass. The graph records 377 files, 9,062 symbols, 1,699
 indexed tests, and 215 semantic records with no parse findings, fatal errors,
 history-snapshot errors, or check mismatches.
 
-Every operational producer or delivery stage remains separately gated and
-unimplemented.
+Stage 9.2D tests prove version compatibility, bounded owned-worker lifecycle,
+startup storage probing and ordering, lease recovery, per-logical-order lane
+ordering, atomic idempotent projections and acknowledgement, retry and
+quarantine isolation, exact requeue, global pending-outbox cleanup protection,
+operator protocol/health projection, and deployment-health requirements. On
+2026-11-30 the complete local non-external gate passed 2,127 tests with 17
+skipped and 11 external tests deselected. Changed-Python compilation, JSON
+validation, `git diff --check`, and graph build/check pass. The graph records
+379 files, 9,210 symbols, 1,707 indexed tests, and 220 semantic records with
+no parse findings, fatal errors, history-snapshot errors, or check mismatches.
+
+Every producer-cutover stage remains separately gated and unimplemented.

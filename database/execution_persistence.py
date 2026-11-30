@@ -12,7 +12,12 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from core.enums import OrderPlacementOutcome, OrderSide, TerminalFollowUpDecision
+from core.enums import (
+    OrderPlacementOutcome,
+    OrderSide,
+    StealthLifecycleDeliveryStatus,
+    TerminalFollowUpDecision,
+)
 from core.exceptions import DatabaseTransactionError
 from core.models import (
     AuthoritativeExecutionSummary,
@@ -29,6 +34,8 @@ from core.models import (
     StealthPlacementAttempt,
     StealthPlacementAttemptIntent,
     StealthPlacementFinalization,
+    StealthLifecycleOutboxRecord,
+    StealthLifecycleRequeueResult,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -286,6 +293,82 @@ class DatabaseOrderPersistenceAdapter:
 
     def ensure_stealth_order_storage(self) -> None:
         order_db.create_stealth_orders_table(db_client=self._db_client)
+
+    def claim_stealth_lifecycle_outbox(
+        self,
+        *,
+        lease_owner: str,
+        now: datetime,
+        limit: int,
+        lease_seconds: int,
+    ) -> Sequence[StealthLifecycleOutboxRecord]:
+        return order_db.claim_stealth_lifecycle_outbox(
+            lease_owner=lease_owner,
+            now=now,
+            limit=limit,
+            lease_seconds=lease_seconds,
+            db_client=self._db_client,
+        )
+
+    def deliver_stealth_lifecycle_outbox(
+        self,
+        *,
+        outbox_id: int,
+        event_id: str,
+        lease_owner: str,
+        now: datetime,
+    ) -> bool:
+        return order_db.deliver_stealth_lifecycle_outbox(
+            outbox_id=outbox_id,
+            event_id=event_id,
+            lease_owner=lease_owner,
+            now=now,
+            db_client=self._db_client,
+        )
+
+    def mark_stealth_lifecycle_delivery_failed(
+        self,
+        *,
+        outbox_id: int,
+        event_id: str,
+        lease_owner: str,
+        error: str,
+        now: datetime,
+        next_attempt_at: datetime,
+        max_attempts: int,
+    ) -> StealthLifecycleDeliveryStatus:
+        return order_db.mark_stealth_lifecycle_delivery_failed(
+            outbox_id=outbox_id,
+            event_id=event_id,
+            lease_owner=lease_owner,
+            error=error,
+            now=now,
+            next_attempt_at=next_attempt_at,
+            max_attempts=max_attempts,
+            db_client=self._db_client,
+        )
+
+    def get_stealth_lifecycle_delivery_health(
+        self,
+        *,
+        quarantine_limit: int = 20,
+    ) -> Mapping[str, Any]:
+        return order_db.get_stealth_lifecycle_delivery_health(
+            quarantine_limit=quarantine_limit,
+            db_client=self._db_client,
+        )
+
+    def requeue_stealth_lifecycle_outbox(
+        self,
+        event_id: str,
+        *,
+        now: datetime,
+    ) -> StealthLifecycleRequeueResult:
+        return order_db.requeue_stealth_lifecycle_outbox(
+            event_id,
+            now=now,
+            db_client=self._db_client,
+        )
 
     def insert_stealth_order(
         self,

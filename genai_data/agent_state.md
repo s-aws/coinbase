@@ -3,6 +3,43 @@
 ## Status
 
 - Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
+  Stage 9.2D only.
+- Completed implementation objective: make the lifecycle outbox safely
+  deliverable before any Stage 9.2C producer cutover by adding bounded leased
+  delivery, retry/quarantine and exact requeue, idempotent atomic projections,
+  operator health, and the minimum pending-outbox cleanup guard.
+- Approval: after a renewed producer, transaction, projection, cleanup,
+  startup/shutdown, operator, deployment, test, documentation, and graph
+  review, the operator approved the Stage 9.2D implementation plan on
+  2026-11-30.
+- Approved scope: forward-compatible lifecycle contract/schema expansion;
+  delivery-only persistence capability; one in-process bounded dispatcher;
+  per-logical-`client_order_id` ordering; atomic projection plus acknowledgement;
+  retry, lease recovery, quarantine, and exact operator requeue; runtime health
+  projection; cleanup blocking while evidence is undelivered; canonical
+  bootstrap/reset/deployment reconciliation; full tests, living documentation,
+  repository graph, and one task-ending commit.
+- Explicit non-goals: no lifecycle producer or canonical-state write to the
+  outbox, synchronous lifecycle-hook removal, placement/fill/WebSocket hook
+  change, `REVEAL_ATTEMPTED` producer, lifecycle producer repair, Stage 9.2C,
+  retention/purge policy, process split, new broker, Coinbase activity, live
+  database mutation outside the test harness, reset execution, deployment,
+  Git push, Stage 3F, negative-maker behavior, or future general CLI work.
+- Accepted failure contract: an outbox projection failure never mutates
+  canonical trading state or pauses trading; it retries and can quarantine only
+  that logical delivery lane. Cleanup refuses to remove stealth rows while any
+  lifecycle evidence is not delivered. Owned delivery operations update only
+  delivery metadata, never transition payload columns.
+- Completion evidence: the delivery-only worker, persistence ports and adapter,
+  schema migration, atomic idempotent projections, lease/retry/quarantine and
+  exact requeue, cleanup guard, operator/deployment health, reset/bootstrap
+  descriptions, living documentation, and repository graph are reconciled.
+  The complete local non-external gate passes 2,127 tests with 17 skipped and
+  11 external tests deselected. Changed-Python compilation, JSON validation,
+  and `git diff --check` pass. The graph check records 379 files, 9,210
+  symbols, 1,707 indexed tests, and 220 semantic records with zero parse
+  findings, fatal errors, history-snapshot errors, or mismatches.
+- Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
   Stage 9.2B only.
 - Completed implementation objective: add the inactive durable lifecycle-outbox
   foundation and immutable transition contract without changing runtime

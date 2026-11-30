@@ -5,7 +5,7 @@ import subprocess
 import sys
 import uuid
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -306,7 +306,21 @@ def test_database_schema_bootstrap_is_complete_and_idempotent():
          ORDER BY ordinal_position
         """
     )
-    assert lifecycle_outbox_columns == [
+    delivery_column_names = {
+        "delivery_status",
+        "attempt_count",
+        "next_attempt_at",
+        "lease_owner",
+        "lease_expires_at",
+        "last_error",
+        "delivered_at",
+        "quarantined_at",
+        "delivery_updated_at",
+    }
+    assert [
+        row for row in lifecycle_outbox_columns
+        if row["column_name"] not in delivery_column_names
+    ] == [
         {
             "column_name": "outbox_id",
             "data_type": "bigint",
@@ -392,6 +406,15 @@ def test_database_schema_bootstrap_is_complete_and_idempotent():
             "is_nullable": "NO",
         },
     ]
+    lifecycle_delivery_columns = {
+        row["column_name"]: row for row in lifecycle_outbox_columns
+        if row["column_name"] in delivery_column_names
+    }
+    assert set(lifecycle_delivery_columns) == delivery_column_names
+    assert lifecycle_delivery_columns["delivery_status"]["is_nullable"] == "NO"
+    assert lifecycle_delivery_columns["attempt_count"]["is_nullable"] == "NO"
+    assert lifecycle_delivery_columns["next_attempt_at"]["is_nullable"] == "NO"
+    assert lifecycle_delivery_columns["delivery_updated_at"]["is_nullable"] == "NO"
     lifecycle_outbox_foreign_keys = db.execute_query(
         """
         SELECT constraint_name
@@ -417,6 +440,11 @@ def test_database_schema_bootstrap_is_complete_and_idempotent():
     )
     assert any(
         "(client_order_id, outbox_id)" in definition
+        for definition in index_definitions
+    )
+    assert any(
+        "(delivery_status, next_attempt_at, lease_expires_at, outbox_id)"
+        in definition
         for definition in index_definitions
     )
 
@@ -736,7 +764,7 @@ def test_failed_journal_insert_rolls_back_parent_and_guarded_cleanup_retains_jou
         db.disconnect()
 
 
-def test_inactive_lifecycle_outbox_insert_is_unique_and_survives_cleanup(
+def test_lifecycle_outbox_delivery_is_idempotent_and_guards_cleanup(
     fresh_runtime_schema,
     monkeypatch,
 ) -> None:
@@ -796,10 +824,172 @@ def test_inactive_lifecycle_outbox_insert_is_unique_and_survives_cleanup(
         )
         result = clear_all_stealth_orders(db_client=db)
 
+        assert result["success"] is False
+        assert result["blocked"] is True
+        assert result["pending_lifecycle_rows"] == 1
+
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        delivery_now = datetime.now(timezone.utc)
+        claimed = persistence.claim_stealth_lifecycle_outbox(
+            lease_owner="regression-worker",
+            now=delivery_now,
+            limit=10,
+            lease_seconds=30,
+        )
+        assert [record.outbox_id for record in claimed] == [outbox_id]
+        assert claimed[0].attempt_count == 1
+        assert persistence.deliver_stealth_lifecycle_outbox(
+            outbox_id=outbox_id,
+            event_id=event_id,
+            lease_owner="regression-worker",
+            now=delivery_now,
+        ) is True
+
+        # Simulate retry after an acknowledgement ambiguity. Projection
+        # identities make all three inserts and the latest marker idempotent.
+        db.execute_update(
+            """
+            UPDATE stealth_lifecycle_outbox
+               SET delivery_status = 'LEASED',
+                   lease_owner = 'regression-worker',
+                   lease_expires_at = %s
+             WHERE outbox_id = %s
+            """,
+            (delivery_now + timedelta(seconds=30), outbox_id),
+        )
+        assert persistence.deliver_stealth_lifecycle_outbox(
+            outbox_id=outbox_id,
+            event_id=event_id,
+            lease_owner="regression-worker",
+            now=delivery_now,
+        ) is True
+        assert db.execute_query(
+            "SELECT COUNT(*) AS count FROM order_event_stream "
+            "WHERE event_id = %s::uuid",
+            (event_id,),
+        ) == [{"count": 1}]
+        assert db.execute_query(
+            "SELECT COUNT(*) AS count FROM stealth_order_lifecycle_history "
+            "WHERE event_id = %s::uuid",
+            (event_id,),
+        ) == [{"count": 1}]
+        assert db.execute_query(
+            """
+            SELECT last_lifecycle_event_id::text AS event_id,
+                   last_lifecycle_outbox_id,
+                   failure_reason,
+                   last_lifecycle_failure_reason
+              FROM stealth_orders
+             WHERE stealth_order_id = %s
+            """,
+            (stealth_order_id,),
+        ) == [{
+            "event_id": event_id,
+            "last_lifecycle_outbox_id": outbox_id,
+            "failure_reason": None,
+            "last_lifecycle_failure_reason": None,
+        }]
+
+        result = clear_all_stealth_orders(db_client=db)
         assert result["success"] is True
         assert db.execute_query(
-            "SELECT event_id::text AS event_id FROM stealth_lifecycle_outbox"
-        ) == [{"event_id": event_id}]
+            "SELECT event_id::text AS event_id, delivery_status "
+            "FROM stealth_lifecycle_outbox"
+        ) == [{"event_id": event_id, "delivery_status": "DELIVERED"}]
+    finally:
+        db.disconnect()
+
+
+def test_lifecycle_delivery_preserves_lane_order_and_exact_requeue(
+    fresh_runtime_schema,
+    monkeypatch,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    initialize_database_schema()
+    stealth_order_id = str(uuid.uuid4())
+    first_event_id = str(uuid.uuid4())
+    second_event_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+    try:
+        _seed_stealth_placement_root(db, stealth_order_id)
+        transitions = (
+            StealthLifecycleTransition(
+                event_id=first_event_id,
+                client_order_id=stealth_order_id,
+                root_client_order_id=stealth_order_id,
+                event=StealthLifecycleEvent.CONDITION_WATCHING,
+                status_from=StealthOrderStatus.HIDDEN,
+                status_to=StealthOrderStatus.PENDING,
+                occurred_at=now,
+            ),
+            StealthLifecycleTransition(
+                event_id=second_event_id,
+                client_order_id=stealth_order_id,
+                root_client_order_id=stealth_order_id,
+                event=StealthLifecycleEvent.CONDITION_MET,
+                status_from=StealthOrderStatus.PENDING,
+                status_to=StealthOrderStatus.TRIGGERED,
+                occurred_at=now + timedelta(milliseconds=1),
+            ),
+        )
+        with db.get_cursor() as cursor:
+            for transition in transitions:
+                _insert_stealth_lifecycle_outbox_with_cursor(
+                    cursor,
+                    transition,
+                )
+
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        claimed = persistence.claim_stealth_lifecycle_outbox(
+            lease_owner="lane-worker",
+            now=now + timedelta(seconds=1),
+            limit=10,
+            lease_seconds=30,
+        )
+        assert [
+            record.transition.event_id for record in claimed
+        ] == [first_event_id]
+        status = persistence.mark_stealth_lifecycle_delivery_failed(
+            outbox_id=claimed[0].outbox_id,
+            event_id=first_event_id,
+            lease_owner="lane-worker",
+            error="projection defect",
+            now=now + timedelta(seconds=1),
+            next_attempt_at=now + timedelta(seconds=2),
+            max_attempts=1,
+        )
+        assert status.value == "QUARANTINED"
+        assert persistence.claim_stealth_lifecycle_outbox(
+            lease_owner="lane-worker",
+            now=now + timedelta(seconds=3),
+            limit=10,
+            lease_seconds=30,
+        ) == []
+
+        requeued = persistence.requeue_stealth_lifecycle_outbox(
+            first_event_id,
+            now=now + timedelta(seconds=4),
+        )
+        assert requeued.changed is True
+        assert requeued.delivery_status.value == "RETRY"
+        replay = persistence.requeue_stealth_lifecycle_outbox(
+            first_event_id,
+            now=now + timedelta(seconds=4),
+        )
+        assert replay.changed is False
+        assert replay.delivery_status.value == "RETRY"
+        reclaimed = persistence.claim_stealth_lifecycle_outbox(
+            lease_owner="lane-worker",
+            now=now + timedelta(seconds=5),
+            limit=10,
+            lease_seconds=30,
+        )
+        assert [
+            record.transition.event_id for record in reclaimed
+        ] == [first_event_id]
+        assert reclaimed[0].attempt_count == 1
     finally:
         db.disconnect()
 

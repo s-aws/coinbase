@@ -8,7 +8,7 @@ public schema and then invoking the same additive schema bootstrap used by
 deployment and tests.
 
 This is the only project workflow that erases the non-cascading
-``stealth_placement_attempts`` evidence journal and inactive
+``stealth_placement_attempts`` evidence journal and durable
 ``stealth_lifecycle_outbox`` evidence. Guarded stealth cleanup keeps both
 intact.
 

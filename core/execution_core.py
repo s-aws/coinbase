@@ -12,6 +12,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import MappingProxyType
+import uuid
 from typing import (
     Any,
     Callable,
@@ -33,7 +34,12 @@ from core.enums import (
     StealthOrderStatus,
     TargetMovementType,
 )
-from core.models import StealthMovePlan, StealthMoveResult
+from core.execution_ports import StealthLifecycleDeliveryControl
+from core.models import (
+    StealthLifecycleRequeueResult,
+    StealthMovePlan,
+    StealthMoveResult,
+)
 from core.runtime_controller import (
     INFLIGHT_APPLICATION_COMMAND,
     INFLIGHT_APPLICATION_MAINTENANCE,
@@ -221,6 +227,7 @@ class RuntimeStatusSnapshot:
     startup_pause_pending: bool
     inflight: Mapping[str, int]
     total_inflight: int
+    lifecycle_delivery: Mapping[str, Any]
     captured_at: datetime
 
 
@@ -474,11 +481,13 @@ class ExecutionCore:
         runtime_controller: RuntimeLifecyclePort,
         stealth_commands: StealthOrderCommandPort,
         stealth_queries: StealthOrderQueryPort,
+        stealth_lifecycle_delivery: StealthLifecycleDeliveryControl,
         execution_product_ids: Collection[str],
     ) -> None:
         self._runtime_controller = runtime_controller
         self._stealth_commands = stealth_commands
         self._stealth_queries = stealth_queries
+        self._stealth_lifecycle_delivery = stealth_lifecycle_delivery
         self._execution_product_ids = frozenset(execution_product_ids)
 
     def _require_execution_product_id(self, product_id: Any) -> str:
@@ -508,7 +517,24 @@ class ExecutionCore:
             ),
             inflight=MappingProxyType(dict(inflight)),
             total_inflight=sum(inflight.values()),
+            lifecycle_delivery=MappingProxyType(
+                dict(self._stealth_lifecycle_delivery.snapshot_health())
+            ),
             captured_at=datetime.now(timezone.utc),
+        )
+
+    def requeue_stealth_lifecycle_event(
+        self,
+        event_id: str,
+    ) -> StealthLifecycleRequeueResult:
+        """Requeue one exact quarantined audit event without trading admission."""
+
+        try:
+            normalized_event_id = str(uuid.UUID(str(event_id)))
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError("event_id must be a canonical UUID") from exc
+        return self._stealth_lifecycle_delivery.requeue_quarantined(
+            normalized_event_id
         )
 
     def pause_runtime(self) -> RuntimeTransitionResult:

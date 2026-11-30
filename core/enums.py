@@ -87,6 +87,16 @@ class StealthPlacementAttemptStatus(str, Enum):
     QUARANTINED = "QUARANTINED"
 
 
+class StealthLifecycleDeliveryStatus(str, Enum):
+    """Durable delivery state for one immutable lifecycle outbox row."""
+
+    PENDING = "PENDING"
+    LEASED = "LEASED"
+    RETRY = "RETRY"
+    DELIVERED = "DELIVERED"
+    QUARANTINED = "QUARANTINED"
+
+
 class CancelRequestOutcome(str, Enum):
     """Truthful classification of one exchange cancellation response.
 
@@ -637,6 +647,7 @@ class EventSourceChannel(str, Enum):
     REST_SUBMIT             = "rest_submit"
     PLACEMENT_POST_HOOK     = "placement_post_hook"
     STEALTH_LIFECYCLE_HOOK  = "stealth_lifecycle_hook"
+    STEALTH_LIFECYCLE_OUTBOX = "stealth_lifecycle_outbox"
     ORDER_ENGINE_OPEN       = "order_engine_open_handler"
     ORDER_ENGINE_TERMINAL   = "order_engine_terminal_handler"
 
@@ -763,6 +774,7 @@ class StealthLifecycleEvent(str, Enum):
     FILL_RECEIVED      = "FILL_RECEIVED"       # fill event received for revealed slice
     EXECUTED           = "EXECUTED"            # all size executed
     CANCELLED          = "CANCELLED"           # order cancelled at any stage
+    ERROR              = "ERROR"               # non-placement containment failure
 
 
 # ============================================================================
@@ -796,6 +808,7 @@ class OperatorRpcMethod(str, Enum):
     RUNTIME_PAUSE = "v1.runtime.pause"
     RUNTIME_RESUME = "v1.runtime.resume"
     RUNTIME_SHUTDOWN = "v1.runtime.shutdown"
+    STEALTH_LIFECYCLE_REQUEUE = "v1.audit.stealth_lifecycle.requeue"
     STEALTH_LIST = "v1.stealth.list"
     STEALTH_EXPORT = "v1.stealth.export"
     STEALTH_IMPORT = "v1.stealth.import"

@@ -200,6 +200,15 @@ primitives, while `database.schema` continues to own bootstrap orchestration.
 No runtime producer, lifecycle registry, projection adapter, composition edge,
 reverse import, broad capability, or process boundary changes at this stage.
 
+Stage 9.2D adds a delivery-only application edge. The consumer-owned
+`StealthLifecycleDeliveryPersistence` protocol stays in `core.execution_ports`;
+`business.stealth_lifecycle_delivery` depends on that protocol and typed domain
+records, while `database.execution_persistence` delegates to the SQL and
+transaction owner in `database.order`. `main.py` composes one dispatcher and
+`ExecutionCore` exposes only health plus exact requeue. No business-to-database
+import, producer edge, registry bypass, broker, reverse dependency, or process
+split is introduced.
+
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It
 owns JSON-RPC framing plus committed inbound param, method-correlated outbound
 result, and notification schemas. Lifecycle, persistence, exchange, and

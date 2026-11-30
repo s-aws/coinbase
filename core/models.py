@@ -23,6 +23,7 @@ from core.enums import (
     RepricingReferenceSource,
     RepricingUpdateMode,
     StealthLifecycleEvent,
+    StealthLifecycleDeliveryStatus,
     StealthOrderStatus,
     StealthPlacementAttemptKind,
     StealthPlacementAttemptStatus,
@@ -31,7 +32,8 @@ from core.enums import (
 )
 
 
-STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION = 1
+STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION = 2
+SUPPORTED_STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSIONS = frozenset({1, 2})
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,9 +189,9 @@ class HotpointDecayCandidate:
 class StealthLifecycleTransition:
     """Immutable versioned evidence for one logical stealth transition.
 
-    This model is the inactive Stage 9.2B outbox contract. Runtime producers do
-    not construct or persist it until the separately approved atomic cutover.
-    Internal identity is always expressed with ``client_order_id``; Coinbase's
+    Stage 9.2D can deliver this envelope, but runtime producers do not construct
+    or persist it until the separately approved atomic cutover. Internal
+    identity is always expressed with ``client_order_id``; Coinbase's
     ``order_id`` is optional corroborating exchange evidence only.
     """
 
@@ -281,13 +283,73 @@ class StealthLifecycleTransition:
             if len(self.failure_reason) > 512:
                 raise ValueError("failure_reason cannot exceed 512 characters")
 
-        if (
-            self.contract_version
-            != STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION
+        if self.contract_version not in (
+            SUPPORTED_STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSIONS
         ):
             raise ValueError(
                 "Unsupported stealth lifecycle transition contract version"
             )
+        if (
+            self.event is StealthLifecycleEvent.ERROR
+            and self.contract_version < 2
+        ):
+            raise ValueError(
+                "Stealth lifecycle ERROR requires contract version 2"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class StealthLifecycleOutboxRecord:
+    """One claimed immutable transition plus mutable delivery metadata."""
+
+    outbox_id: int
+    transition: StealthLifecycleTransition
+    delivery_status: StealthLifecycleDeliveryStatus
+    attempt_count: int
+    next_attempt_at: datetime
+    enqueued_at: datetime
+    lease_owner: Optional[str] = None
+    lease_expires_at: Optional[datetime] = None
+    last_error: Optional[str] = None
+    delivered_at: Optional[datetime] = None
+    quarantined_at: Optional[datetime] = None
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.outbox_id, int)
+            or isinstance(self.outbox_id, bool)
+            or self.outbox_id <= 0
+        ):
+            raise ValueError("outbox_id must be a positive integer")
+        if not isinstance(self.transition, StealthLifecycleTransition):
+            raise TypeError("transition must be a StealthLifecycleTransition")
+        if not isinstance(
+            self.delivery_status,
+            StealthLifecycleDeliveryStatus,
+        ):
+            raise TypeError(
+                "delivery_status must be a StealthLifecycleDeliveryStatus"
+            )
+        if (
+            not isinstance(self.attempt_count, int)
+            or isinstance(self.attempt_count, bool)
+            or self.attempt_count < 0
+        ):
+            raise ValueError("attempt_count must be a non-negative integer")
+        if not isinstance(self.next_attempt_at, datetime):
+            raise TypeError("next_attempt_at must be a datetime")
+        if not isinstance(self.enqueued_at, datetime):
+            raise TypeError("enqueued_at must be a datetime")
+
+
+@dataclass(frozen=True, slots=True)
+class StealthLifecycleRequeueResult:
+    """Idempotent result of one exact quarantined-event requeue request."""
+
+    event_id: str
+    delivery_status: StealthLifecycleDeliveryStatus
+    changed: bool
+    client_order_id: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)

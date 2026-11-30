@@ -12,10 +12,11 @@ an explicit user request.
 | [test_exceptions.py](test_exceptions.py) | 33 | Comprehensive tests for custom exception system. |
 | [test_lot_tracking_integration.py](test_lot_tracking_integration.py) | 5 | Integration tests for exact-ledger lot-based profit-aware execution. |
 
-## tests/unit (42 files)
+## tests/unit (46 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
+| [test_audit_order_lifecycle.py](unit/test_audit_order_lifecycle.py) | 13 | Explicit-target, read-only lifecycle audit tool contracts. |
 | [test_codex_repo_graph_evidence.py](unit/test_codex_repo_graph_evidence.py) | 15 | See test names in source. |
 | [test_codex_repo_graph_lifecycle.py](unit/test_codex_repo_graph_lifecycle.py) | 3 | See test names in source. |
 | [test_coinbase_api.py](unit/test_coinbase_api.py) | 16 | Unit tests for Coinbase API integration. |
@@ -25,8 +26,10 @@ an explicit user request.
 | [test_cancelled_order_move_persistence.py](unit/test_cancelled_order_move_persistence.py) | 4 | Contract tests for cancelled-parent move persistence composition. |
 | [test_database.py](unit/test_database.py) | 21 | Unit tests for database operations and repositories. |
 | [test_fee_regime_adaptation.py](unit/test_fee_regime_adaptation.py) | 7 | Unit tests for adaptive fee and target-movement regime integration. |
+| [test_fee_diagnostic_tools.py](unit/test_fee_diagnostic_tools.py) | 10 | Authenticated read-only fee diagnostic contracts. |
 | [test_fill_ledger_persistence_adapter.py](unit/test_fill_ledger_persistence_adapter.py) | 4 | Contracts for authoritative fill-ledger reads on the concrete persistence adapter. |
 | [test_filled_followup_dedup.py](unit/test_filled_followup_dedup.py) | 1 | Unit test proving duplicate FILLED events do not create duplicate follow-up orders. |
+| [test_formatter.py](unit/test_formatter.py) | 5 | Shared finite numeric and coherent bid/ask formatting contracts. |
 | [test_hotpoint_persistence_adapter.py](unit/test_hotpoint_persistence_adapter.py) | 6 | Strict typed Hotpoint history/decay mapping and atomic-finalization delegation. |
 | [test_market_continuity.py](unit/test_market_continuity.py) | 8 | Typed exact-versus-unknown continuity evidence and aggregate public-feed union-liveness contracts. |
 | [test_models.py](unit/test_models.py) | 19 | Unit tests for data models and state management. |
@@ -37,7 +40,8 @@ an explicit user request.
 | [test_order_helpers.py](unit/test_order_helpers.py) | 21 | Test the resolve_order_size and resolve_order_side helper functions. |
 | [test_order_id_and_followup_rules.py](unit/test_order_id_and_followup_rules.py) | 3 | Unit tests for order ID contracts and stealth follow-up invariants. |
 | [test_stealth_lifecycle_hooks.py](unit/test_stealth_lifecycle_hooks.py) | 6 | Contracts for the retained best-effort stealth lifecycle audit registry. |
-| [test_stealth_lifecycle_outbox.py](unit/test_stealth_lifecycle_outbox.py) | 5 | Immutable transition-envelope and cursor-owned inactive outbox contracts. |
+| [test_stealth_lifecycle_delivery.py](unit/test_stealth_lifecycle_delivery.py) | 4 | Owned-worker delivery, quarantine isolation, startup probe, and exact-requeue contracts. |
+| [test_stealth_lifecycle_outbox.py](unit/test_stealth_lifecycle_outbox.py) | 7 | Versioned immutable transition-envelope, delivery-record, and cursor-owned outbox contracts. |
 | [test_order_moves.py](unit/test_order_moves.py) | 25 | Tests for the order move mechanism. |
 | [test_orderbook_v2.py](unit/test_orderbook_v2.py) | 56 | Unit tests for the v2 :mod:core.orderbook module. |
 | [test_parent_order_race_condition.py](unit/test_parent_order_race_condition.py) | 3 | Test for duplicate parent order insertion race condition fix. |
@@ -71,7 +75,7 @@ an explicit user request.
 | [test_order_processing.py](integration/test_order_processing.py) | 13 | Integration tests for complete order processing workflows. |
 | [test_stealth_order_workflow.py](integration/test_stealth_order_workflow.py) | 6 | Integration tests for stealth order workflows. |
 
-## tests/regression (86 files)
+## tests/regression (88 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -121,6 +125,7 @@ an explicit user request.
 | [test_operator_cancel_lifecycle.py](regression/test_operator_cancel_lifecycle.py) | 15 | Intentional stealth cancellation stops automation without losing venue truth. |
 | [test_operator_protocol.py](regression/test_operator_protocol.py) | 25 | Complete operator JSON-RPC contracts, producer recovery, response-first bootstrap notification gating and catch-up, correlation, discriminants, formats, and backup versions. |
 | [test_operator_toolbox_safety.py](regression/test_operator_toolbox_safety.py) | 13 | Source-only exact Stage 1/2/3B retired-path absence plus schema-validated retained inventory, full-source digests, hardened Stage 3C-3E contracts, capability/debt baseline, sole database writer/reset caller, and known mutation/credential-output signatures. |
+| [test_operator_transport_lifecycle.py](regression/test_operator_transport_lifecycle.py) | 5 | Operator transport lifecycle, isolation, bind failure, and in-flight response shutdown contracts. |
 | [test_order_id_regression.py](regression/test_order_id_regression.py) | 3 | Regression guards for critical order ID and hierarchy behavior. |
 | [test_parent_child_strategy_authority.py](regression/test_parent_child_strategy_authority.py) | 7 | Root-owned strategy definitions remain distinct from child execution ownership. |
 | [test_parent_row_before_ws_delta.py](regression/test_parent_row_before_ws_delta.py) | 6 | Regression: order_parent row must exist BEFORE _process_ws_order_delta. |
@@ -154,6 +159,7 @@ an explicit user request.
 | [test_stealth_move_revealed.py](regression/test_stealth_move_revealed.py) | 24 | Regression test pinning the v1 contract for "move REVEALED stealth order". |
 | [test_stealth_order_visibility_ui.py](regression/test_stealth_order_visibility_ui.py) | 5 | Regression contracts for actionable stealth-order visibility and labels. |
 | [test_stealth_placement_truth.py](regression/test_stealth_placement_truth.py) | 31 | Regression coverage for canonical stealth placement truth. |
+| [test_stealth_placement_recovery.py](regression/test_stealth_placement_recovery.py) | 8 | Stage 9.2A startup placement-attempt recovery contracts. |
 | [test_stealth_price_hold_ui.py](regression/test_stealth_price_hold_ui.py) | 2 | Regression contracts for configurable zero-second price-condition holds. |
 | [test_tranche_iceberg_pacing.py](regression/test_tranche_iceberg_pacing.py) | 9 | Regression: tranche stealth orders must not burst-post slices. |
 | [test_transaction_summary_param_mapping.py](regression/test_transaction_summary_param_mapping.py) | 4 | Regression coverage for Coinbase transaction-summary filter forwarding. |

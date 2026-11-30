@@ -56,10 +56,10 @@ runtime table must contain zero rows. `market_candle_1m` and `market_tick` are
 the only additional public tables allowed; their telemetry rows may be
 preserved. Unknown public tables or existing trading state fail closed.
 
-The required set includes the inactive non-cascading
-`stealth_lifecycle_outbox`. Provisioning that empty table does not activate
-lifecycle producers or delivery; the current synchronous fail-soft audit path
-remains in force until the separately gated operational cutover.
+The required set includes the non-cascading `stealth_lifecycle_outbox` and its
+delivery metadata. Provisioning it activates the delivery worker but does not
+activate lifecycle producers; the current synchronous fail-soft producer path
+remains in force until the separately gated atomic cutover.
 
 Reconciliation has no runtime bypass. Deployment always sets
 `ENGINE_START_PAUSED=true`. If `DASHBOARD_SERVER_HOST` is absent, the launcher
@@ -88,7 +88,9 @@ The launcher:
    paginated Coinbase order history before stealth hydration; incomplete or
    contradictory evidence fails startup closed;
 6. polls `admin_status` until it proves `PAUSED`, admission closed, no stop in
-   progress, no pending startup-pause transition, and zero in-flight work; and
+   progress, no pending startup-pause transition, zero in-flight work, the
+   lifecycle delivery worker running with available storage, and zero
+   quarantined lifecycle rows; and
 7. remains attached to the engine process and forwards launcher termination to
    the engine's graceful signal path.
 

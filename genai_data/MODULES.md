@@ -444,6 +444,11 @@ lifecycle truth.
   consumes `OrderEventStreamPersistence`, contains no database import, and
   preserves independent event, lifecycle-history, snapshot, and latest-marker
   writes through existing hooks.
+- `business/stealth_lifecycle_delivery.py`: owned in-process outbox dispatcher.
+  It probes storage at startup, leases ordered batches, delegates atomic
+  projection/acknowledgement, isolates retry or quarantine to one logical
+  order lane, exposes detached health, and supports exact event requeue. It
+  contains no SQL and does not produce lifecycle transitions.
 - `database/execution_persistence.py`: concrete adapter for accepted execution
   identity, provisional observation merge/audit, exact fill commit, retry,
   quarantine, effect acknowledgement, and exact fill reads.
@@ -548,9 +553,11 @@ latter subsystem and cancel/re-entry distance policy are absent here.
 
 ### `database/order.py`
 Canonical table definitions, idempotent forward migrations, and write/read
-functions for core trading tables. Stage 9.2B also owns the inactive
-non-cascading `stealth_lifecycle_outbox` definition and its internal
-caller-cursor insert primitive; no public auto-commit append path exists.
+functions for core trading tables. It owns the non-cascading
+`stealth_lifecycle_outbox`, internal caller-cursor insert primitive, ordered
+lease/retry/quarantine operations, atomic idempotent projection and
+acknowledgement transaction, health query, exact requeue, and pending-evidence
+cleanup guard. No public auto-commit append path exists.
 
 ### `database/execution_persistence.py`
 Concrete structural adapter composed by `main.py`. Its span parent-row,
@@ -562,7 +569,8 @@ child/lineage/cancellation-count/decision transaction and the atomic accepted
 Hotpoint root/execution-identity transaction. Event-stream storage
 initialization retains its five existing helper calls and partial-failure
 behavior. Approved persistence ports extend this one adapter rather than
-introduce parallel implementations.
+introduce parallel implementations. Stage 9.2D adds lifecycle delivery
+delegation here; the adapter still adds no SQL or transaction scope.
 
 ### `database/market_data_persistence.py`
 Concrete `market_tick` adapter composed by `main.py`. It owns lazy table/index
@@ -579,8 +587,8 @@ Single ordered additive bootstrap for all required runtime trading tables.
 It also owns fresh-deployment and required-table verification. Guarded
 deployment, isolated test provisioning, and destructive reset recreation use
 this path so initializer coverage cannot drift between entry points. The
-inactive lifecycle outbox is therefore provisioned everywhere even though no
-runtime lifecycle path writes it yet.
+lifecycle outbox and delivery metadata are therefore provisioned everywhere
+even though no runtime lifecycle producer writes it yet.
 
 ### `scripts/validate_release.sh`
 Read-only release gate for a clean worktree. Runs the complete local
@@ -601,7 +609,8 @@ schema work to `database.schema`, and never starts the trading engine.
 
 ### `scripts/runtime_healthcheck.py`
 Correlated `v1.runtime.status` poller used by deployment. A healthy result requires
-`PAUSED`, admission closed, no stop transition, and zero in-flight work.
+`PAUSED`, admission closed, no stop transition, zero in-flight work, lifecycle
+delivery running with available storage, and zero quarantined lifecycle rows.
 
 ### Market-data persistence helpers
 - `database/market_candle_store.py`: explicit-database, exact-Decimal storage
@@ -663,8 +672,8 @@ Correlated `v1.runtime.status` poller used by deployment. A healthy result requi
 - `integration/order_placement_hooks.py`
 - `integration/stealth_lifecycle_hooks.py`: synchronous, fail-soft delivery to
   the best-effort stealth lifecycle audit subscriber. It is not an order store
-  or a general execution-interception framework. Stage 9.2B does not change or
-  bypass this runtime path.
+  or a general execution-interception framework. Stage 9.2D does not change or
+  bypass this producer path; Stage 9.2C must cut all producers over atomically.
 
 `main.py` is the only production lookup point for these process-global
 registries. It injects their narrow capabilities into the manager and engine;

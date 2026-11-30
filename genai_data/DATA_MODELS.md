@@ -257,9 +257,9 @@ deployment.
 Database-backed order rows are the durable authority. Runtime manager caches
 are working execution state, while dashboard state, event-stream rows,
 lifecycle history/snapshots, and latest lifecycle markers are projections.
-Stealth lifecycle audit delivery remains synchronous and fail-soft, so those
-audit projections may be incomplete. Stage 9.2B provisions an inactive outbox
-contract and table only; it does not yet write or dispatch lifecycle events.
+Stealth lifecycle production remains synchronous and fail-soft, so those audit
+projections may still be incomplete. Stage 9.2D can durably dispatch an outbox
+row, but no runtime producer writes one until the Stage 9.2C atomic cutover.
 
 ### `order_parent`
 Stores strategy roots, linked logical children, and distinct exchange-placement
@@ -310,21 +310,31 @@ count, and timestamps.
 
 ### `stealth_lifecycle_outbox`
 
-Inactive Stage 9.2B storage for a future transactional lifecycle outbox. Each
-row carries a unique UUID `event_id`, contract version, logical and flat-root
+Non-cascading transactional lifecycle outbox storage. Each row carries a
+unique UUID `event_id`, contract version, logical and flat-root
 `client_order_id` values, optional placement `client_order_id`, optional
 Coinbase `order_id` evidence, enum-backed lifecycle event, explicit
 `status_from`/`status_to`, UTC occurrence time, bounded failure reason, and a
 JSON object context. An identity-backed `outbox_id` plus the
 `(client_order_id, outbox_id)` index provides deterministic per-logical-order
-read order for the later dispatcher.
+delivery order. Contract version 2 adds generic `ERROR`; version 1 remains
+readable, but cannot carry that event.
 
 The table deliberately has no foreign key to canonical order rows, so guarded
 stealth cleanup cannot cascade away transition evidence. The internal insert
 helper accepts a caller-owned cursor and has no auto-committing public wrapper;
 future producers must write canonical state and the outbox row in one database
-transaction. There are currently no producers, consumers, delivery fields,
-retry leases, or runtime rows. Only the full operator reset erases the table.
+transaction.
+
+Mutable delivery metadata includes `delivery_status`, `attempt_count`,
+`next_attempt_at`, lease owner/expiry, bounded last error, delivery/quarantine
+timestamps, and delivery update time. The dispatcher claims due or expired
+leases while blocking later rows in the same logical lane. Event stream,
+lifecycle history, eligible snapshot, latest marker, and `DELIVERED`
+acknowledgement commit atomically; failure rolls them all back before retry or
+quarantine metadata is written. Guarded cleanup blocks globally while any row
+is not delivered. There are currently no runtime producers or expected runtime
+rows; only the full operator reset erases the table.
 
 ### `terminal_follow_up_decisions`
 

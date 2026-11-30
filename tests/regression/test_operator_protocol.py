@@ -26,6 +26,7 @@ from core.enums import (
     RepricingReferenceSource,
     RevealPricingPolicy,
     StealthMoveReason,
+    StealthLifecycleDeliveryStatus,
     StealthOrderStatus,
     StealthSpanCreationMode,
     StealthSpanOrderResultStatus,
@@ -39,6 +40,7 @@ from core.execution_core import (
     OriginatingCommandResult,
     RuntimeStatusSnapshot,
 )
+from core.models import StealthLifecycleRequeueResult
 from operator_api.protocol import (
     STEALTH_EXPORT_SCHEMA,
     STEALTH_EXPORT_VERSION,
@@ -64,6 +66,26 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 TIMESTAMP = "2026-11-27T12:00:00+00:00"
 
 
+def _lifecycle_delivery():
+    return {
+        "worker_running": True,
+        "storage_available": True,
+        "status_counts": {
+            "PENDING": 0,
+            "LEASED": 0,
+            "RETRY": 0,
+            "DELIVERED": 0,
+            "QUARANTINED": 0,
+        },
+        "total_undelivered": 0,
+        "oldest_undelivered_at": None,
+        "quarantines": [],
+        "last_success_at": None,
+        "last_error": None,
+        "captured_at": TIMESTAMP,
+    }
+
+
 def _runtime_status():
     return {
         "engine_state": EngineState.PAUSED.value,
@@ -72,6 +94,7 @@ def _runtime_status():
         "startup_pause_pending": False,
         "inflight": {},
         "total_inflight": 0,
+        "lifecycle_delivery": _lifecycle_delivery(),
         "timestamp": TIMESTAMP,
     }
 
@@ -256,6 +279,13 @@ def _result_fixtures():
             "accepted": True,
             "timeout_seconds": 30.0,
             "engine_state_before": "PAUSED",
+        },
+        OperatorRpcMethod.STEALTH_LIFECYCLE_REQUEUE: {
+            "outcome": "succeeded",
+            "event_id": "00000000-0000-4000-8000-000000000001",
+            "client_order_id": "logical-order",
+            "delivery_status": "RETRY",
+            "changed": True,
         },
         OperatorRpcMethod.STEALTH_LIST: {
             "outcome": "succeeded",
@@ -516,6 +546,9 @@ def test_schema_enum_and_explicit_dispatch_have_the_same_method_inventory():
     assert set(schema_defs["methodParams"]["required"]) == expected
     assert set(schema_defs["methodResults"]["required"]) == expected
     assert {method.value for method in dashboard_server._RPC_HANDLERS} == expected
+    assert "lifecycle_delivery" in set(
+        schema_defs["runtimeStatusResult"]["required"]
+    )
 
     expected_notifications = {
         method.value for method in OperatorNotificationMethod
@@ -814,6 +847,7 @@ def test_runtime_status_returns_one_correlated_terminal_response():
         startup_pause_pending=False,
         inflight={},
         total_inflight=0,
+        lifecycle_delivery=_lifecycle_delivery(),
         captured_at=datetime.fromisoformat(TIMESTAMP),
     )
     request_id = str(uuid4())
@@ -836,6 +870,40 @@ def test_runtime_status_returns_one_correlated_terminal_response():
     assert result["outcome"] == OperatorOutcome.SUCCEEDED.value
     assert result["engine_state"] == EngineState.PAUSED.value
     assert websocket in transport.bootstrap_pending_clients
+
+
+def test_lifecycle_requeue_is_an_exact_non_trading_operator_command():
+    websocket = Mock(send=AsyncMock())
+    core = Mock(name="execution_core")
+    event_id = str(uuid4())
+    core.requeue_stealth_lifecycle_event.return_value = (
+        StealthLifecycleRequeueResult(
+            event_id=event_id,
+            client_order_id="logical-order",
+            delivery_status=StealthLifecycleDeliveryStatus.RETRY,
+            changed=True,
+        )
+    )
+    transport = operator_transport(core)
+    transport.connected_clients.add(websocket)
+
+    asyncio.run(transport.handle_client_message(
+        websocket,
+        rpc_request(
+            OperatorRpcMethod.STEALTH_LIFECYCLE_REQUEUE,
+            {"event_id": event_id},
+        ),
+    ))
+
+    result = rpc_result(json.loads(websocket.send.await_args.args[0]))
+    assert result == {
+        "outcome": "succeeded",
+        "event_id": event_id,
+        "client_order_id": "logical-order",
+        "delivery_status": "RETRY",
+        "changed": True,
+    }
+    core.requeue_stealth_lifecycle_event.assert_called_once_with(event_id)
 
 
 def test_bootstrap_response_precedes_activation_and_catch_up_notifications():

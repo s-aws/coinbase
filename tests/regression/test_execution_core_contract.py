@@ -102,7 +102,6 @@ class _RuntimeLifecycleStub:
 
             raise EngineNotAdmittingError(self.state, _category)
         yield
-
     @contextmanager
     def track_maintenance_inflight(self, _category: str):
         if self.state not in {EngineState.RUNNING, EngineState.PAUSED}:
@@ -118,6 +117,14 @@ class _RuntimeLifecycleStub:
 
             raise EngineNotAdmittingError(self.state, _category)
         yield
+
+
+class _LifecycleDeliveryStub:
+    def snapshot_health(self):
+        return {"worker_running": True, "storage_available": True}
+
+    def requeue_quarantined(self, event_id):
+        return Mock(event_id=event_id)
 
 
 def test_order_engine_parent_persistence_surface_is_explicit_and_flat() -> None:
@@ -184,6 +191,7 @@ def test_runtime_admin_commands_return_immutable_typed_results() -> None:
         runtime_controller=runtime,
         stealth_commands=_bridge_for(_manager_with_nested_orders()),
         stealth_queries=_bridge_for(_manager_with_nested_orders()),
+        stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
@@ -217,6 +225,7 @@ def test_stealth_query_is_enum_filtered_and_deeply_detached() -> None:
         runtime_controller=_RuntimeLifecycleStub(),
         stealth_commands=_bridge_for(manager),
         stealth_queries=_bridge_for(manager),
+        stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
@@ -279,6 +288,7 @@ def test_operator_projection_routes_through_execution_core_and_is_detached() -> 
         runtime_controller=_RuntimeLifecycleStub(),
         stealth_commands=bridge,
         stealth_queries=bridge,
+        stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
@@ -371,6 +381,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
         return_value=futures_positions,
     )
     controller = Mock(name="runtime_controller")
+    lifecycle_delivery = Mock(name="lifecycle_delivery")
+    lifecycle_delivery_factory = Mock(
+        name="StealthLifecycleDispatcher",
+        return_value=lifecycle_delivery,
+    )
     execution_core = object()
     execution_core_factory = Mock(
         name="ExecutionCore",
@@ -504,6 +519,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
     monkeypatch.setattr(main, "ExecutionCore", execution_core_factory)
     monkeypatch.setattr(
         main,
+        "StealthLifecycleDispatcher",
+        lifecycle_delivery_factory,
+    )
+    monkeypatch.setattr(
+        main,
         "configure_order_runtime_dependencies",
         configure_order,
     )
@@ -613,7 +633,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
         runtime_controller=controller,
         stealth_commands=bridge,
         stealth_queries=bridge,
+        stealth_lifecycle_delivery=lifecycle_delivery,
         execution_product_ids=(),
+    )
+    lifecycle_delivery_factory.assert_called_once_with(
+        persistence=execution_persistence,
     )
     assert runtime.execution_core is execution_core
     assert runtime.reconciliation_order_status_reader is execution_persistence
@@ -621,6 +645,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
     assert runtime.operator_transport is operator_transport
     assert runtime.controller is controller
     assert runtime.stealth_bridge is bridge
+    assert runtime.stealth_lifecycle_delivery is lifecycle_delivery
     assert runtime.public_market_data is public_market_data
     assert bridge.order_engine is engine
     assert manager.profit_validator is engine.profit_validator
@@ -892,6 +917,7 @@ def _running_execution_core(
         runtime_controller=controller,
         stealth_commands=commands,
         stealth_queries=Mock(name="stealth_queries"),
+        stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
@@ -904,6 +930,7 @@ def test_originating_order_rejects_public_source_alias() -> None:
         runtime_controller=controller,
         stealth_commands=commands,
         stealth_queries=Mock(name="stealth_queries"),
+        stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
         execution_product_ids=("BTC-USDC",),
     )
     request = CreateStealthOrderRequest(
@@ -1054,6 +1081,7 @@ def test_strategy_maintenance_rejects_startup_and_shutdown_states(
         runtime_controller=controller,
         stealth_commands=commands,
         stealth_queries=Mock(name="stealth_queries"),
+        stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
@@ -1091,6 +1119,7 @@ def test_wind_down_cancel_rejects_after_stopped() -> None:
         runtime_controller=controller,
         stealth_commands=commands,
         stealth_queries=Mock(name="stealth_queries"),
+        stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 

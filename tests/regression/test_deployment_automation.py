@@ -31,6 +31,17 @@ def _paused_payload(**overrides):
         "startup_pause_pending": False,
         "inflight": {},
         "total_inflight": 0,
+        "lifecycle_delivery": {
+            "worker_running": True,
+            "storage_available": True,
+            "status_counts": {
+                "PENDING": 0,
+                "LEASED": 0,
+                "RETRY": 0,
+                "DELIVERED": 0,
+                "QUARANTINED": 0,
+            },
+        },
     }
     payload.update(overrides)
     return payload
@@ -105,7 +116,8 @@ def test_runtime_deployment_reuses_canonical_paths_and_stays_foreground():
 
 
 def test_paused_health_requires_closed_admission_and_no_inflight_work():
-    status = validate_paused_status(_paused_payload())
+    payload = _paused_payload()
+    status = validate_paused_status(payload)
 
     assert status == {
         "engine_state": EngineState.PAUSED.value,
@@ -113,6 +125,7 @@ def test_paused_health_requires_closed_admission_and_no_inflight_work():
         "is_stopping": False,
         "startup_pause_pending": False,
         "total_inflight": 0,
+        "lifecycle_delivery": payload["lifecycle_delivery"],
     }
 
 
@@ -124,6 +137,27 @@ def test_paused_health_requires_closed_admission_and_no_inflight_work():
         {"is_stopping": True},
         {"startup_pause_pending": True},
         {"total_inflight": 1},
+        {
+            "lifecycle_delivery": {
+                "worker_running": False,
+                "storage_available": True,
+                "status_counts": {"QUARANTINED": 0},
+            }
+        },
+        {
+            "lifecycle_delivery": {
+                "worker_running": True,
+                "storage_available": False,
+                "status_counts": {"QUARANTINED": 0},
+            }
+        },
+        {
+            "lifecycle_delivery": {
+                "worker_running": True,
+                "storage_available": True,
+                "status_counts": {"QUARANTINED": 1},
+            }
+        },
     ),
 )
 def test_paused_health_rejects_unsafe_runtime_state(override):
@@ -140,4 +174,5 @@ def test_status_probe_reports_state_without_opening_admission():
         "is_stopping": False,
         "startup_pause_pending": False,
         "total_inflight": 0,
+        "lifecycle_delivery": payload["lifecycle_delivery"],
     }

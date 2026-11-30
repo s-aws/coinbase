@@ -16,7 +16,7 @@ SID = "203e541b-4801-4e21-b947-4d1ba6e3a465"
 @pytest.mark.parametrize("unresolved", [0, 1])
 def test_clear_checks_durable_exposure_under_same_transaction_lock(monkeypatch, unresolved):
     cursor = Mock(rowcount=3)
-    cursor.fetchone.return_value = (unresolved,)
+    cursor.fetchone.side_effect = [(0,), (unresolved,)]
     db = Mock()
     db.get_cursor.return_value = nullcontext(cursor)
     monkeypatch.setattr(order_db, "DB_CLIENT", db)
@@ -25,8 +25,12 @@ def test_clear_checks_durable_exposure_under_same_transaction_lock(monkeypatch, 
 
     statements = [call.args[0] for call in cursor.execute.call_args_list]
     assert statements[0] == "LOCK TABLE stealth_orders IN SHARE ROW EXCLUSIVE MODE"
-    assert order_db.STEALTH_UNRESOLVED_SQL in statements[1]
-    assert cursor.execute.call_args_list[1].args[1] == order_db.STEALTH_TERMINAL_STATUSES
+    assert statements[1] == (
+        "LOCK TABLE stealth_lifecycle_outbox IN SHARE ROW EXCLUSIVE MODE"
+    )
+    assert "delivery_status <> %s" in statements[2]
+    assert order_db.STEALTH_UNRESOLVED_SQL in statements[3]
+    assert cursor.execute.call_args_list[3].args[1] == order_db.STEALTH_TERMINAL_STATUSES
     assert result["success"] is (not unresolved)
     assert ("DELETE FROM stealth_orders" in statements) is (not unresolved)
     db.get_cursor.assert_called_once_with()
@@ -80,7 +84,7 @@ def test_strategy_writers_are_root_only_and_use_composed_database_client():
 
 def test_clear_adapter_uses_composed_database_client():
     cursor = Mock(rowcount=2)
-    cursor.fetchone.return_value = (0,)
+    cursor.fetchone.side_effect = [(0,), (0,)]
     db = Mock()
     db.get_cursor.return_value = nullcontext(cursor)
     persistence = DatabaseOrderPersistenceAdapter(db)

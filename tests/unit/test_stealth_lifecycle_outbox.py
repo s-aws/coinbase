@@ -1,4 +1,4 @@
-"""Stage 9.2B immutable stealth lifecycle-outbox foundation contracts."""
+"""Versioned stealth lifecycle transition and delivery-record contracts."""
 
 from dataclasses import FrozenInstanceError
 from datetime import datetime, timedelta, timezone
@@ -8,10 +8,15 @@ import uuid
 
 import pytest
 
-from core.enums import StealthLifecycleEvent, StealthOrderStatus
+from core.enums import (
+    StealthLifecycleDeliveryStatus,
+    StealthLifecycleEvent,
+    StealthOrderStatus,
+)
 from core.exceptions import DatabaseTransactionError
 from core.models import (
     STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION,
+    StealthLifecycleOutboxRecord,
     StealthLifecycleTransition,
 )
 from database import order as order_db
@@ -99,7 +104,7 @@ def test_transition_is_enum_backed_utc_and_detached_from_input() -> None:
         ),
         ({"context": []}, TypeError, "mapping"),
         ({"failure_reason": "x" * 513}, ValueError, "512 characters"),
-        ({"contract_version": 2}, ValueError, "Unsupported"),
+        ({"contract_version": 3}, ValueError, "Unsupported"),
     ],
 )
 def test_transition_rejects_ambiguous_contract_values(
@@ -109,6 +114,32 @@ def test_transition_rejects_ambiguous_contract_values(
 ) -> None:
     with pytest.raises(error_type, match=message):
         _transition(**override)
+
+
+def test_v1_remains_readable_but_error_requires_v2() -> None:
+    assert _transition(contract_version=1).contract_version == 1
+    with pytest.raises(ValueError, match="requires contract version 2"):
+        _transition(
+            event=StealthLifecycleEvent.ERROR,
+            status_to=StealthOrderStatus.ERROR,
+            contract_version=1,
+        )
+
+
+def test_claimed_outbox_record_is_typed_and_frozen() -> None:
+    now = datetime.now(timezone.utc)
+    record = StealthLifecycleOutboxRecord(
+        outbox_id=1,
+        transition=_transition(),
+        delivery_status=StealthLifecycleDeliveryStatus.LEASED,
+        attempt_count=1,
+        next_attempt_at=now,
+        enqueued_at=now,
+    )
+
+    assert record.transition.client_order_id == "logical-client-order"
+    with pytest.raises(FrozenInstanceError):
+        record.attempt_count = 2
 
 
 def test_cursor_owned_insert_preserves_transition_contract() -> None:
@@ -129,7 +160,10 @@ def test_cursor_owned_insert_preserves_transition_contract() -> None:
 
     assert inserted == 41
     assert captured["query"].count("%s") == len(captured["params"])
-    assert captured["params"][1] == 1
+    assert (
+        captured["params"][1]
+        == STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION
+    )
     assert captured["params"][2] == "logical-client-order"
     assert captured["params"][3] == "root-client-order"
     assert captured["params"][6] == "CONDITION_MET"

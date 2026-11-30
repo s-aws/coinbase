@@ -21,6 +21,7 @@ from business.market_metrics import (
 )
 from business.market_tick_recorder import MarketTickRecorder
 from business.public_market_data import PublicMarketDataComponent
+from business.stealth_lifecycle_delivery import StealthLifecycleDispatcher
 from business.stealth_placement_recovery import StealthPlacementRecovery
 from configuration import (
     ProductConfiguration,
@@ -102,6 +103,7 @@ class ApplicationRuntime:
     stealth_manager: StealthOrderManager
     stealth_bridge: StealthOrderBridge
     stealth_placement_recovery: StealthPlacementRecovery
+    stealth_lifecycle_delivery: StealthLifecycleDispatcher
     execution_core: ExecutionCore
     reconciliation_order_status_reader: ReconciliationOrderStatusReader
     operator_projection: OperatorProjectionStore
@@ -319,11 +321,15 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         persistence=execution_persistence,
         rest_client=rest_client,
     )
+    stealth_lifecycle_delivery = StealthLifecycleDispatcher(
+        persistence=execution_persistence,
+    )
     controller = get_runtime_controller()
     execution_core = ExecutionCore(
         runtime_controller=controller,
         stealth_commands=stealth_bridge,
         stealth_queries=stealth_bridge,
+        stealth_lifecycle_delivery=stealth_lifecycle_delivery,
         execution_product_ids=settings.products.product_ids,
     )
     product_document = build_persisted_product_document(
@@ -414,6 +420,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         stealth_manager=stealth_manager,
         stealth_bridge=stealth_bridge,
         stealth_placement_recovery=stealth_placement_recovery,
+        stealth_lifecycle_delivery=stealth_lifecycle_delivery,
         execution_core=execution_core,
         reconciliation_order_status_reader=execution_persistence,
         operator_projection=operator_projection,
@@ -546,6 +553,7 @@ def _run_application(
     start_paused: bool,
     stealth_bridge: StealthOrderBridge,
     stealth_placement_recovery: StealthPlacementRecovery,
+    stealth_lifecycle_delivery: StealthLifecycleDispatcher,
     controller: Any,
     engine: OrderEngine,
     public_market_data: PublicMarketDataComponent,
@@ -581,6 +589,19 @@ def _run_application(
         _raise_if_startup_is_stopping(
             controller,
             "stealth placement-attempt recovery",
+        )
+        if not controller.start_startup_component(
+            "stealth_lifecycle_delivery",
+            stealth_lifecycle_delivery.start,
+            stealth_lifecycle_delivery.stop,
+        ):
+            raise RuntimeError(
+                "Stealth lifecycle delivery startup refused in engine state "
+                f"{controller.state.value}"
+            )
+        _raise_if_startup_is_stopping(
+            controller,
+            "stealth lifecycle delivery",
         )
         stealth_bridge.start()
         _raise_if_startup_is_stopping(controller, "stealth bridge hydration")
@@ -628,6 +649,7 @@ def main(*, environ: Optional[Mapping[str, str]] = None) -> None:
         ),
         stealth_bridge=runtime.stealth_bridge,
         stealth_placement_recovery=runtime.stealth_placement_recovery,
+        stealth_lifecycle_delivery=runtime.stealth_lifecycle_delivery,
         controller=runtime.controller,
         engine=runtime.engine,
         public_market_data=runtime.public_market_data,

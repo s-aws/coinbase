@@ -142,6 +142,23 @@ def test_stop_waits_for_active_rpc_response_before_closing_socket() -> None:
             "startup_pause_pending": False,
             "inflight": {},
             "total_inflight": 0,
+            "lifecycle_delivery": {
+                "worker_running": True,
+                "storage_available": True,
+                "status_counts": {
+                    "PENDING": 0,
+                    "LEASED": 0,
+                    "RETRY": 0,
+                    "DELIVERED": 0,
+                    "QUARANTINED": 0,
+                },
+                "total_undelivered": 0,
+                "oldest_undelivered_at": None,
+                "quarantines": [],
+                "last_success_at": None,
+                "last_error": None,
+                "captured_at": "2026-11-29T12:00:00+00:00",
+            },
             "timestamp": "2026-11-29T12:00:00+00:00",
         })
 

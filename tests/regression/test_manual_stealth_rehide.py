@@ -357,6 +357,9 @@ def test_execution_core_registers_rehide_once_outside_sid_lock(rehide_bridge):
         runtime_controller=controller,
         stealth_commands=bridge,
         stealth_queries=bridge,
+        stealth_lifecycle_delivery=MagicMock(
+            snapshot_health=MagicMock(return_value={})
+        ),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
     lock_held = False
@@ -400,6 +403,9 @@ def test_admitted_rehide_rechecks_readiness_but_may_finish_after_pause(
         runtime_controller=controller,
         stealth_commands=bridge,
         stealth_queries=bridge,
+        stealth_lifecycle_delivery=MagicMock(
+            snapshot_health=MagicMock(return_value={})
+        ),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 

@@ -59,7 +59,8 @@ persistence mutations remain owned by the bridge, manager, and engine.
 `core/execution_ports.py` owns the structural contracts for fill-ledger,
 event-stream, cancelled-move, span-parent, stealth-state, and stealth-parent
 persistence; order/position/status/log projections; private WebSocket
-construction; and fill, placement, and stealth-lifecycle hooks.
+construction; fill, placement, and stealth-lifecycle hooks; and lifecycle
+outbox delivery persistence/control.
 `business/market_data_ports.py` owns public WebSocket construction,
 market-strategy/ticker/spread projection, and tick-persistence contracts.
 `OrderEngine` and
@@ -71,6 +72,9 @@ plus the dashboard and registry adapters. The
 default fill logger is registered before the event-stream subscriber, retaining
 the established callback order. Hook exception semantics remain owned by the
 existing registries, including best-effort stealth lifecycle auditing.
+That synchronous registry remains the producer until Stage 9.2C;
+`StealthLifecycleDispatcher` is the separately composed durable delivery
+consumer and recovery surface for future outbox rows.
 
 ## Runtime Layers
 
@@ -836,10 +840,11 @@ Canonical required-table definitions live in `database/order.py`:
 - `order_execution_state`
 - `order_observation_audit`
 
-The canonical set contains 14 required tables. The
-`stealth_lifecycle_outbox` is an inactive, non-cascading Stage 9.2B storage
-foundation: no runtime producer or dispatcher uses it yet, and synchronous
-fail-soft lifecycle audit delivery remains unchanged. The retired parallel
+The canonical set contains 14 required tables. The non-cascading
+`stealth_lifecycle_outbox` carries the Stage 9.2B immutable transition envelope
+and Stage 9.2D lease/retry/quarantine metadata. The runtime dispatcher consumes
+rows, but no runtime producer writes them yet; synchronous fail-soft lifecycle
+production therefore remains unchanged. The retired parallel
 `ConditionalExecutionWrapper` and its exclusive `conditional_orders` table are
 not part of the managed stealth reveal-condition lifecycle.
 

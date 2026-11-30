@@ -331,6 +331,9 @@ def test_dashboard_span_message_returns_one_aggregate_result():
         runtime_controller=controller,
         stealth_commands=bridge,
         stealth_queries=bridge,
+        stealth_lifecycle_delivery=Mock(
+            snapshot_health=Mock(return_value={})
+        ),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
     transport = operator_transport(execution_core)

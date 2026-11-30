@@ -27,6 +27,8 @@ from core.enums import (
     OrderSide,
     OrderPlacementOutcome,
     OrderStatus,
+    EventSourceChannel,
+    StealthLifecycleDeliveryStatus,
     StealthLifecycleEvent,
     StealthOrderStatus,
     StealthPlacementAttemptKind,
@@ -50,6 +52,8 @@ from core.models import (
     StealthPlacementAttempt,
     StealthPlacementAttemptIntent,
     StealthPlacementFinalization,
+    StealthLifecycleOutboxRecord,
+    StealthLifecycleRequeueResult,
     StealthLifecycleTransition,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
@@ -236,8 +240,11 @@ def create_stealth_orders_table(
         reason VARCHAR(255),
         notes TEXT,
 
-        -- Best-effort lifecycle audit projection (StealthLifecycleHookRegistry)
+        -- Lifecycle audit projections; legacy hook writes remain during 9.2D.
         last_lifecycle_event VARCHAR(64),
+        last_lifecycle_event_id UUID,
+        last_lifecycle_outbox_id BIGINT,
+        last_lifecycle_failure_reason VARCHAR(512),
         failure_reason       VARCHAR(512)
     );
     CREATE INDEX IF NOT EXISTS idx_stealth_orders_last_lifecycle_event
@@ -260,6 +267,18 @@ def create_stealth_orders_table(
             "ALTER TABLE stealth_orders ADD COLUMN IF NOT EXISTS "
             "follow_up_reveal_direction VARCHAR(32) NOT NULL DEFAULT "
             f"'{FollowUpRevealDirection.OPPOSITE.value}'"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_orders ADD COLUMN IF NOT EXISTS "
+            "last_lifecycle_event_id UUID"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_orders ADD COLUMN IF NOT EXISTS "
+            "last_lifecycle_outbox_id BIGINT"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_orders ADD COLUMN IF NOT EXISTS "
+            "last_lifecycle_failure_reason VARCHAR(512)"
         )
         print("stealth_orders table done.")
 
@@ -322,40 +341,23 @@ def create_stealth_lifecycle_outbox_table(
     *,
     db_client: Optional[PostgresDB] = None,
 ) -> None:
-    """Create the inactive non-cascading lifecycle transition outbox.
+    """Create the non-cascading lifecycle transition delivery outbox.
 
-    Stage 9.2B defines storage only. No runtime producer writes this table and
-    no dispatcher consumes it until the separately approved atomic cutover.
-    The absence of a foreign key is intentional: guarded projection cleanup
-    must never cascade away undelivered transition evidence.
+    Stage 9.2D consumes rows but still has no runtime producers. The absence
+    of a foreign key is intentional: guarded projection cleanup must never
+    cascade away undelivered transition evidence.
     """
 
     create_table_query = f"""
     CREATE TABLE IF NOT EXISTS stealth_lifecycle_outbox (
         outbox_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         event_id UUID UNIQUE NOT NULL,
-        contract_version SMALLINT NOT NULL CHECK (
-            contract_version = {STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION}
-        ),
+        contract_version SMALLINT NOT NULL,
         client_order_id VARCHAR(64) NOT NULL,
         root_client_order_id VARCHAR(64) NOT NULL,
         placement_client_order_id VARCHAR(64),
         exchange_order_id VARCHAR(64),
-        lifecycle_event VARCHAR(64) NOT NULL CHECK (
-            lifecycle_event IN (
-                '{StealthLifecycleEvent.CREATED.value}',
-                '{StealthLifecycleEvent.CONDITION_WATCHING.value}',
-                '{StealthLifecycleEvent.CONDITION_RESET.value}',
-                '{StealthLifecycleEvent.CONDITION_MET.value}',
-                '{StealthLifecycleEvent.REVEAL_ATTEMPTED.value}',
-                '{StealthLifecycleEvent.PLACEMENT_BLOCKED.value}',
-                '{StealthLifecycleEvent.REVEAL_FAILED.value}',
-                '{StealthLifecycleEvent.REVEAL_SUCCEEDED.value}',
-                '{StealthLifecycleEvent.FILL_RECEIVED.value}',
-                '{StealthLifecycleEvent.EXECUTED.value}',
-                '{StealthLifecycleEvent.CANCELLED.value}'
-            )
-        ),
+        lifecycle_event VARCHAR(64) NOT NULL,
         status_from VARCHAR(32) CHECK (
             status_from IS NULL OR status_from IN (
                 '{StealthOrderStatus.HIDDEN.value}',
@@ -383,7 +385,54 @@ def create_stealth_lifecycle_outbox_table(
         context_json JSONB NOT NULL DEFAULT '{{}}'::jsonb CHECK (
             jsonb_typeof(context_json) = 'object'
         ),
-        enqueued_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        delivery_status VARCHAR(16) NOT NULL DEFAULT
+            '{StealthLifecycleDeliveryStatus.PENDING.value}',
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        lease_owner VARCHAR(128),
+        lease_expires_at TIMESTAMPTZ,
+        last_error VARCHAR(2048),
+        delivered_at TIMESTAMPTZ,
+        quarantined_at TIMESTAMPTZ,
+        delivery_updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        enqueued_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT ck_stealth_lifecycle_contract_version CHECK (
+            contract_version IN (
+                1, {STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION}
+            )
+        ),
+        CONSTRAINT ck_stealth_lifecycle_event CHECK (
+            lifecycle_event IN (
+                '{StealthLifecycleEvent.CREATED.value}',
+                '{StealthLifecycleEvent.CONDITION_WATCHING.value}',
+                '{StealthLifecycleEvent.CONDITION_RESET.value}',
+                '{StealthLifecycleEvent.CONDITION_MET.value}',
+                '{StealthLifecycleEvent.REVEAL_ATTEMPTED.value}',
+                '{StealthLifecycleEvent.PLACEMENT_BLOCKED.value}',
+                '{StealthLifecycleEvent.REVEAL_FAILED.value}',
+                '{StealthLifecycleEvent.REVEAL_SUCCEEDED.value}',
+                '{StealthLifecycleEvent.FILL_RECEIVED.value}',
+                '{StealthLifecycleEvent.EXECUTED.value}',
+                '{StealthLifecycleEvent.CANCELLED.value}',
+                '{StealthLifecycleEvent.ERROR.value}'
+            )
+        ),
+        CONSTRAINT ck_stealth_lifecycle_error_version CHECK (
+            lifecycle_event <> '{StealthLifecycleEvent.ERROR.value}'
+            OR contract_version >= 2
+        ),
+        CONSTRAINT ck_stealth_lifecycle_delivery_status CHECK (
+            delivery_status IN (
+                '{StealthLifecycleDeliveryStatus.PENDING.value}',
+                '{StealthLifecycleDeliveryStatus.LEASED.value}',
+                '{StealthLifecycleDeliveryStatus.RETRY.value}',
+                '{StealthLifecycleDeliveryStatus.DELIVERED.value}',
+                '{StealthLifecycleDeliveryStatus.QUARANTINED.value}'
+            )
+        ),
+        CONSTRAINT ck_stealth_lifecycle_attempt_count CHECK (
+            attempt_count >= 0
+        )
     );
     CREATE INDEX IF NOT EXISTS idx_stealth_lifecycle_outbox_client_order
         ON stealth_lifecycle_outbox (client_order_id, outbox_id);
@@ -391,6 +440,109 @@ def create_stealth_lifecycle_outbox_table(
     client = db_client if db_client is not None else DB_CLIENT
     with client.get_cursor() as cursor:
         cursor.execute(create_table_query)
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD COLUMN IF NOT EXISTS "
+            "delivery_status VARCHAR(16) NOT NULL DEFAULT "
+            f"'{StealthLifecycleDeliveryStatus.PENDING.value}'"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD COLUMN IF NOT EXISTS "
+            "attempt_count INTEGER NOT NULL DEFAULT 0"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD COLUMN IF NOT EXISTS "
+            "next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD COLUMN IF NOT EXISTS "
+            "lease_owner VARCHAR(128)"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD COLUMN IF NOT EXISTS "
+            "lease_expires_at TIMESTAMPTZ"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD COLUMN IF NOT EXISTS "
+            "last_error VARCHAR(2048)"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD COLUMN IF NOT EXISTS "
+            "delivered_at TIMESTAMPTZ"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD COLUMN IF NOT EXISTS "
+            "quarantined_at TIMESTAMPTZ"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD COLUMN IF NOT EXISTS "
+            "delivery_updated_at TIMESTAMPTZ NOT NULL DEFAULT "
+            "CURRENT_TIMESTAMP"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox DROP CONSTRAINT IF EXISTS "
+            "stealth_lifecycle_outbox_contract_version_check"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox DROP CONSTRAINT IF EXISTS "
+            "stealth_lifecycle_outbox_lifecycle_event_check"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox DROP CONSTRAINT IF EXISTS "
+            "ck_stealth_lifecycle_contract_version"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD CONSTRAINT "
+            "ck_stealth_lifecycle_contract_version CHECK "
+            f"(contract_version IN (1, {STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION}))"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox DROP CONSTRAINT IF EXISTS "
+            "ck_stealth_lifecycle_event"
+        )
+        lifecycle_values = ", ".join(
+            f"'{event.value}'" for event in StealthLifecycleEvent
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD CONSTRAINT "
+            "ck_stealth_lifecycle_event CHECK "
+            f"(lifecycle_event IN ({lifecycle_values}))"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox DROP CONSTRAINT IF EXISTS "
+            "ck_stealth_lifecycle_error_version"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD CONSTRAINT "
+            "ck_stealth_lifecycle_error_version CHECK "
+            f"(lifecycle_event <> '{StealthLifecycleEvent.ERROR.value}' "
+            "OR contract_version >= 2)"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox DROP CONSTRAINT IF EXISTS "
+            "ck_stealth_lifecycle_delivery_status"
+        )
+        delivery_values = ", ".join(
+            f"'{status.value}'" for status in StealthLifecycleDeliveryStatus
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD CONSTRAINT "
+            "ck_stealth_lifecycle_delivery_status CHECK "
+            f"(delivery_status IN ({delivery_values}))"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox DROP CONSTRAINT IF EXISTS "
+            "ck_stealth_lifecycle_attempt_count"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_lifecycle_outbox ADD CONSTRAINT "
+            "ck_stealth_lifecycle_attempt_count CHECK (attempt_count >= 0)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS "
+            "idx_stealth_lifecycle_outbox_delivery_due ON "
+            "stealth_lifecycle_outbox "
+            "(delivery_status, next_attempt_at, lease_expires_at, outbox_id)"
+        )
     print("stealth_lifecycle_outbox table done.")
 
 
@@ -460,6 +612,670 @@ def _insert_stealth_lifecycle_outbox_with_cursor(
             client_order_id=transition.client_order_id,
         )
     return int(inserted[0])
+
+
+_STEALTH_LIFECYCLE_OUTBOX_COLUMNS = (
+    "outbox_id", "event_id", "contract_version", "client_order_id",
+    "root_client_order_id", "placement_client_order_id", "exchange_order_id",
+    "lifecycle_event", "status_from", "status_to", "occurred_at",
+    "failure_reason", "context_json", "delivery_status", "attempt_count",
+    "next_attempt_at", "lease_owner", "lease_expires_at", "last_error",
+    "delivered_at", "quarantined_at", "enqueued_at",
+)
+_STEALTH_LIFECYCLE_OUTBOX_SELECT = ", ".join(
+    _STEALTH_LIFECYCLE_OUTBOX_COLUMNS
+)
+_STEALTH_LIFECYCLE_OUTBOX_RETURNING = ", ".join(
+    f"claimed.{column}" for column in _STEALTH_LIFECYCLE_OUTBOX_COLUMNS
+)
+
+
+@contextmanager
+def _stealth_lifecycle_transaction(db_client: PostgresDB):
+    """Rollback every delivery-domain failure while retaining the DB lock."""
+
+    with db_client.get_cursor() as cursor:
+        try:
+            yield cursor
+        except Exception:
+            try:
+                cursor.execute("ROLLBACK")
+            except Exception as rollback_error:
+                logger.error(
+                    "Stealth lifecycle transaction rollback failed: %s",
+                    rollback_error,
+                )
+            raise
+
+
+def _stealth_lifecycle_outbox_record(
+    row: Sequence[Any],
+) -> StealthLifecycleOutboxRecord:
+    """Parse one ordered outbox row into the versioned delivery model."""
+
+    context = row[12]
+    if isinstance(context, str):
+        context = json.loads(context)
+    transition = StealthLifecycleTransition(
+        event_id=str(row[1]),
+        contract_version=int(row[2]),
+        client_order_id=str(row[3]),
+        root_client_order_id=str(row[4]),
+        placement_client_order_id=(str(row[5]) if row[5] else None),
+        exchange_order_id=(str(row[6]) if row[6] else None),
+        event=StealthLifecycleEvent(str(row[7])),
+        status_from=(
+            StealthOrderStatus(str(row[8])) if row[8] is not None else None
+        ),
+        status_to=StealthOrderStatus(str(row[9])),
+        occurred_at=row[10],
+        failure_reason=row[11],
+        context=dict(context or {}),
+    )
+    return StealthLifecycleOutboxRecord(
+        outbox_id=int(row[0]),
+        transition=transition,
+        delivery_status=StealthLifecycleDeliveryStatus(str(row[13])),
+        attempt_count=int(row[14]),
+        next_attempt_at=row[15],
+        lease_owner=row[16],
+        lease_expires_at=row[17],
+        last_error=row[18],
+        delivered_at=row[19],
+        quarantined_at=row[20],
+        enqueued_at=row[21],
+    )
+
+
+def _optional_canonical_uuid(value: Any) -> Optional[str]:
+    """Return canonical UUID text or None for legacy non-UUID evidence."""
+
+    if value is None:
+        return None
+    try:
+        return str(uuid.UUID(str(value)))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def claim_stealth_lifecycle_outbox(
+    *,
+    lease_owner: str,
+    now: datetime,
+    limit: int,
+    lease_seconds: int,
+    db_client: Optional[PostgresDB] = None,
+) -> List[StealthLifecycleOutboxRecord]:
+    """Lease due rows while preserving order within each logical client lane."""
+
+    if not isinstance(lease_owner, str) or not lease_owner.strip():
+        raise ValueError("lease_owner must be a non-empty string")
+    if len(lease_owner) > 128:
+        raise ValueError("lease_owner cannot exceed 128 characters")
+    if not isinstance(now, datetime) or now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError("limit must be a positive integer")
+    if (
+        isinstance(lease_seconds, bool)
+        or not isinstance(lease_seconds, int)
+        or lease_seconds <= 0
+    ):
+        raise ValueError("lease_seconds must be a positive integer")
+
+    client = db_client if db_client is not None else DB_CLIENT
+    lease_expires_at = now + timedelta(seconds=lease_seconds)
+    with _stealth_lifecycle_transaction(client) as cursor:
+        cursor.execute(
+            f"""
+            WITH candidates AS (
+                SELECT candidate.outbox_id
+                  FROM stealth_lifecycle_outbox AS candidate
+                 WHERE (
+                     (
+                         candidate.delivery_status IN (%s, %s)
+                         AND candidate.next_attempt_at <= %s
+                     )
+                     OR (
+                         candidate.delivery_status = %s
+                         AND candidate.lease_expires_at <= %s
+                     )
+                 )
+                   AND NOT EXISTS (
+                       SELECT 1
+                         FROM stealth_lifecycle_outbox AS earlier
+                        WHERE earlier.client_order_id =
+                              candidate.client_order_id
+                          AND earlier.outbox_id < candidate.outbox_id
+                          AND earlier.delivery_status <> %s
+                   )
+                 ORDER BY candidate.outbox_id
+                 FOR UPDATE OF candidate SKIP LOCKED
+                 LIMIT %s
+            )
+            UPDATE stealth_lifecycle_outbox AS claimed
+               SET delivery_status = %s,
+                   attempt_count = claimed.attempt_count + 1,
+                   lease_owner = %s,
+                   lease_expires_at = %s,
+                   delivery_updated_at = %s
+              FROM candidates
+             WHERE claimed.outbox_id = candidates.outbox_id
+            RETURNING {_STEALTH_LIFECYCLE_OUTBOX_RETURNING}
+            """,
+            (
+                StealthLifecycleDeliveryStatus.PENDING.value,
+                StealthLifecycleDeliveryStatus.RETRY.value,
+                now,
+                StealthLifecycleDeliveryStatus.LEASED.value,
+                now,
+                StealthLifecycleDeliveryStatus.DELIVERED.value,
+                limit,
+                StealthLifecycleDeliveryStatus.LEASED.value,
+                lease_owner.strip(),
+                lease_expires_at,
+                now,
+            ),
+        )
+        records = [
+            _stealth_lifecycle_outbox_record(row)
+            for row in cursor.fetchall()
+        ]
+        return sorted(records, key=lambda record: record.outbox_id)
+
+
+_STEALTH_LIFECYCLE_SNAPSHOT_EVENTS = frozenset(
+    {
+        StealthLifecycleEvent.CONDITION_WATCHING,
+        StealthLifecycleEvent.CONDITION_RESET,
+        StealthLifecycleEvent.CONDITION_MET,
+        StealthLifecycleEvent.REVEAL_SUCCEEDED,
+    }
+)
+
+
+def _project_stealth_lifecycle_snapshot(
+    cursor: Any,
+    record: StealthLifecycleOutboxRecord,
+    canonical_row: Sequence[Any],
+) -> None:
+    """Insert one idempotent milestone snapshot through the owned cursor."""
+
+    transition = record.transition
+    if transition.event not in _STEALTH_LIFECYCLE_SNAPSHOT_EVENTS:
+        return
+    context = dict(transition.context)
+    market_price = context.get("market_price")
+    if market_price is None:
+        reveal_condition = context.get("reveal_condition")
+        if isinstance(reveal_condition, Mapping):
+            market_price = reveal_condition.get("current_price")
+    market_bid = context.get("market_bid")
+    market_ask = context.get("market_ask")
+    market_spread = context.get("market_spread")
+    if market_spread is None:
+        market_spread = safe_bid_ask_spread(market_bid, market_ask)
+    condition_met = transition.event in {
+        StealthLifecycleEvent.CONDITION_MET,
+        StealthLifecycleEvent.REVEAL_SUCCEEDED,
+    }
+    cursor.execute(
+        """
+        INSERT INTO stealth_order_snapshots (
+            stealth_order_id, lifecycle_event, event_id, outbox_id, status,
+            revealed_size, remaining_size, executed_size, condition_met,
+            condition_first_met_at, market_price, market_bid, market_ask,
+            market_spread, market_volume_1m
+        ) VALUES (
+            %s::uuid, %s, %s::uuid, %s, %s,
+            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+        )
+        ON CONFLICT (event_id) WHERE event_id IS NOT NULL DO NOTHING
+        """,
+        (
+            transition.client_order_id,
+            transition.event.value,
+            transition.event_id,
+            record.outbox_id,
+            transition.status_to.value,
+            context.get("revealed_size", context.get("size", canonical_row[4])),
+            context.get("remaining_size", canonical_row[5]),
+            context.get("executed_size", canonical_row[6]),
+            condition_met,
+            context.get("condition_first_met_at", canonical_row[8]),
+            market_price,
+            market_bid,
+            market_ask,
+            market_spread,
+            context.get("market_volume_1m"),
+        ),
+    )
+
+
+def deliver_stealth_lifecycle_outbox(
+    *,
+    outbox_id: int,
+    event_id: str,
+    lease_owner: str,
+    now: datetime,
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    """Atomically project and acknowledge one exact leased transition."""
+
+    normalized_event_id = str(uuid.UUID(str(event_id)))
+    client = db_client if db_client is not None else DB_CLIENT
+    with _stealth_lifecycle_transaction(client) as cursor:
+        cursor.execute(
+            f"""
+            SELECT {_STEALTH_LIFECYCLE_OUTBOX_SELECT}
+              FROM stealth_lifecycle_outbox
+             WHERE outbox_id = %s
+               AND event_id = %s::uuid
+               AND delivery_status = %s
+               AND lease_owner = %s
+               AND lease_expires_at > %s
+             FOR UPDATE
+            """,
+            (
+                outbox_id,
+                normalized_event_id,
+                StealthLifecycleDeliveryStatus.LEASED.value,
+                lease_owner,
+                now,
+            ),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            raise DatabaseTransactionError(
+                "Stealth lifecycle lease is absent, expired, or superseded",
+                event_id=normalized_event_id,
+                outbox_id=outbox_id,
+            )
+        record = _stealth_lifecycle_outbox_record(row)
+        transition = record.transition
+        context = dict(transition.context)
+        history_context = {
+            **context,
+            "placement_client_order_id": transition.placement_client_order_id,
+            "exchange_order_id": transition.exchange_order_id,
+        }
+
+        cursor.execute(
+            """
+            SELECT last_lifecycle_event, last_lifecycle_outbox_id,
+                   product_id, side, revealed_size, remaining_size,
+                   executed_size, limit_price, condition_first_met_at,
+                   total_size
+              FROM stealth_orders
+             WHERE stealth_order_id::text = %s
+             FOR UPDATE
+            """,
+            (transition.client_order_id,),
+        )
+        canonical_row = cursor.fetchone()
+        if canonical_row is None:
+            raise DatabaseTransactionError(
+                "Stealth lifecycle projection has no canonical order",
+                client_order_id=transition.client_order_id,
+                event_id=transition.event_id,
+            )
+
+        raw_envelope = {
+            "contract_version": transition.contract_version,
+            "event_id": transition.event_id,
+            "client_order_id": transition.client_order_id,
+            "root_client_order_id": transition.root_client_order_id,
+            "placement_client_order_id": (
+                transition.placement_client_order_id
+            ),
+            "exchange_order_id": transition.exchange_order_id,
+            "event": transition.event.value,
+            "status_from": (
+                transition.status_from.value
+                if transition.status_from is not None
+                else None
+            ),
+            "status_to": transition.status_to.value,
+            "occurred_at": transition.occurred_at.isoformat(),
+            "failure_reason": transition.failure_reason,
+            "context": context,
+        }
+        cursor.execute(
+            """
+            INSERT INTO order_event_stream (
+                event_id, event_time_exchange, product_id, client_order_id,
+                order_id, parent_client_order_id, stealth_order_id,
+                event_type, event_status_from, event_status_to, side, price,
+                size, cumulative_filled_size, leaves_size, fee, fee_currency,
+                trigger_type, trigger_payload_json, source_channel,
+                raw_payload_json, idempotency_key
+            ) VALUES (
+                %s::uuid, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s::jsonb, %s, %s::jsonb, %s
+            )
+            ON CONFLICT (idempotency_key) DO NOTHING
+            """,
+            (
+                transition.event_id,
+                transition.occurred_at,
+                context.get("product_id", canonical_row[2]),
+                transition.client_order_id,
+                transition.exchange_order_id,
+                transition.root_client_order_id,
+                transition.client_order_id,
+                f"stealth_{transition.event.value.lower()}",
+                (
+                    transition.status_from.value
+                    if transition.status_from is not None
+                    else None
+                ),
+                transition.status_to.value,
+                context.get("side", canonical_row[3]),
+                context.get("limit_price", canonical_row[7]),
+                context.get("size", canonical_row[9]),
+                context.get("executed_size", canonical_row[6]),
+                context.get("remaining_size", canonical_row[5]),
+                context.get("fee"),
+                context.get("fee_currency"),
+                transition.event.value,
+                json.dumps(context, default=_json_default_for_db),
+                EventSourceChannel.STEALTH_LIFECYCLE_OUTBOX.value,
+                json.dumps(raw_envelope, default=_json_default_for_db),
+                f"stealth_lifecycle:{transition.event_id}",
+            ),
+        )
+
+        cursor.execute(
+            """
+            INSERT INTO stealth_order_lifecycle_history (
+                stealth_order_id, event_id, outbox_id, lifecycle_event,
+                previous_lifecycle_event, status_from, status_to, event_time,
+                product_id, side, size, total_size, limit_price, reason,
+                parent_order_id, placed_order_id, exchange_order_id,
+                failure_reason, context_json
+            ) VALUES (
+                %s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s,
+                %s::uuid, %s::uuid, %s, %s, %s::jsonb
+            )
+            ON CONFLICT (event_id) WHERE event_id IS NOT NULL DO NOTHING
+            """,
+            (
+                transition.client_order_id,
+                transition.event_id,
+                record.outbox_id,
+                transition.event.value,
+                canonical_row[0],
+                (
+                    transition.status_from.value
+                    if transition.status_from is not None
+                    else None
+                ),
+                transition.status_to.value,
+                transition.occurred_at,
+                context.get("product_id", canonical_row[2]),
+                context.get("side", canonical_row[3]),
+                context.get("size"),
+                context.get("total_size", canonical_row[9]),
+                context.get("limit_price", canonical_row[7]),
+                context.get("reason"),
+                _optional_canonical_uuid(context.get("parent_order_id")),
+                _optional_canonical_uuid(
+                    transition.placement_client_order_id
+                ),
+                transition.exchange_order_id,
+                transition.failure_reason,
+                json.dumps(history_context, default=_json_default_for_db),
+            ),
+        )
+        _project_stealth_lifecycle_snapshot(cursor, record, canonical_row)
+
+        cursor.execute(
+            """
+            UPDATE stealth_orders
+               SET last_lifecycle_event = %s,
+                   last_lifecycle_event_id = %s::uuid,
+                   last_lifecycle_outbox_id = %s,
+                   last_lifecycle_failure_reason = %s
+             WHERE stealth_order_id::text = %s
+               AND (
+                   last_lifecycle_outbox_id IS NULL
+                   OR last_lifecycle_outbox_id < %s
+               )
+            """,
+            (
+                transition.event.value,
+                transition.event_id,
+                record.outbox_id,
+                transition.failure_reason,
+                transition.client_order_id,
+                record.outbox_id,
+            ),
+        )
+        cursor.execute(
+            """
+            UPDATE stealth_lifecycle_outbox
+               SET delivery_status = %s,
+                   delivered_at = %s,
+                   lease_owner = NULL,
+                   lease_expires_at = NULL,
+                   last_error = NULL,
+                   quarantined_at = NULL,
+                   delivery_updated_at = %s
+             WHERE outbox_id = %s
+               AND event_id = %s::uuid
+               AND delivery_status = %s
+               AND lease_owner = %s
+            """,
+            (
+                StealthLifecycleDeliveryStatus.DELIVERED.value,
+                now,
+                now,
+                record.outbox_id,
+                transition.event_id,
+                StealthLifecycleDeliveryStatus.LEASED.value,
+                lease_owner,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise DatabaseTransactionError(
+                "Stealth lifecycle acknowledgement lost its lease",
+                client_order_id=transition.client_order_id,
+                event_id=transition.event_id,
+            )
+        return True
+
+
+def mark_stealth_lifecycle_delivery_failed(
+    *,
+    outbox_id: int,
+    event_id: str,
+    lease_owner: str,
+    error: str,
+    now: datetime,
+    next_attempt_at: datetime,
+    max_attempts: int,
+    db_client: Optional[PostgresDB] = None,
+) -> StealthLifecycleDeliveryStatus:
+    """Release one exact lease to retry or quarantine it at the attempt cap."""
+
+    normalized_event_id = str(uuid.UUID(str(event_id)))
+    if (
+        not isinstance(max_attempts, int)
+        or isinstance(max_attempts, bool)
+        or max_attempts <= 0
+    ):
+        raise ValueError("max_attempts must be a positive integer")
+    client = db_client if db_client is not None else DB_CLIENT
+    with _stealth_lifecycle_transaction(client) as cursor:
+        cursor.execute(
+            """
+            UPDATE stealth_lifecycle_outbox
+               SET delivery_status = CASE
+                       WHEN attempt_count >= %s THEN %s ELSE %s END,
+                   next_attempt_at = %s,
+                   lease_owner = NULL,
+                   lease_expires_at = NULL,
+                   last_error = %s,
+                   quarantined_at = CASE
+                       WHEN attempt_count >= %s THEN %s ELSE NULL END,
+                   delivery_updated_at = %s
+             WHERE outbox_id = %s
+               AND event_id = %s::uuid
+               AND delivery_status = %s
+               AND lease_owner = %s
+            RETURNING delivery_status
+            """,
+            (
+                max_attempts,
+                StealthLifecycleDeliveryStatus.QUARANTINED.value,
+                StealthLifecycleDeliveryStatus.RETRY.value,
+                next_attempt_at,
+                str(error)[:2048],
+                max_attempts,
+                now,
+                now,
+                outbox_id,
+                normalized_event_id,
+                StealthLifecycleDeliveryStatus.LEASED.value,
+                lease_owner,
+            ),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            raise DatabaseTransactionError(
+                "Stealth lifecycle failure update lost its lease",
+                event_id=normalized_event_id,
+                outbox_id=outbox_id,
+            )
+        return StealthLifecycleDeliveryStatus(str(row[0]))
+
+
+def get_stealth_lifecycle_delivery_health(
+    *,
+    quarantine_limit: int = 20,
+    db_client: Optional[PostgresDB] = None,
+) -> Dict[str, Any]:
+    """Return bounded durable delivery state for health and operator status."""
+
+    if (
+        isinstance(quarantine_limit, bool)
+        or not isinstance(quarantine_limit, int)
+        or quarantine_limit <= 0
+    ):
+        raise ValueError("quarantine_limit must be a positive integer")
+    client = db_client if db_client is not None else DB_CLIENT
+    with client.get_cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT delivery_status, COUNT(*)
+              FROM stealth_lifecycle_outbox
+             GROUP BY delivery_status
+            """
+        )
+        counts = {status.value: 0 for status in StealthLifecycleDeliveryStatus}
+        for status, count in cursor.fetchall():
+            counts[str(status)] = int(count)
+        cursor.execute(
+            """
+            SELECT COUNT(*), MIN(enqueued_at)
+              FROM stealth_lifecycle_outbox
+             WHERE delivery_status <> %s
+            """,
+            (StealthLifecycleDeliveryStatus.DELIVERED.value,),
+        )
+        total_undelivered, oldest_undelivered_at = cursor.fetchone()
+        cursor.execute(
+            """
+            SELECT event_id, client_order_id, attempt_count, last_error,
+                   quarantined_at
+              FROM stealth_lifecycle_outbox
+             WHERE delivery_status = %s
+             ORDER BY quarantined_at, outbox_id
+             LIMIT %s
+            """,
+            (StealthLifecycleDeliveryStatus.QUARANTINED.value, quarantine_limit),
+        )
+        quarantines = [
+            {
+                "event_id": str(row[0]),
+                "client_order_id": str(row[1]),
+                "attempt_count": int(row[2]),
+                "last_error": row[3],
+                "quarantined_at": row[4],
+            }
+            for row in cursor.fetchall()
+        ]
+    return {
+        "status_counts": counts,
+        "total_undelivered": int(total_undelivered),
+        "oldest_undelivered_at": oldest_undelivered_at,
+        "quarantines": quarantines,
+    }
+
+
+def requeue_stealth_lifecycle_outbox(
+    event_id: str,
+    *,
+    now: datetime,
+    db_client: Optional[PostgresDB] = None,
+) -> StealthLifecycleRequeueResult:
+    """Idempotently requeue one exact quarantined event by immutable UUID."""
+
+    normalized_event_id = str(uuid.UUID(str(event_id)))
+    client = db_client if db_client is not None else DB_CLIENT
+    with _stealth_lifecycle_transaction(client) as cursor:
+        cursor.execute(
+            """
+            SELECT client_order_id, delivery_status
+              FROM stealth_lifecycle_outbox
+             WHERE event_id = %s::uuid
+             FOR UPDATE
+            """,
+            (normalized_event_id,),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            raise DatabaseTransactionError(
+                "Stealth lifecycle event does not exist",
+                event_id=normalized_event_id,
+            )
+        client_order_id = str(row[0])
+        current = StealthLifecycleDeliveryStatus(str(row[1]))
+        if current is not StealthLifecycleDeliveryStatus.QUARANTINED:
+            return StealthLifecycleRequeueResult(
+                event_id=normalized_event_id,
+                client_order_id=client_order_id,
+                delivery_status=current,
+                changed=False,
+            )
+        cursor.execute(
+            """
+            UPDATE stealth_lifecycle_outbox
+               SET delivery_status = %s,
+                   attempt_count = 0,
+                   next_attempt_at = %s,
+                   lease_owner = NULL,
+                   lease_expires_at = NULL,
+                   last_error = NULL,
+                   quarantined_at = NULL,
+                   delivery_updated_at = %s
+             WHERE event_id = %s::uuid
+            """,
+            (
+                StealthLifecycleDeliveryStatus.RETRY.value,
+                now,
+                now,
+                normalized_event_id,
+            ),
+        )
+        return StealthLifecycleRequeueResult(
+            event_id=normalized_event_id,
+            client_order_id=client_order_id,
+            delivery_status=StealthLifecycleDeliveryStatus.RETRY,
+            changed=True,
+        )
 
 
 def create_terminal_follow_up_decisions_table(
@@ -891,8 +1707,11 @@ def create_stealth_order_snapshots_table(
     CREATE TABLE IF NOT EXISTS stealth_order_snapshots (
         id SERIAL PRIMARY KEY,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        
+
         stealth_order_id UUID NOT NULL,
+        lifecycle_event VARCHAR(64),
+        event_id UUID,
+        outbox_id BIGINT,
         status VARCHAR(32),
         revealed_size DECIMAL(16, 8),
         remaining_size DECIMAL(16, 8),
@@ -912,6 +1731,28 @@ def create_stealth_order_snapshots_table(
     client = db_client if db_client is not None else DB_CLIENT
     with client.get_cursor() as cursor:
         cursor.execute(create_table_query)
+        cursor.execute(
+            "ALTER TABLE stealth_order_snapshots ADD COLUMN IF NOT EXISTS "
+            "lifecycle_event VARCHAR(64)"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_order_snapshots ADD COLUMN IF NOT EXISTS "
+            "event_id UUID"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_order_snapshots ADD COLUMN IF NOT EXISTS "
+            "outbox_id BIGINT"
+        )
+        cursor.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS "
+            "uq_stealth_order_snapshots_event_id ON "
+            "stealth_order_snapshots (event_id) WHERE event_id IS NOT NULL"
+        )
+        cursor.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS "
+            "uq_stealth_order_snapshots_outbox_id ON "
+            "stealth_order_snapshots (outbox_id) WHERE outbox_id IS NOT NULL"
+        )
         print("stealth_order_snapshots table done.")
 
 
@@ -1233,6 +2074,8 @@ def create_stealth_order_lifecycle_history_table(
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 
         stealth_order_id UUID NOT NULL,
+        event_id UUID,
+        outbox_id BIGINT,
         lifecycle_event VARCHAR(64) NOT NULL,
         previous_lifecycle_event VARCHAR(64),
         status_from VARCHAR(32),
@@ -1264,6 +2107,26 @@ def create_stealth_order_lifecycle_history_table(
         cursor.execute(create_table_query)
         cursor.execute(
             "ALTER TABLE stealth_order_lifecycle_history ADD COLUMN IF NOT EXISTS exchange_order_id VARCHAR(64)"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_order_lifecycle_history ADD COLUMN IF NOT "
+            "EXISTS event_id UUID"
+        )
+        cursor.execute(
+            "ALTER TABLE stealth_order_lifecycle_history ADD COLUMN IF NOT "
+            "EXISTS outbox_id BIGINT"
+        )
+        cursor.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS "
+            "uq_stealth_lifecycle_history_event_id ON "
+            "stealth_order_lifecycle_history (event_id) "
+            "WHERE event_id IS NOT NULL"
+        )
+        cursor.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS "
+            "uq_stealth_lifecycle_history_outbox_id ON "
+            "stealth_order_lifecycle_history (outbox_id) "
+            "WHERE outbox_id IS NOT NULL"
         )
         print("stealth_order_lifecycle_history table done.")
 
@@ -2673,7 +3536,7 @@ def clear_all_stealth_orders(
     
     Deletes all records from the stealth_orders table. Due to cascading delete
     constraints, related snapshots and reveal history are deleted. The
-    non-cascading ``stealth_placement_attempts`` journal and inactive
+    non-cascading ``stealth_placement_attempts`` journal and durable
     ``stealth_lifecycle_outbox`` evidence are retained; only the full reset
     utility erases them.
     
@@ -2701,12 +3564,33 @@ def clear_all_stealth_orders(
             # intent cannot slip between the safety check and history deletion.
             cursor.execute("LOCK TABLE stealth_orders IN SHARE ROW EXCLUSIVE MODE")
             cursor.execute(
+                "LOCK TABLE stealth_lifecycle_outbox "
+                "IN SHARE ROW EXCLUSIVE MODE"
+            )
+            cursor.execute(
+                "SELECT COUNT(*) FROM stealth_lifecycle_outbox "
+                "WHERE delivery_status <> %s",
+                (StealthLifecycleDeliveryStatus.DELIVERED.value,),
+            )
+            pending_lifecycle_rows = int(cursor.fetchone()[0])
+            if pending_lifecycle_rows:
+                return {
+                    "success": False,
+                    "blocked": True,
+                    "rows_deleted": 0,
+                    "pending_lifecycle_rows": pending_lifecycle_rows,
+                    "error": (
+                        "Undelivered stealth lifecycle evidence remains; "
+                        "no records deleted."
+                    ),
+                }
+            cursor.execute(
                 f"SELECT COUNT(*) FROM stealth_orders s WHERE {STEALTH_UNRESOLVED_SQL}",
                 STEALTH_TERMINAL_STATUSES,
             )
             if cursor.fetchone()[0]:
                 return {
-                    "success": False, "rows_deleted": 0,
+                    "success": False, "blocked": True, "rows_deleted": 0,
                     "error": "Active orders or exchange cancellations remain unresolved; no records deleted.",
                 }
             cursor.execute("DELETE FROM stealth_orders")
@@ -2714,6 +3598,7 @@ def clear_all_stealth_orders(
         
         result = {
             "success": True,
+            "blocked": False,
             "rows_deleted": rows_deleted,
             "message": f"Successfully cleared {rows_deleted} stealth orders"
         }

@@ -1,6 +1,6 @@
 # API Reference
 
-Reconciled with the `prod` checkout on 2026-11-29. Current surfaces are the
+Reconciled with the `prod` checkout on 2026-11-30. Current surfaces are the
 Coinbase wrappers and the local dashboard WebSocket server. This checkout has
 no enterprise HTTP Admin API, Spot sweep/campaign CLI, account-condition guard,
 cancel/re-entry distance policy, or same-side hidden-order retreat subsystem.
@@ -302,6 +302,7 @@ before high-volume or remote clients are supported.
 | `v1.runtime.pause` | Pause or latch startup pause |
 | `v1.runtime.resume` | Resume only when the RuntimeController permits it |
 | `v1.runtime.shutdown` | Begin drain; success is `accepted_pending` |
+| `v1.audit.stealth_lifecycle.requeue` | Idempotently requeue one exact quarantined lifecycle `event_id` |
 | `v1.stealth.list` | Current enriched stealth-order projection |
 | `v1.stealth.export` | Lossless active-root backup document |
 | `v1.stealth.import` | Creation-only, per-entry import |
@@ -327,6 +328,15 @@ in `RUNNING` or `PAUSED`. Managed cancellation and guarded cleanup use
 `application_wind_down`; they remain available through `DRAINING` and are
 rejected after `STOPPED`. Status, pause, resume, and shutdown also enter through
 `ExecutionCore`; `RuntimeController` owns the asynchronous drain worker.
+
+Runtime status, bootstrap runtime state, and dashboard engine state include
+`lifecycle_delivery`: worker/storage availability, counts for `PENDING`,
+`LEASED`, `RETRY`, `DELIVERED`, and `QUARANTINED`, total/oldest undelivered
+evidence, bounded quarantine details, and last success/error timestamps.
+`v1.audit.stealth_lifecycle.requeue` accepts one canonical UUID `event_id` and
+crosses no trading-admission boundary. It changes only an exact quarantined row
+to `RETRY`, resets that row's attempt budget, and wakes the delivery worker; a
+repeat request returns `changed=false` with the row's current delivery status.
 
 The generic `v1.strategy.update_parent` protocol is removed without an alias.
 Target and replacement-limit updates accept only an original root
@@ -662,4 +672,4 @@ Inflight categories used by callers include:
 
 ---
 
-Last reconciled with checkout: 2026-11-27
+Last reconciled with checkout: 2026-11-30

@@ -404,6 +404,7 @@ def _runtime_status_payload(
         "startup_pause_pending": status.startup_pause_pending,
         "inflight": dict(status.inflight),
         "total_inflight": status.total_inflight,
+        "lifecycle_delivery": dict(status.lifecycle_delivery),
         "timestamp": status.captured_at.isoformat(),
     }
 
@@ -851,6 +852,46 @@ async def _rpc_runtime_status(
 ) -> _RpcDispatchResult:
     del params
     return _rpc_result(_runtime_status_payload(transport))
+
+
+async def _rpc_stealth_lifecycle_requeue(
+    transport: OperatorWebSocketTransport,
+    params: Dict[str, Any],
+) -> _RpcDispatchResult:
+    """Requeue one exact quarantined lifecycle projection event."""
+
+    event_id = params["event_id"]
+    try:
+        result = transport.execution_core.requeue_stealth_lifecycle_event(
+            event_id
+        )
+    except ValueError as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.PRECONDITION_FAILED,
+            data={"event_id": event_id, "retryable": False},
+        ) from exc
+    except Exception as exc:
+        raise _rpc_application_error(
+            f"Failed to requeue lifecycle event: {exc}",
+            reason=OperatorErrorReason.OPERATION_FAILED,
+            code=OperatorRpcErrorCode.APPLICATION_FAILED,
+            data={"event_id": event_id, "retryable": False},
+        ) from exc
+    transport.publish_log_entry(
+        "INFO",
+        "Stealth lifecycle requeue "
+        f"event_id={result.event_id} status={result.delivery_status.value} "
+        f"changed={result.changed}",
+    )
+    return _rpc_result(
+        {
+            "event_id": result.event_id,
+            "client_order_id": result.client_order_id,
+            "delivery_status": result.delivery_status.value,
+            "changed": result.changed,
+        }
+    )
 
 
 async def _rpc_runtime_pause(
@@ -1802,6 +1843,9 @@ _RPC_HANDLERS: Mapping[OperatorRpcMethod, _RpcHandler] = MappingProxyType({
     OperatorRpcMethod.RUNTIME_PAUSE: _rpc_runtime_pause,
     OperatorRpcMethod.RUNTIME_RESUME: _rpc_runtime_resume,
     OperatorRpcMethod.RUNTIME_SHUTDOWN: _rpc_runtime_shutdown,
+    OperatorRpcMethod.STEALTH_LIFECYCLE_REQUEUE: (
+        _rpc_stealth_lifecycle_requeue
+    ),
     OperatorRpcMethod.STEALTH_LIST: _rpc_stealth_list,
     OperatorRpcMethod.STEALTH_EXPORT: _rpc_stealth_export,
     OperatorRpcMethod.STEALTH_IMPORT: _rpc_stealth_import,

@@ -68,6 +68,11 @@ class _EmptyMarketMetricsReader:
         return {}
 
 
+class _HealthyLifecycleDelivery:
+    def snapshot_health(self) -> dict[str, Any]:
+        return {"worker_running": True, "storage_available": True}
+
+
 def _fresh_operator_projection() -> OperatorProjectionStore:
     return OperatorProjectionStore(
         stealth_reader=_EmptyStealthProjectionReader(),
@@ -86,6 +91,7 @@ def _fresh_operator_transport(
         runtime_controller=controller,
         stealth_commands=unused_stealth_port,
         stealth_queries=unused_stealth_port,
+        stealth_lifecycle_delivery=_HealthyLifecycleDelivery(),
         execution_product_ids=(),
     )
     return dashboard_server.OperatorWebSocketTransport(

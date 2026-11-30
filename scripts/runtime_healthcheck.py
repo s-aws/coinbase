@@ -59,12 +59,28 @@ def validate_paused_status(payload: dict[str, Any]) -> dict[str, Any]:
             "paused engine still has in-flight work: "
             f"{payload.get('total_inflight')!r}"
         )
+    delivery = payload.get("lifecycle_delivery")
+    if not isinstance(delivery, dict):
+        raise RuntimeError("runtime omitted lifecycle delivery health")
+    if delivery.get("worker_running") is not True:
+        raise RuntimeError("lifecycle delivery worker is not running")
+    if delivery.get("storage_available") is not True:
+        raise RuntimeError("lifecycle delivery storage is unavailable")
+    status_counts = delivery.get("status_counts")
+    if not isinstance(status_counts, dict):
+        raise RuntimeError("runtime omitted lifecycle delivery status counts")
+    if status_counts.get("QUARANTINED") != 0:
+        raise RuntimeError(
+            "lifecycle delivery has quarantined evidence: "
+            f"{status_counts.get('QUARANTINED')!r}"
+        )
     return {
         "engine_state": payload["engine_state"],
         "is_admitting": payload["is_admitting"],
         "is_stopping": payload["is_stopping"],
         "startup_pause_pending": payload["startup_pause_pending"],
         "total_inflight": payload["total_inflight"],
+        "lifecycle_delivery": delivery,
     }
 
 
@@ -79,6 +95,7 @@ def summarize_status(payload: dict[str, Any]) -> dict[str, Any]:
         "is_stopping": payload.get("is_stopping"),
         "startup_pause_pending": payload.get("startup_pause_pending"),
         "total_inflight": payload.get("total_inflight"),
+        "lifecycle_delivery": payload.get("lifecycle_delivery"),
     }
 
 

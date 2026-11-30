@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Seque
 from core.enums import (
     OrderPlacementOutcome,
     OrderStatus,
+    StealthLifecycleDeliveryStatus,
     StealthLifecycleEvent,
     TerminalFollowUpDecision,
 )
@@ -34,6 +35,8 @@ from core.models import (
     StealthPlacementAttempt,
     StealthPlacementAttemptIntent,
     StealthPlacementFinalization,
+    StealthLifecycleOutboxRecord,
+    StealthLifecycleRequeueResult,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -319,6 +322,64 @@ class StealthOrderPersistence(Protocol):
         placed_order_id: str,
         exchange_order_id: str,
     ) -> bool: ...
+
+
+class StealthLifecycleDeliveryPersistence(Protocol):
+    """Durable lease, projection, recovery, and health capability."""
+
+    def claim_stealth_lifecycle_outbox(
+        self,
+        *,
+        lease_owner: str,
+        now: datetime,
+        limit: int,
+        lease_seconds: int,
+    ) -> Sequence[StealthLifecycleOutboxRecord]: ...
+
+    def deliver_stealth_lifecycle_outbox(
+        self,
+        *,
+        outbox_id: int,
+        event_id: str,
+        lease_owner: str,
+        now: datetime,
+    ) -> bool: ...
+
+    def mark_stealth_lifecycle_delivery_failed(
+        self,
+        *,
+        outbox_id: int,
+        event_id: str,
+        lease_owner: str,
+        error: str,
+        now: datetime,
+        next_attempt_at: datetime,
+        max_attempts: int,
+    ) -> StealthLifecycleDeliveryStatus: ...
+
+    def get_stealth_lifecycle_delivery_health(
+        self,
+        *,
+        quarantine_limit: int = 20,
+    ) -> Mapping[str, Any]: ...
+
+    def requeue_stealth_lifecycle_outbox(
+        self,
+        event_id: str,
+        *,
+        now: datetime,
+    ) -> StealthLifecycleRequeueResult: ...
+
+
+class StealthLifecycleDeliveryControl(Protocol):
+    """Application-facing lifecycle delivery health and recovery commands."""
+
+    def snapshot_health(self) -> Mapping[str, Any]: ...
+
+    def requeue_quarantined(
+        self,
+        event_id: str,
+    ) -> StealthLifecycleRequeueResult: ...
 
 
 class StealthParentPersistence(Protocol):

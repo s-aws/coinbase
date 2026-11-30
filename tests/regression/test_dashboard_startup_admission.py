@@ -65,6 +65,25 @@ def _application_core(controller: RuntimeController) -> ExecutionCore:
         runtime_controller=controller,
         stealth_commands=Mock(name="stealth_commands"),
         stealth_queries=Mock(name="stealth_queries"),
+        stealth_lifecycle_delivery=Mock(
+            snapshot_health=Mock(return_value={
+                "worker_running": True,
+                "storage_available": True,
+                "status_counts": {
+                    "PENDING": 0,
+                    "LEASED": 0,
+                    "RETRY": 0,
+                    "DELIVERED": 0,
+                    "QUARANTINED": 0,
+                },
+                "total_undelivered": 0,
+                "oldest_undelivered_at": None,
+                "quarantines": [],
+                "last_success_at": None,
+                "last_error": None,
+                "captured_at": "2026-11-30T12:00:00+00:00",
+            })
+        ),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
