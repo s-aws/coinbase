@@ -524,6 +524,12 @@ class PublicTickerStructureFault(str, Enum):
     UNCONFIGURED_PRODUCT_ID = "unconfigured_product_id"
 
 
+class PublicTickerQuoteFault(str, Enum):
+    """Why individually finite public quote fields are unusable as a pair."""
+
+    CROSSED_BID_ASK = "crossed_bid_ask"
+
+
 # ============================================================================
 # ANCHOR REPRICING POLICY
 # ============================================================================

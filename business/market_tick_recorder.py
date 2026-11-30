@@ -17,6 +17,7 @@ import time
 from typing import Optional
 
 from business.market_data_ports import MarketDataPersistence
+from calculation.formatter import safe_bid_ask_spread
 from logging_service import get_logger
 
 
@@ -135,13 +136,23 @@ class MarketTickRecorder:
         ):
             return False
 
+        admitted_bid = _positive_finite_or_none(best_bid)
+        admitted_ask = _positive_finite_or_none(best_ask)
+        if (
+            admitted_bid is not None
+            and admitted_ask is not None
+            and safe_bid_ask_spread(admitted_bid, admitted_ask) is None
+        ):
+            admitted_bid = None
+            admitted_ask = None
+
         queued_tick = _QueuedMarketTick(
             product_id=str(product_id),
             trading_product_id=str(effective_trading_product_id),
             recorded_at=recorded_at,
             price=price_value,
-            best_bid=_positive_finite_or_none(best_bid),
-            best_ask=_positive_finite_or_none(best_ask),
+            best_bid=admitted_bid,
+            best_ask=admitted_ask,
         )
 
         with self._throttle_lock:

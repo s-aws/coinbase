@@ -29,6 +29,7 @@ import websockets
 from websockets.server import WebSocketServerProtocol
 
 # Use custom logging service
+from calculation.formatter import safe_bid_ask_spread
 from logging_service import get_logger
 from core.enums import (
     EngineState,
@@ -2147,6 +2148,9 @@ def _record_spread_tick(
     Example:
         >>> transport.record_spread('BTC-USDC', 42500.00, 42501.50)
     """
+
+    if safe_bid_ask_spread(bid, ask) is None:
+        return
 
     with transport.spread_lock:
         if product_id not in transport.spread_data:

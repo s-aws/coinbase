@@ -71,7 +71,7 @@ from decimal import Decimal
 from threading import RLock
 from typing import Callable, Dict, Any, Iterable, Iterator, Mapping, Optional, Protocol, Tuple, List
 
-from calculation.formatter import safe_float
+from calculation.formatter import safe_bid_ask_spread, safe_float
 from calculation.price_validation import normalize_price_for_product
 from business.cancellation_response import classify_cancel_response
 from business.placement_response import classify_placement_response
@@ -1600,12 +1600,7 @@ class StealthOrderManager:
         market_data = market_data or {}
         market_bid = market_data.get("bid")
         market_ask = market_data.get("ask")
-        market_spread = None
-        if market_bid is not None and market_ask is not None:
-            try:
-                market_spread = float(market_ask) - float(market_bid)
-            except (TypeError, ValueError):
-                market_spread = None
+        market_spread = safe_bid_ask_spread(market_bid, market_ask)
 
         reveal_event: Dict[str, Any] = {
             "reveal_number": len(order.get("revealed_orders") or []) + 1,
@@ -4889,11 +4884,11 @@ class StealthOrderManager:
             market_bid = market_data.get("bid")
             market_ask = market_data.get("ask")
             market_spread = market_data.get("market_spread")
-            if market_spread is None and market_bid is not None and market_ask is not None:
-                try:
-                    market_spread = float(market_ask) - float(market_bid)
-                except (TypeError, ValueError):
-                    market_spread = None
+            if market_spread is None:
+                market_spread = safe_bid_ask_spread(
+                    market_bid,
+                    market_ask,
+                )
 
             context: Dict[str, Any] = {
                 "product_id": order_data.get("product_id", ""),
@@ -4955,15 +4950,8 @@ class StealthOrderManager:
         market_bid = snapshot.get("bid")
         market_ask = snapshot.get("ask")
         market_spread = snapshot.get("market_spread")
-        if (
-            market_spread is None
-            and market_bid is not None
-            and market_ask is not None
-        ):
-            try:
-                market_spread = float(market_ask) - float(market_bid)
-            except (TypeError, ValueError):
-                market_spread = None
+        if market_spread is None:
+            market_spread = safe_bid_ask_spread(market_bid, market_ask)
         return {
             "market_price": snapshot.get("price"),
             "market_bid": market_bid,
@@ -5980,12 +5968,7 @@ class StealthOrderManager:
         market_data = self._get_current_market_data(order["product_id"]) or {}
         market_bid = reveal_plan.market_bid or market_data.get("bid")
         market_ask = reveal_plan.market_ask or market_data.get("ask")
-        market_spread = None
-        if market_bid is not None and market_ask is not None:
-            try:
-                market_spread = float(market_ask) - float(market_bid)
-            except (TypeError, ValueError):
-                market_spread = None
+        market_spread = safe_bid_ask_spread(market_bid, market_ask)
         placement_market_data = dict(market_data)
         placement_market_data["bid"] = market_bid
         placement_market_data["ask"] = market_ask

@@ -2,6 +2,42 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for Market-Data Consistency Checklist item 4.
+- Completed implementation objective: prevent a finite crossed public quote (`best_bid >
+  best_ask`) from becoming a negative spread, satisfying a maximum-spread
+  reveal condition, or reaching quote-dependent strategy, presentation,
+  telemetry, anchor, or audit consumers as usable market evidence.
+- Approval: after a focused ingress, condition, reveal-pricing, anchor,
+  projection, telemetry, lifecycle-audit, compatibility, UI-freshness, test,
+  documentation, and repository-graph review, the operator explicitly approved
+  implementation on 2026-11-30.
+- Approved behavior: preserve raw event identity and valid product, price, and
+  volume evidence; treat a positive finite crossed pair as one unusable quote
+  by replacing both fields with the established `0.0` sentinel; retain locked
+  quotes where bid equals ask; reset only spread continuity; and retain the
+  established configured-limit/last-trade fallback for quote-dependent reveal
+  and anchor pricing.
+- Approved scope: one shared quote-coherence helper; enum-backed crossed-quote
+  diagnostics; public numeric admission; retained bridge/evaluator and derived-
+  spread defenses; process-local health; focused cases run through the complete
+  non-external gate; living documentation; repository-graph reconciliation;
+  and one task-ending commit.
+- Explicit non-goals: no whole-ticker rejection, quote swapping or clamping,
+  new continuity boundary, reconnect/retry, structural-admission, product-
+  routing, price-versus-book coherence, quote-size admission, order/fill
+  identity, database schema or data migration, operator protocol/UI change,
+  cross-venue aggregation change, deployment, reset, Coinbase activity,
+  Stage 3F, modular-monolith item 9, future CLI work, or Git push.
+- Accepted deferral: the retained UI has no age/staleness indicator for its
+  last spread sample. That existing presentation fault applies to every
+  unavailable quote and remains separately gated rather than being bundled
+  into quote admission.
+- Validation: the complete local non-external gate passes 2,080 tests with 17
+  skipped and 11 external tests deselected. Changed-Python compilation,
+  `git diff --check`, living-document reconciliation, and repository-graph
+  build/check pass. The graph reports 373 files, 8,946 symbols, 1,680 indexed
+  tests, and 210 semantic records with no parse findings, fatal errors,
+  history-snapshot errors, or check mismatches.
 - Workflow stage: `COMPLETE` for Market-Data Consistency Checklist item 3.
 - Completed implementation objective: admit public ticker envelope/event/row structure before
   the sole ticker worker so malformed Coinbase JSON cannot terminate that
@@ -33,16 +69,16 @@
   no-op evidence because the checkout has no authoritative contract proving
   they are invalid. Unexpected downstream strategy, projection, telemetry,
   persistence, and anchor failures remain loud rather than being converted
-  into structural recovery. Finite crossed quotes remain checklist item 4.
+  into structural recovery. At that checkpoint, finite crossed quotes remained
+  checklist item 4.
 - Validation: the complete local non-external gate passes 2,066 tests with 17
   skipped and 11 external tests deselected. Changed-Python compilation,
   `git diff --check`, living-document reconciliation, and repository-graph
   build/check pass. The graph reports 373 files, 8,929 symbols, 1,671 indexed
   tests, and 209 semantic records with no parse findings, fatal errors,
   history-snapshot errors, or check mismatches.
-- Remaining checklist: finite crossed-quote policy is item 4 and is the next
-  recommended focused review. It remains separately gated; no implementation
-  is approved.
+- Remaining checklist at that checkpoint: finite crossed-quote policy was item
+  4 and remained separately gated until its later approval.
 - Workflow stage: `COMPLETE` for Market-Data Consistency Checklist item 1.
 - Completed implementation objective: public market-source identity and exact
   execution-product identity now form one explicit, restart-stable routing
@@ -648,9 +684,10 @@ work into a parallel operator CLI implementation.
    worker; valid configured siblings are preserved; and unattributable
    structure is carried as ordered unknown-count continuity evidence without
    suppressing unexpected downstream failures.
-4. `PENDING`: finite crossed quotes can produce a negative spread and satisfy
-   the current maximum-spread condition. Decide whether to reject, normalize,
-   mark unknown, or preserve that evidence before adding quote-coherence logic.
+4. `COMPLETE`: a positive finite crossed quote becomes one unavailable
+   bid/ask pair before side effects; locked quotes remain valid, valid sibling
+   evidence continues, and derived spread consumers share the same coherence
+   rule.
 
 ### Cancelled-Parent Move Follow-up Checklist
 

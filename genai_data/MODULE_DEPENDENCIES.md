@@ -255,6 +255,14 @@ in `core`; the bridge consumes the same capability it already required. No
 reverse import, cycle, constructor capability, or parallel recovery owner is
 added.
 
+The crossed-quote amendment likewise adds no ownership edge or capability.
+`calculation.formatter.safe_bid_ask_spread` is a pure domain helper consumed by
+market-data, execution, operator, and persistence compatibility boundaries;
+`PublicMarketDataComponent` remains the authoritative public admission owner.
+`PublicTickerQuoteFault` stays shared domain vocabulary, and downstream callers
+defend only their already-supported direct entrypoints. No market-data owner is
+imported by execution, operator, or persistence code.
+
 These directions describe the target modular monolith. Reverse-edge debt uses
 exact entries rather than broad package exemptions. Items 4 through 8 have
 retired their forbidden edges and retain empty groups in the machine contract

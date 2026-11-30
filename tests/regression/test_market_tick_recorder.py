@@ -146,6 +146,28 @@ def test_invalid_optional_quotes_are_omitted_without_dropping_price() -> None:
         recorder.stop()
 
 
+def test_crossed_optional_quote_pair_is_omitted_without_dropping_price() -> None:
+    persistence = _FakePersistence()
+    recorder = _started_recorder(
+        persistence,
+        min_interval_seconds=0.0,
+    )
+    try:
+        assert recorder.record(
+            "BTC-USDC",
+            price=100.1234,
+            best_bid=101.0,
+            best_ask=100.0,
+            now=10.0,
+        )
+        _wait_until(lambda: len(persistence.writes) == 1)
+        assert persistence.writes[0]["price"] == 100.1234
+        assert persistence.writes[0]["best_bid"] is None
+        assert persistence.writes[0]["best_ask"] is None
+    finally:
+        recorder.stop()
+
+
 def test_write_failure_is_swallowed_and_counted() -> None:
     persistence = _FakePersistence()
     persistence.fail_next_write = True

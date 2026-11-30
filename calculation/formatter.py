@@ -82,6 +82,28 @@ def safe_finite_float(
     return candidate if math.isfinite(candidate) else default
 
 
+def safe_bid_ask_spread(bid: Any, ask: Any) -> Optional[float]:
+    """Return ``ask - bid`` only for one usable top-of-book pair.
+
+    Bid and ask must both be positive finite non-Boolean values, and the bid
+    may not exceed the ask. Equality is a valid locked quote with a zero
+    spread. ``None`` represents missing, malformed, non-positive, or crossed
+    evidence; this helper never repairs or swaps venue values.
+    """
+
+    bid_value = safe_finite_float(bid, default=None)
+    ask_value = safe_finite_float(ask, default=None)
+    if (
+        bid_value is None
+        or ask_value is None
+        or bid_value <= 0
+        or ask_value <= 0
+        or bid_value > ask_value
+    ):
+        return None
+    return ask_value - bid_value
+
+
 def format_based_on_reference(value_to_format: float, reference_float: str) -> str:
     """Format a float to match the number of decimal places of a reference float.
     

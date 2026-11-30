@@ -1,6 +1,6 @@
 # Enum Usage Guide
 
-Reconciled on 2026-11-29 from `core/enums.py`. Import directly from that module;
+Reconciled on 2026-11-30 from `core/enums.py`. Import directly from that module;
 `core/__init__.py` re-exports only a subset. Use enum members inside domain code
 and `.value` for persisted/wire values. UI JSON uses the same wire values.
 
@@ -47,6 +47,7 @@ expiry month strings.
 | `MarketContinuityCause` | `AGGREGATE_PUBLIC_FEED_BLIND_INTERVAL=aggregate_public_feed_blind_interval`, `PUBLIC_FEED_CONTINUITY_OBSERVER_FAILURE=public_feed_continuity_observer_failure`, `PUBLIC_TICKER_STRUCTURE_INVALID=public_ticker_structure_invalid`, `PUBLIC_TICKER_QUEUE_LOSS=public_ticker_queue_loss`, `STEALTH_MARKET_QUEUE_LOSS=stealth_market_queue_loss` |
 | `TickerPublicationDisposition` | `ACCEPTED=accepted`, `STALE_INVALIDATION=stale_invalidation` |
 | `PublicTickerStructureFault` | `INVALID_EVENTS_CONTAINER=invalid_events_container`, `INVALID_EVENT=invalid_event`, `INVALID_TICKERS_CONTAINER=invalid_tickers_container`, `INVALID_TICKER_ROW=invalid_ticker_row`, `INVALID_PRODUCT_ID=invalid_product_id`, `UNCONFIGURED_PRODUCT_ID=unconfigured_product_id` |
+| `PublicTickerQuoteFault` | `CROSSED_BID_ASK=crossed_bid_ask` |
 | `RepricingReferenceSource` | `LAST_TRADE=last_trade`, `MIDPOINT=midpoint`, `TOP_OF_BOOK=top_of_book` |
 | `RepricingDistanceType` | `PERCENT=P`, `ABSOLUTE=A` |
 | `RepricingUpdateMode` | `ADAPTIVE=adaptive`, `FIXED=fixed` |

@@ -382,6 +382,11 @@ Key columns:
 ### `stealth_order_snapshots`
 Lifecycle/event snapshots with market context.
 
+Derived `market_spread` is present only for a positive finite coherent bid/ask
+pair. Crossed or otherwise unavailable quote evidence derives no negative or
+false zero spread; best-effort audit delivery and existing nullable fields are
+otherwise unchanged.
+
 ### `stealth_order_reveal_history`
 One row per reveal/reprice placement event.
 Contains placement IDs, exchange IDs, trigger context, and reference-price audit data.
@@ -459,7 +464,8 @@ earlier write cannot be reconstructed. Storage preparation uses a short-lived
 connection separate from the shared order cursor. `ts` remains a naive UTC
 `TIMESTAMP`; history and retention SQL convert current time to naive UTC before
 comparing cutoffs. Non-finite prices and timestamps are rejected before
-persistence; invalid optional quotes are stored as null. Warm metrics and
+persistence; invalid optional quotes are stored as null, and a positive finite
+crossed pair stores both optional quote columns as null. Warm metrics and
 lifecycle audit correlation use `trading_product_id` when present.
 
 ### `market_candle_1m`

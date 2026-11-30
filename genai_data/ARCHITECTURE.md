@@ -436,6 +436,16 @@ the continuous condition whose required field is unavailable and preserves
 valid sibling evidence. Correlation and queue selection still use the raw
 event.
 
+That same admission step treats a positive finite `best_bid > best_ask` as one
+unusable quote pair. Both sides become the `0.0` sentinel because the system
+cannot prove which side is wrong; equality remains a valid locked quote with a
+zero spread. Price, volume, ordering, and aggregate liveness continue, while
+spread truth resets and quote-dependent reveal/anchor pricing uses its existing
+configured-limit or last-trade fallback. A shared domain helper protects direct
+bridge, evaluator, projection, telemetry, and audit-derivation compatibility
+paths. Fixed quote-fault diagnostics count the condition without creating a
+continuity boundary, reconnect, or retry.
+
 `CrossReplicaEventCorrelator` retains at most 10,000 non-refreshing occurrence
 cohorts for raw JSON event values, including non-mapping structural faults.
 The first source wins; a different `(replica_id, generation)` joins

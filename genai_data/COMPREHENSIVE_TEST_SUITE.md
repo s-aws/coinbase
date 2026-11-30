@@ -1,6 +1,6 @@
 # Comprehensive Test Suite
 
-Reconciled with the `prod` checkout on 2026-11-29. Current source and tests
+Reconciled with the `prod` checkout on 2026-11-30. Current source and tests
 remain the evidence for runtime behavior.
 
 ## Overview
@@ -57,6 +57,8 @@ test cases unless the user explicitly requests them.
   monotonic staleness without admission authority
 - raw-value public occurrence correlation, pre-queue ticker structure
   admission, unknown-count boundary construction/merge, and queue preservation
+- coherent bid/ask spread derivation, including locked, crossed, malformed,
+  non-positive, Boolean, and non-finite evidence
 - condition evaluators and stealth manager helpers
 
 ### Integration coverage highlights
@@ -105,6 +107,9 @@ test cases unless the user explicitly requests them.
 - malformed public ticker envelope/event/row survival, configured-product
   allowlisting, valid-sibling ordering, all-product continuity reset,
   unusable-envelope liveness exclusion, and loud downstream failures
+- crossed public quote sanitization with valid-sibling continuation, locked-
+  quote preservation, count-all/warn-once health, no continuity boundary,
+  spread-hold reset, nullable telemetry quotes, and operator-spread omission
 - cross-source drift routing and authoritative execution reconciliation
 - DB cursor thread-safety guarantees
 - DB production-guard behavior for pytest and direct test-shaped scripts

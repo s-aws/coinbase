@@ -95,6 +95,9 @@ def test_spread_hold_deadline_and_inclusive_truth_are_read_only() -> None:
     unavailable = evaluator.evaluate_truth(
         {"bid": 0, "ask": 100.5}, condition, order
     )
+    crossed = evaluator.evaluate_truth(
+        {"bid": 101.0, "ask": 100.0}, condition, order
+    )
 
     assert deadline.available is True
     assert deadline.deadline_utc == first_met + timedelta(seconds=3.5)
@@ -102,6 +105,8 @@ def test_spread_hold_deadline_and_inclusive_truth_are_read_only() -> None:
     assert too_wide.truth is False
     assert unavailable.known is False
     assert unavailable.truth is None
+    assert crossed.known is False
+    assert crossed.truth is None
     assert condition == original_condition
     assert order == original_order
 

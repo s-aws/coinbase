@@ -72,6 +72,9 @@ tracks the corresponding Coinbase placement.
 - Field-level finite public-ticker admission before strategy, presentation,
   adaptive-volume, and anchor effects; unusable numeric fields become explicit
   unavailable evidence without discarding valid sibling fields.
+- Pair-level quote coherence rejects a positive finite crossed book before any
+  quote-dependent effect: both bid and ask become unavailable, while locked
+  quotes and valid price/volume evidence remain usable.
 - Exactly one authenticated private socket for user, futures-balance, and
   private-heartbeat events.
 - Connection-global private sequence validation, paginated snapshot bootstrap,

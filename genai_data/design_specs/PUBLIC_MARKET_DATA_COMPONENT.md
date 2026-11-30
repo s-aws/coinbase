@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29; precision, public-ticker numeric admission, product-routing/telemetry-identity, and public-ticker structural-admission amendments approved on 2026-11-30 |
+| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29; precision, public-ticker numeric admission, product-routing/telemetry-identity, public-ticker structural-admission, and crossed-quote amendments approved on 2026-11-30 |
 | Checklist or objective | Modular-monolith checklist item 6 |
-| Last evidence review | 2026-11-30 public-ticker structure, attribution, worker survival, liveness, queue recovery, and downstream-failure review based on `ffdcc8b7` |
-| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C plus the precision, numeric-admission, product-routing, and structural-admission amendments implemented, reconciled, and validated |
+| Last evidence review | 2026-11-30 crossed-quote admission, strategy, projection, telemetry, audit, compatibility, and dependency review based on `ebde308d` |
+| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C plus the precision, numeric-admission, product-routing, structural-admission, and crossed-quote amendments implemented |
 
 ## Problem
 
@@ -408,6 +408,84 @@ and loud-downstream-failure tests cover the accepted contract. The complete
 local non-external gate passes 2,066 tests with 17 skipped and 11 external tests
 deselected. Changed-Python compilation and `git diff --check` pass. The
 373-file/8,929-symbol/1,671-test/209-semantic-record repository-graph
+build/check passes without parse findings, fatal errors, history-snapshot
+errors, or check mismatches.
+
+## Separately Approved Crossed-Quote Admission Amendment
+
+The 2026-11-30 focused review found that independently finite bid and ask
+fields could still form an impossible crossed pair. `best_bid > best_ask`
+produced a negative spread that satisfied the maximum-spread reveal condition,
+bypassed the anchor spread ceiling, supplied plausible-looking quote-derived
+prices, entered operator and telemetry projections, and could be persisted in
+lifecycle audit evidence.
+
+The approved contract treats quote coherence as pair-level field evidence:
+
+- A positive finite pair is usable only when `best_bid <= best_ask`. Equality
+  is a valid locked quote with zero spread.
+- A crossed pair makes both fields unavailable through the established `0.0`
+  sentinel. The system cannot prove which side is wrong and must not swap,
+  clamp, preserve, or guess either value.
+- Product identity, price, volume, raw correlation identity, ticker ordering,
+  aggregate liveness, and fixed-time evidence remain usable. There is no whole-
+  ticker rejection, reconnect, or continuity boundary.
+- Spread truth becomes unknown and resets only an in-progress spread hold.
+  Quote-dependent reveal and anchor pricing retain their already approved
+  configured-limit and last-trade fallback semantics.
+- One domain helper owns positive finite quote coherence and derived-spread
+  semantics. Public admission remains authoritative; the bridge and evaluator
+  retain narrow compatibility defenses, and audit derivation cannot persist a
+  negative or false zero spread for an unavailable pair.
+- `PublicTickerQuoteFault` owns the fixed diagnostic vocabulary. Process-local
+  health counts every crossed row and warning emission remains bounded to the
+  first occurrence of each category.
+
+### Crossed-Quote Scope
+
+- Pair-level public quote admission after queue selection and before the first
+  per-ticker side effect.
+- Shared domain coherence, bridge/evaluator compatibility, derived lifecycle
+  spread safety, process-local diagnostics, tests, living documentation,
+  repository-graph evidence, and one task-ending commit.
+
+### Crossed-Quote Non-Goals
+
+- No full ticker rejection, bid/ask repair, last-known-good quote substitution,
+  price-versus-book relation, quote-size validation, missing-event claim,
+  reconnect, retry, or feed-continuity cause.
+- No operator protocol/UI freshness feature, database schema/data migration,
+  product routing, order/fill identity, deployment, bootstrap, reset, external
+  exchange activity, cross-venue aggregator change, or Git push.
+
+### Crossed-Quote Acceptance Criteria
+
+1. A crossed positive finite pair becomes `0.0`/`0.0` before strategy or any
+   later effect; valid price and volume siblings continue in order.
+2. A locked quote remains usable and produces an exact zero spread.
+3. Crossed evidence cannot satisfy or continue a spread hold and cannot become
+   a TOP_OF_BOOK or MIDPOINT reference.
+4. Operator spread projection omits the pair, telemetry writes nullable quote
+   values, and lifecycle audit derives no negative or false zero spread.
+5. Raw correlation, queue recovery, aggregate liveness, price/time conditions,
+   and established reveal/anchor fallback semantics remain unchanged.
+6. Fixed enum-backed counters count every occurrence, warn once, and do not
+   fabricate a market-continuity boundary.
+7. The complete local non-external gate, changed-Python compilation,
+   `git diff --check`, living docs, graph build/check, agent state, and one
+   single-line task commit are reconciled.
+
+Implementation evidence: the authoritative public component sanitizes the
+pair before its first ordered side effect and exposes enum-backed count-all,
+warn-once health. The bridge and spread evaluator defend direct compatibility
+calls; operator projection, telemetry, lifecycle/reveal audit derivation, and
+database snapshot fallback share the coherent-spread rule. Regression and unit
+coverage prove crossed-pair sanitization, valid price/volume continuation,
+locked zero spreads, hold reset, nullable telemetry, projection omission, and
+the absence of a fabricated continuity boundary. The complete local
+non-external gate passes 2,080 tests with 17 skipped and 11 external tests
+deselected. Changed-Python compilation and `git diff --check` pass. The
+373-file/8,946-symbol/1,680-test/210-semantic-record repository-graph
 build/check passes without parse findings, fatal errors, history-snapshot
 errors, or check mismatches.
 

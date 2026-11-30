@@ -1473,6 +1473,28 @@ def test_websocket_market_publication_sanitizes_unusable_numeric_fields() -> Non
     scheduler.stop()
 
 
+def test_websocket_market_publication_sanitizes_crossed_quote_pair() -> None:
+    manager = FakeStealthManager()
+    bridge, scheduler = _new_bridge(manager)
+
+    bridge.publish_ticker_update(
+        "CONTRACT-A",
+        {
+            "price": "101",
+            "best_bid": "102",
+            "best_ask": "100",
+            "volume_24_h": "1440",
+        },
+    )
+
+    event = scheduler.run_due().market_events[0]
+    assert event.payload["price"] == 101.0
+    assert event.payload["bid"] == 0.0
+    assert event.payload["ask"] == 0.0
+    assert event.payload["volume_1m"] == 1.0
+    scheduler.stop()
+
+
 @pytest.mark.parametrize(
     ("disposition", "expected_anchor_calls"),
     (

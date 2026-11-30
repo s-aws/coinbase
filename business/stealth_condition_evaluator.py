@@ -44,6 +44,7 @@ from datetime import datetime, timedelta, timezone
 import math
 from typing import Dict, Any, Tuple, Optional
 from collections import defaultdict
+from calculation.formatter import safe_bid_ask_spread
 from core.enums import RevealConditionType, Direction
 from core.exceptions import RevealConditionEvaluationError
 
@@ -669,9 +670,11 @@ class SpreadEvaluator(ConditionEvaluator):
                 condition_type="SPREAD",
             )
 
-        bid = market_data.get("bid", 0)
-        ask = market_data.get("ask", 0)
-        if bid <= 0 or ask <= 0:
+        current_spread = safe_bid_ask_spread(
+            market_data.get("bid"),
+            market_data.get("ask"),
+        )
+        if current_spread is None:
             return ConditionTruthResult(
                 truth=None,
                 supported=True,
@@ -679,7 +682,7 @@ class SpreadEvaluator(ConditionEvaluator):
             )
 
         max_spread = float(condition_config.get("max_spread", 999999))
-        truth = (ask - bid) <= max_spread
+        truth = current_spread <= max_spread
         return ConditionTruthResult(
             truth=truth,
             supported=True,
@@ -708,13 +711,13 @@ class SpreadEvaluator(ConditionEvaluator):
         max_spread = float(condition_config.get("max_spread", 999999))
         hold_duration = float(condition_config.get("hold_duration_seconds", 0))
         
-        bid = market_data.get("bid", 0)
-        ask = market_data.get("ask", 0)
-        
-        if bid <= 0 or ask <= 0:
+        current_spread = safe_bid_ask_spread(
+            market_data.get("bid"),
+            market_data.get("ask"),
+        )
+        if current_spread is None:
             return False, "Bid/ask data not available"
-        
-        current_spread = ask - bid
+
         condition_first_met = order_data.get("condition_first_met_at")
         
         if current_spread > max_spread:

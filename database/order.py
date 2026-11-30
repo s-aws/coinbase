@@ -43,6 +43,7 @@ from core.models import (
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
 )
+from calculation.formatter import safe_bid_ask_spread
 
 logger = get_logger("OrderDB")
 DB_CLIENT: PostgresDB = PostgresDB()
@@ -736,11 +737,8 @@ def insert_stealth_order_snapshot(
         market_bid = context.get("market_bid")
         market_ask = context.get("market_ask")
         market_spread = context.get("market_spread")
-        if market_spread is None and market_bid is not None and market_ask is not None:
-            try:
-                market_spread = float(market_ask) - float(market_bid)
-            except (TypeError, ValueError):
-                market_spread = None
+        if market_spread is None:
+            market_spread = safe_bid_ask_spread(market_bid, market_ask)
 
         if market_price is None:
             reveal_condition = context.get("reveal_condition") or {}

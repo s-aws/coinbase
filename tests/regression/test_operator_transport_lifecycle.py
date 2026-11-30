@@ -61,6 +61,24 @@ def test_transport_instances_do_not_share_projection_or_fanout_state() -> None:
     assert not second.has_clients.is_set()
 
 
+def test_transport_omits_crossed_quote_but_accepts_locked_quote() -> None:
+    transport = operator_transport(Mock(name="execution_core"), _projection())
+
+    transport.record_spread("BTC-USDC", 101.0, 100.0)
+
+    assert transport.spread_data == {}
+
+    transport.record_spread("BTC-USDC", 100.0, 100.0)
+
+    assert dashboard_server._take_spread_snapshot(transport) == [{
+        "product_id": "BTC-USDC",
+        "source_product_id": "BTC-USDC",
+        "bid": 100.0,
+        "ask": 100.0,
+        "mid": 100.0,
+    }]
+
+
 def test_transport_start_binds_and_stop_joins_and_clears_resources() -> None:
     transport = operator_transport(Mock(name="execution_core"), _projection())
     thread = None

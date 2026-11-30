@@ -57,7 +57,11 @@ from core.runtime_controller import (
     EngineNotAdmittingError,
     get_runtime_controller,
 )
-from calculation.formatter import safe_finite_float, safe_float
+from calculation.formatter import (
+    safe_bid_ask_spread,
+    safe_finite_float,
+    safe_float,
+)
 from logging_service import get_logger
 
 
@@ -1532,6 +1536,17 @@ class StealthOrderBridge:
             safe_finite_float(ticker_data.get("best_ask"), 0.0),
             0.0,
         )
+        if (
+            bid > 0
+            and ask > 0
+            and safe_bid_ask_spread(bid, ask) is None
+        ):
+            # The compatibility entrypoint may be called without the public
+            # component's authoritative admission. Neither side of a crossed
+            # pair can be trusted independently, so preserve the established
+            # unavailable sentinel instead of guessing which side is wrong.
+            bid = 0.0
+            ask = 0.0
         volume_24_h = max(
             safe_finite_float(ticker_data.get("volume_24_h"), 0.0),
             0.0,

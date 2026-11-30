@@ -13,6 +13,7 @@ from business.public_market_data import PublicMarketDataComponent
 from core.enums import (
     MarketContinuityCause,
     PublicFeedReplicaPhase,
+    PublicTickerQuoteFault,
     PublicTickerStructureFault,
     TickerPublicationDisposition,
 )
@@ -192,6 +193,12 @@ def test_metrics_and_health_are_detached_component_reads() -> None:
         },
         "invalid_field_total": 0,
     }
+    assert health["ticker_quote_admission"] == {
+        "fault_counts": {
+            PublicTickerQuoteFault.CROSSED_BID_ASK.value: 0,
+        },
+        "fault_total": 0,
+    }
     assert health["ticker_structure_admission"] == {
         "fault_counts": {
             fault.value: 0 for fault in PublicTickerStructureFault
@@ -280,6 +287,134 @@ def test_ticker_numeric_admission_preserves_valid_price_and_sanitizes_optional_f
         "best_ask",
         "volume_24_h",
     ]
+
+
+def test_crossed_quote_becomes_unavailable_without_losing_valid_siblings(
+    monkeypatch,
+) -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+    component._strategy_sink.publish_ticker_update.return_value = (
+        TickerPublicationDisposition.ACCEPTED
+    )
+    monkeypatch.setattr(public_market_data_module, "monotonic", lambda: 6.0)
+    ticker = {
+        "product_id": "BTC-USDC",
+        "price": "100.25",
+        "best_bid": "101",
+        "best_ask": "100",
+        "volume_24_h": "1440",
+    }
+
+    component._process_ticker_event({"type": "update", "tickers": [ticker]})
+
+    sanitized = (
+        component._strategy_sink.publish_ticker_update.call_args.args[1]
+    )
+    assert sanitized == {
+        "product_id": "BTC-USDC",
+        "price": "100.25",
+        "best_bid": 0.0,
+        "best_ask": 0.0,
+        "volume_24_h": "1440",
+    }
+    assert ticker["best_bid"] == "101"
+    assert ticker["best_ask"] == "100"
+    assert component.snapshot_latest_tickers()["BTC-USDC"] == sanitized
+    component._projection_sink.publish_ticker.assert_called_once_with(
+        "BTC-USDC",
+        100.25,
+        cb_time=None,
+        source_product_id="BTC-USDC",
+    )
+    component._projection_sink.record_spread.assert_not_called()
+    component._market_tick_recorder.record.assert_called_once_with(
+        product_id="BTC-USDC",
+        trading_product_id="BTC-USDC",
+        price=100.25,
+        best_bid=None,
+        best_ask=None,
+    )
+    component._market_metrics_tracker.record.assert_called_once_with(
+        product_id="BTC-USDC",
+        price=100.25,
+    )
+    component._volume_signal_writer.assert_called_once_with(
+        "BTC-USDC",
+        1440.0,
+    )
+    component._strategy_sink.process_due_anchor_repricing.assert_called_once_with(
+        "BTC-USDC",
+        sanitized,
+        event_time=None,
+        received_monotonic=6.0,
+    )
+    component._strategy_sink.publish_market_continuity_boundary.assert_not_called()
+    assert component.snapshot_health()["ticker_numeric_admission"][
+        "invalid_field_total"
+    ] == 0
+    assert component.snapshot_health()["ticker_quote_admission"] == {
+        "fault_counts": {
+            PublicTickerQuoteFault.CROSSED_BID_ASK.value: 1,
+        },
+        "fault_total": 1,
+    }
+
+
+def test_locked_quote_remains_usable_zero_spread() -> None:
+    component = _component()
+    component._strategy_sink.publish_ticker_update.return_value = (
+        TickerPublicationDisposition.ACCEPTED
+    )
+    ticker = {
+        "product_id": "BTC-USDC",
+        "price": "100",
+        "best_bid": "100",
+        "best_ask": "100",
+        "volume_24_h": "1440",
+    }
+
+    component._process_ticker_event({"type": "update", "tickers": [ticker]})
+
+    component._strategy_sink.publish_ticker_update.assert_called_once_with(
+        "BTC-USDC",
+        ticker,
+        event_time=None,
+    )
+    component._projection_sink.record_spread.assert_called_once_with(
+        "BTC-USDC",
+        100.0,
+        100.0,
+        source_product_id="BTC-USDC",
+    )
+    component._market_tick_recorder.record.assert_called_once_with(
+        product_id="BTC-USDC",
+        trading_product_id="BTC-USDC",
+        price=100.0,
+        best_bid=100.0,
+        best_ask=100.0,
+    )
+    assert component.snapshot_health()["ticker_quote_admission"][
+        "fault_total"
+    ] == 0
+
+
+def test_crossed_quote_diagnostics_count_repeats_but_warn_once() -> None:
+    component = _component()
+    component.log_message = Mock(
+        name="log_message",
+        side_effect=RuntimeError("diagnostic sink unavailable"),
+    )
+    fault = PublicTickerQuoteFault.CROSSED_BID_ASK
+
+    component._record_ticker_quote_faults("BTC-USDC", (fault,))
+    component._record_ticker_quote_faults("BTC-USDC", (fault,))
+
+    assert component.log_message.call_count == 1
+    assert component.snapshot_health()["ticker_quote_admission"] == {
+        "fault_counts": {fault.value: 2},
+        "fault_total": 2,
+    }
 
 
 def test_non_identity_route_keeps_source_provenance_and_targets_effects() -> None:

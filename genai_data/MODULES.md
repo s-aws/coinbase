@@ -377,7 +377,8 @@ Responsibilities:
   IDs through the manager-owned query rather than a raw-client reach-through
 - market data forwarding at the front of ticker handling
 - finite nonnegative ticker snapshot normalization for direct and compatibility
-  callers, using zero as unavailable without admitting `NaN` or infinity
+  callers, using zero as unavailable without admitting `NaN` or infinity;
+  crossed positive finite bid/ask pairs also become one unavailable quote
 - UTC-normalized Coinbase ticker event-time preservation with host-time fallback
 - ingress-monotonic anchor eligibility retained through ticker queue recovery
 - anchor deadline handoff to the next live ticker, with generation claims before
@@ -494,8 +495,9 @@ latter subsystem and cancel/re-entry distance policy are absent here.
   parsing, short-window cross-replica correlation, bounded ingress/recovery,
   aggregate blind-interval detection, typed continuity handoff, latest ticker
   state, pre-queue structural admission with ordered unknown-count recovery,
-  field-level finite numeric admission before ordered strategy/projection
-  effects, telemetry, metrics, fixed diagnostic counters, and lifecycle
+  field-level finite numeric and pair-level quote-coherence admission before
+  ordered strategy/projection effects, telemetry, metrics, fixed diagnostic
+  counters, and lifecycle
 - `business/public_event_correlator.py`: lock-protected, 250 ms
   channel-plus-raw-JSON occurrence cohorts keyed by connection generation,
   including non-mapping structure faults; bounded and fail-open with detached
@@ -513,7 +515,7 @@ latter subsystem and cancel/re-entry distance policy are absent here.
   bounded non-blocking submission queue, persistence/retention workers, and
   detached health counters; each row retains both public source and execution
   target, non-finite time/price evidence is rejected, and invalid optional
-  quotes are omitted before queue admission
+  quotes or crossed pairs are omitted before queue admission
 - `business/market_metrics.py`: instance-owned rolling minute buckets,
   timestamp-monotonic latest marker, finite-value admission, and injected
   best-effort history replay
@@ -525,7 +527,8 @@ latter subsystem and cancel/re-entry distance policy are absent here.
 
 - `calculation/resolver.py`: normalize product type, resolve sizes/sides/counters.
 - `calculation/formatter.py`: legacy-tolerant `safe_float`, additive
-  Boolean/non-finite/overflow-rejecting `safe_finite_float`, and increment
+  Boolean/non-finite/overflow-rejecting `safe_finite_float`, coherent positive
+  bid/ask spread derivation through `safe_bid_ask_spread`, and increment
   quantization/formatting.
 - `calculation/size_validation.py`: size quantize + minimum checks.
 - `calculation/profit_validator.py`: profitability checks with product-type and fee context.

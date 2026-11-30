@@ -280,6 +280,40 @@ def test_unusable_ordered_market_event_resets_pending_hold(
     )
 
 
+def test_crossed_quote_resets_spread_hold_without_negative_audit() -> None:
+    condition_type = RevealConditionType.SPREAD.value
+    manager = _build_manager(condition_type, hold_seconds=2)
+    _publish(
+        manager,
+        condition_type,
+        condition_true=True,
+        event_time=BASE_EVENT_TIME,
+    )
+    manager.evaluate_conditions(STEALTH_ORDER_ID)
+    crossed = {
+        "product_id": PRODUCT_ID,
+        "price": 100.0,
+        "bid": 101.0,
+        "ask": 100.0,
+        "volume_1m": 1.0,
+        "time": BASE_EVENT_TIME + timedelta(seconds=1),
+        "source": "ticker",
+    }
+    manager.publish_market_data(PRODUCT_ID, crossed)
+
+    condition_met, _ = manager.evaluate_conditions(STEALTH_ORDER_ID)
+
+    order = manager.in_memory_orders[STEALTH_ORDER_ID]
+    assert condition_met is False
+    assert order["status"] == StealthOrderStatus.HIDDEN.value
+    assert order["condition_first_met_at"] is None
+    lifecycle_call = manager._dispatch_lifecycle_event.call_args
+    assert lifecycle_call.kwargs["event"] == (
+        StealthLifecycleEvent.CONDITION_RESET
+    )
+    assert lifecycle_call.kwargs["extra"]["market_spread"] is None
+
+
 @pytest.mark.parametrize(
     "condition_type",
     (

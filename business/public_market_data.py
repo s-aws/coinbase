@@ -33,10 +33,11 @@ from business.public_feed_health import (
     PublicFeedObservation,
 )
 from business.public_event_correlator import CrossReplicaEventCorrelator
-from calculation.formatter import safe_finite_float
+from calculation.formatter import safe_bid_ask_spread, safe_finite_float
 from core.enums import (
     ChannelType,
     MarketContinuityCause,
+    PublicTickerQuoteFault,
     PublicTickerStructureFault,
     TickerPublicationDisposition,
 )
@@ -75,6 +76,7 @@ class _AdmittedTicker:
     best_ask: float
     volume_24_h: float
     invalid_fields: tuple[str, ...]
+    quote_faults: tuple[PublicTickerQuoteFault, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +162,12 @@ class PublicMarketDataComponent:
             field: 0 for field in _TICKER_NUMERIC_FIELDS
         }
         self._warned_invalid_ticker_numeric_fields: set[str] = set()
+        self._ticker_quote_fault_counts = {
+            fault: 0 for fault in PublicTickerQuoteFault
+        }
+        self._warned_ticker_quote_faults: set[
+            PublicTickerQuoteFault
+        ] = set()
         self._ticker_structure_diagnostics_lock = threading.Lock()
         self._ticker_structure_fault_counts = {
             fault: 0 for fault in PublicTickerStructureFault
@@ -954,6 +962,24 @@ class PublicMarketDataComponent:
             for field in invalid_fields:
                 payload[field] = 0.0
 
+        quote_faults = []
+        best_bid = parsed_values["best_bid"]
+        best_ask = parsed_values["best_ask"]
+        if (
+            best_bid > 0
+            and best_ask > 0
+            and safe_bid_ask_spread(best_bid, best_ask) is None
+        ):
+            if payload is ticker:
+                payload = dict(ticker)
+            payload["best_bid"] = 0.0
+            payload["best_ask"] = 0.0
+            parsed_values["best_bid"] = 0.0
+            parsed_values["best_ask"] = 0.0
+            quote_faults.append(
+                PublicTickerQuoteFault.CROSSED_BID_ASK
+            )
+
         return _AdmittedTicker(
             payload=payload,
             price=parsed_values["price"],
@@ -961,6 +987,7 @@ class PublicMarketDataComponent:
             best_ask=parsed_values["best_ask"],
             volume_24_h=parsed_values["volume_24_h"],
             invalid_fields=tuple(invalid_fields),
+            quote_faults=tuple(quote_faults),
         )
 
     def _record_invalid_ticker_numeric_fields(
@@ -989,6 +1016,40 @@ class PublicMarketDataComponent:
                     "ticker_numeric_fields_sanitized",
                     product_id=product_id,
                     fields=newly_observed,
+                    replacement=0.0,
+                ),
+            )
+        except Exception:
+            # Diagnostics cannot reject already ordered market evidence.
+            pass
+
+    def _record_ticker_quote_faults(
+        self,
+        product_id: Any,
+        faults: tuple[PublicTickerQuoteFault, ...],
+    ) -> None:
+        """Count unusable quote pairs and warn once per fixed category."""
+
+        if not faults:
+            return
+        with self._ticker_numeric_diagnostics_lock:
+            newly_observed = []
+            for fault in faults:
+                self._ticker_quote_fault_counts[fault] += 1
+                if fault not in self._warned_ticker_quote_faults:
+                    self._warned_ticker_quote_faults.add(fault)
+                    newly_observed.append(fault)
+
+        if not newly_observed:
+            return
+        try:
+            self.log_message(
+                "warning",
+                self.build_event_log_payload(
+                    "ticker_quote_pair_sanitized",
+                    product_id=product_id,
+                    faults=[fault.value for fault in newly_observed],
+                    fields=["best_bid", "best_ask"],
                     replacement=0.0,
                 ),
             )
@@ -1031,6 +1092,10 @@ class PublicMarketDataComponent:
                 self._record_invalid_ticker_numeric_fields(
                     product_id,
                     admitted_ticker.invalid_fields,
+                )
+                self._record_ticker_quote_faults(
+                    product_id,
+                    admitted_ticker.quote_faults,
                 )
                 trading_product_id = (
                     self._trading_product_resolver(product_id)
@@ -1353,6 +1418,10 @@ class PublicMarketDataComponent:
             invalid_numeric_field_counts = dict(
                 self._invalid_ticker_numeric_field_counts
             )
+            quote_fault_counts = {
+                fault.value: count
+                for fault, count in self._ticker_quote_fault_counts.items()
+            }
         with self._ticker_structure_diagnostics_lock:
             structure_fault_counts = {
                 fault.value: count
@@ -1378,6 +1447,10 @@ class PublicMarketDataComponent:
                 "invalid_field_total": sum(
                     invalid_numeric_field_counts.values()
                 ),
+            },
+            "ticker_quote_admission": {
+                "fault_counts": quote_fault_counts,
+                "fault_total": sum(quote_fault_counts.values()),
             },
             "ticker_structure_admission": {
                 "fault_counts": structure_fault_counts,
