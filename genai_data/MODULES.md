@@ -596,11 +596,16 @@ Correlated `v1.runtime.status` poller used by deployment. A healthy result requi
 
 ## `genai_tools/` (Reviewed Operator Diagnostics)
 
-- `genai_tools/check_live_fee_tier.py`: read-only one-shot comparison of raw
-  filtered SPOT/CBE and FUTURE/EXPIRING/FCM summaries with FeeManager's public
-  snapshots and post-only maker/non-post-only taker quotes. It displays source,
-  pricing tier, cost-plus state, and fixed CDE fee scope without reading private
-  cache globals or modifying the database.
+- `genai_tools/check_live_fee_tier.py`: explicit-product, authenticated
+  read-only current-schedule inspection. One synchronous public FeeManager
+  refresh makes exactly the filtered SPOT/CBE and FUTURE/EXPIRING/FCM reads;
+  allowlisted summary fields, immutable snapshots, maker/taker quotes, and the
+  selected fixed CDE cost are emitted without a background thread.
+- `genai_tools/lookup_order_fees.py`: explicit exchange-order, authenticated
+  read-only historical evidence. Two stable Get Order reads bracket complete
+  bounded List Fills pagination; exact Decimal aggregates and identity/terminal
+  checks are emitted through a field allowlist. `client_order_id` is only an
+  optional assertion, never the exchange lookup key.
 - Operator Toolbox Safety Stages 1 and 2 remove 64 exact high-risk or
   unsupported mutation, import-active database, hard-coded incident,
   contract-invalid, broad-dump, redundant-report, broken-utility, and
@@ -611,11 +616,13 @@ Correlated `v1.runtime.status` poller used by deployment. A healthy result requi
   `audit_order_lifecycle.py`, whose explicit target, canonical submission
   mapping, flat-lineage findings, sanitized disclosure, allowlisted output, and
   repeatable-read/read-only transaction are covered without executing it
-  against a database. The `tool_capabilities.json` manifest and schema freeze
-  the exact four remaining Python candidates' source digests, capabilities,
-  supported callers, disclosure state, and observable debt without granting
-  execution authority. Fee, candle, and final-contract hardening remain
-  separately gated.
+  against a database. Stage 3D hardens the two fee candidates with inert
+  imports, sanitized pre-client disclosure, public adapters, allowlisted
+  output, and fake-client contracts. The `tool_capabilities.json` manifest and
+  schema freeze the exact four remaining Python candidates' source digests,
+  capabilities, supported callers, disclosure state, and observable debt
+  without granting execution authority. Candle and final-contract hardening
+  remain separately gated.
 
 ## `integration/` (Runtime Adapters and Hook Registries)
 

@@ -311,8 +311,16 @@ COINBASE_DB_NAME=postgres COINBASE_DB_USER=postgres \
 COINBASE_DB_PASSWORD=postgres ./.venv/bin/python3.14 -m database.schema
 ./scripts/test_database.sh status
 
-# Read-only live fee diagnostic: raw filtered summaries + public cache/quotes
-./.venv/bin/python3.14 genai_tools/check_live_fee_tier.py
+# Authenticated read-only current fee schedules (explicit configured contexts)
+./.venv/bin/python3.14 -m genai_tools.check_live_fee_tier \
+  --spot-product-id BTC-USD \
+  --future-product-id BIP-20DEC30-CDE
+
+# Authenticated read-only historical fee evidence (exchange ID lookup only)
+./.venv/bin/python3.14 -m genai_tools.lookup_order_fees \
+  --exchange-order-id <order_id> \
+  --expected-product-id BTC-USD \
+  --expected-client-order-id <client_order_id>
 ```
 
 ## 8) Configuration Anti-Patterns

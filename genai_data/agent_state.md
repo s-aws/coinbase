@@ -2,6 +2,37 @@
 
 ## Status
 
+- Completed implementation objective: Operator Toolbox Safety Stage 3D. The
+  two authenticated fee diagnostics now have inert imports, explicit exchange
+  targets, sanitized pre-client disclosure, public REST-adapter access,
+  complete fail-closed fill pagination, exact decimal evidence, allowlisted
+  output, and synchronous public FeeManager inspection without a background
+  worker. Their manifest entries now declare enforced disclosure,
+  authenticated read only, empty debt, no caller, and no execution authority.
+- Approval: after focused source, caller, SDK, endpoint-contract, output,
+  pagination, arithmetic, failure, and blast-radius review, the operator
+  explicitly approved the Stage 3D implementation plan on 2026-11-30.
+- Explicit non-goals: do not execute either fee diagnostic, contact Coinbase,
+  change production REST-adapter or FeeManager behavior, accept a
+  `client_order_id` as an exchange lookup key, change database/schema/data,
+  change UI/API/protocol/deployment/bootstrap/reset/candle behavior, add the
+  future CLI, begin Stage 3E/3F, push Git history, or begin
+  modular-monolith checklist item 9.
+- Validation: the complete local non-external gate passes 1,982 tests with 17
+  skipped and 11 external tests deselected. Twelve fake-client cases and the
+  static governance suite prove the Stage 3D contract without executing either
+  diagnostic or contacting Coinbase. Changed-Python compilation and diff check
+  pass. Repository-graph build/check reports 371 files, 8,717 symbols, 1,611
+  indexed tests, and 207 semantic records with no parse findings, fatal errors,
+  or mismatches.
+- Preserved boundaries: production REST/FeeManager behavior, runtime, schema,
+  data, UI, API, protocol, deployment, bootstrap, reset, candle backfill, and
+  external state are unchanged. No database target, Coinbase endpoint,
+  deployment, reset, operator tool, or Git push was invoked.
+- Accepted deferral: Coinbase documents negative maker rates as possible
+  rebates, while current FeeManager parsing rejects negative rates. That
+  production profitability-model question remains a separately gated focused
+  review and is not bundled into diagnostic hardening.
 - Completed implementation objective: Operator Toolbox Safety Stage 3C. Four
   overlapping PostgreSQL probes are replaced by one explicit-target lifecycle
   audit that discloses sanitized scope before connecting, uses one
@@ -19,12 +50,10 @@
   Repository-graph build/check reports 370 files, 8,642 symbols, 1,600 indexed
   tests, and 207 semantic records with no parse findings, fatal errors, or
   mismatches.
-- Preserved boundaries: no database target, Coinbase endpoint, deployment,
-  reset, runtime/schema/data/UI/protocol path, or retained fee/candle tool was
-  changed or invoked. No future CLI or modular-monolith checklist item 9 work
-  began, and no Git push is authorized.
-- Next gate: Stage 3D authenticated fee-diagnostic hardening remains separately
-  gated and requires its own focused review and approval.
+- Next gate: Stage 3E reset-owned candle-backfill hardening remains separately
+  gated and requires its own focused review and approval. Stage 3F,
+  negative-maker/rebate behavior, the future CLI, and modular-monolith
+  checklist item 9 also remain separately gated.
 - Completed implementation objective: Operator Toolbox Safety Stage 3B. The
   two superseded network probes, unused legacy ladder generator, its dedicated
   tests, and five tracked version-1 JSON artifacts are retired; their exact
@@ -209,39 +238,36 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: Operator Toolbox Safety Stage 3B retention correction.
-- Implemented behavior: `probe_ticker_channel.py`,
-  `measure_cross_venue_lead_lag.py`, `generate_order_ladder.py`, the ladder's
-  dedicated unit tests, and the five tracked `ui_order_span/*.json` artifacts
-  are absent; all nine paths are regression-frozen; and the capability
-  manifest/schema now describe exactly seven retained candidates.
-- Preserved behavior: `ui_order_span_builder.html`, the typed
-  `v1.stealth.create_span` application path, version-1 backup import
-  compatibility, version-2 export/import, cross-venue support libraries,
-  runtime code, schema, database data, exchange state, deployment/bootstrap,
+- Completed objective: Operator Toolbox Safety Stage 3D authenticated
+  fee-diagnostic hardening.
+- Implemented behavior: current configured schedules and actual historical
+  fill fees remain separate one-shot tools. Both require explicit targets,
+  disclose sanitized authenticated-read scope before client construction, use
+  public adapters, emit allowlisted JSON, and fail nonzero on incomplete
+  evidence. The schedule tool performs exactly one synchronous two-request
+  FeeManager refresh without a worker. The order tool uses exchange `order_id`
+  for two Get Order reads and bounded complete List Fills pagination; optional
+  `client_order_id` is an assertion only.
+- Preserved behavior: production adapter/FeeManager logic, runtime code,
+  schema, database data, exchange state, UI/API/protocol, deployment/bootstrap,
   destructive reset, and candle backfill remain unchanged.
-- Explicit non-goals: do not execute any tool, remove version-1 import support,
-  remove cross-venue libraries, harden or consolidate a retained tool, add the
-  future CLI, mutate external state, push Git history, or begin
-  modular-monolith checklist item 9.
-- Accepted risk: Git history becomes the archive for the retired offline
-  random/jitter ladder workflow and its historical files. The future secure
-  CLI remains separately gated and must cross the typed Execution Core
-  boundary rather than restore this file generator.
-- Approval: after the focused caller, history, artifact, UI, protocol, and
-  blast-radius review, the operator confirmed the ladder workflow is not
-  currently used and approved Stage 3B implementation on 2026-11-29.
+- Explicit non-goals: do not execute either tool, contact Coinbase, change
+  production negative-maker/rebate behavior, add the future CLI, begin Stage
+  3E/3F, mutate external state, push Git history, or begin modular-monolith
+  checklist item 9.
+- Approval: after focused source, caller, SDK, endpoint, output, pagination,
+  arithmetic, failure, and blast-radius review, the operator approved Stage 3D
+  implementation on 2026-11-30.
 - Implementation base: clean synchronized `prod` and `origin/prod` at
-  `3a581581`, with a passing 381-file repository-graph baseline check.
-- Validation: the complete local non-external gate passed 1,955 tests with 17
-  skipped and 11 external tests deselected. `git diff --check` and the
-  schema/static contract pass. Repository-graph build/check reports 372 files,
-  8,592 symbols, 1,586 indexed tests, and 207 semantic records with no parse
-  findings, fatal errors, or mismatches. Closeout uses one task-ending commit;
-  no Git push is authorized.
-- Later authorization: the operator separately approved the focused Stage 3C
-  database-audit consolidation on 2026-11-29; that active boundary is recorded
-  at the top of this file. Stage 3D and later work remain unauthorized.
+  `2843fae6`, with a passing 370-file repository-graph baseline check.
+- Validation: the complete local non-external gate passes 1,982 tests with 17
+  skipped and 11 external tests deselected. Changed-Python compilation,
+  `git diff --check`, schema/static contracts, and repository-graph build/check
+  pass. The graph reports 371 files, 8,717 symbols, 1,611 indexed tests, and
+  207 semantic records with no findings or mismatches. Closeout uses one
+  task-ending commit; no Git push is authorized.
+- Later authorization: none. Stage 3E/3F, negative-maker/rebate production
+  behavior, the future CLI, and modular-monolith checklist item 9 remain gated.
 
 ## Completed Automation Checklist
 
@@ -429,12 +455,12 @@ are complete and validated.
 
 ### Pending Operator-Toolbox Safety Checklist
 
-Status: Stages 1, 2, 3A, 3B, and 3C are complete and validated through the local
-suite. The four superseded probes are absent, their replacement lifecycle audit
-has fake-cursor contract coverage, and the capability manifest now contains
-exactly four tools. Stage 3D authenticated fee-diagnostic hardening is the next
-focused review; Stages 3D-3F remain separately gated. Do not run a tool or turn
-this work into a parallel operator CLI implementation.
+Status: Stages 1, 2, and 3A-3D are complete and validated through the local
+suite. Stage 3D's two-tool source changes, twelve fake-client cases, reduced
+capability/debt contract, documentation, and graph are reconciled. Stage 3E
+reset-owned candle hardening is next but remains unapproved; Stage 3F and
+negative-maker/rebate production behavior remain separately gated. Do not
+execute a tool or turn this work into a parallel operator CLI implementation.
 
 ### Cancelled-Parent Move Follow-up Checklist
 

@@ -68,7 +68,9 @@ source digests are recorded in
 [`tool_capabilities.schema.json`](tool_capabilities.schema.json) contract.
 The regression suite requires exact agreement between that manifest and the
 tracked Python inventory, so a source change requires explicit capability/debt
-review.
+review. Stage 3D hardens both authenticated fee candidates: imports are inert,
+scope disclosure precedes authenticated-client construction, output is
+allowlisted, and only public adapter methods are used.
 
 `audit_order_lifecycle.py` requires one client or exchange identifier, prints
 its sanitized database and query scope before connecting, and performs one
@@ -82,11 +84,37 @@ it is tracked. Example, after separate operator authorization:
 
 This metadata is source governance only. It does not import a tool, inspect a
 runtime target, isolate credentials, sandbox execution, or grant operator
-authorization. The audit enforces its own disclosure/read-only boundary; the
-remaining fee and candle candidates are not thereby hardened. Later work
-remains separately gated in
+authorization. The lifecycle audit and both fee diagnostics enforce their own
+disclosure/read-only boundaries; candle and final-contract work remains
+separately gated in
 [`OPERATOR_TOOLBOX_SAFETY.md`](../genai_data/design_specs/OPERATOR_TOOLBOX_SAFETY.md).
 Presence in this directory still grants no execution authority.
+
+The fee tools intentionally answer different questions. After separate
+operator authorization, inspect the current configured schedules with exactly
+one synchronous two-request `FeeManager` refresh:
+
+```bash
+./.venv/bin/python3.14 -m genai_tools.check_live_fee_tier \
+  --spot-product-id <configured_spot_product_id> \
+  --future-product-id <configured_future_product_id>
+```
+
+Audit actual fills and commission for one historical exchange order with full
+bounded pagination:
+
+```bash
+./.venv/bin/python3.14 -m genai_tools.lookup_order_fees \
+  --exchange-order-id <order_id> \
+  --expected-product-id <product_id> \
+  --expected-client-order-id <client_order_id>
+```
+
+The client-order assertion is optional and is never used as an exchange lookup
+key. Both commands write the sanitized request scope to stderr before creating
+the REST client and emit one allowlisted JSON report on stdout. Exit status 0
+means complete evidence, 1 means incomplete/conflicting/REST evidence, and 2
+means invalid invocation or configuration. Neither command repairs state.
 
 Retain current, reusable tool guidance only. Living navigation is
 [genai_data/README.md](../genai_data/README.md); investigation policy is

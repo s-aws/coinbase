@@ -106,9 +106,6 @@ RETIRED_STAGE_3C_PATHS = (
 )
 
 EXPECTED_CAPABILITY_PATHS = {
-    "background_thread": {
-        "genai_tools/check_live_fee_tier.py",
-    },
     "coinbase_authenticated_rest_read": {
         "genai_tools/backfill_candles.py",
         "genai_tools/check_live_fee_tier.py",
@@ -126,33 +123,11 @@ EXPECTED_CAPABILITY_PATHS = {
 }
 
 EXPECTED_DEBT_PATHS = {
-    "claimed_fallback_missing": {
-        "genai_tools/lookup_order_fees.py",
-    },
-    "fixed_product_target": {
-        "genai_tools/check_live_fee_tier.py",
-    },
     "implicit_database_client": {
         "genai_tools/backfill_candles.py",
     },
-    "import_time_authenticated_client": {
-        "genai_tools/check_live_fee_tier.py",
-        "genai_tools/lookup_order_fees.py",
-    },
-    "import_time_runtime_settings": {
-        "genai_tools/check_live_fee_tier.py",
-        "genai_tools/lookup_order_fees.py",
-    },
-    "private_adapter_access": {
-        "genai_tools/lookup_order_fees.py",
-    },
-    "raw_payload_output": {
-        "genai_tools/check_live_fee_tier.py",
-        "genai_tools/lookup_order_fees.py",
-    },
     "sys_path_mutation": {
         "genai_tools/backfill_candles.py",
-        "genai_tools/check_live_fee_tier.py",
     },
 }
 
@@ -386,6 +361,56 @@ def test_stage_3c_lifecycle_audit_has_hardened_static_contract() -> None:
     )
 
 
+def test_stage_3d_fee_diagnostics_have_hardened_static_contract() -> None:
+    records = {
+        record["path"]: record
+        for record in _manifest_tools()
+        if record["path"]
+        in {
+            "genai_tools/check_live_fee_tier.py",
+            "genai_tools/lookup_order_fees.py",
+        }
+    }
+    assert set(records) == {
+        "genai_tools/check_live_fee_tier.py",
+        "genai_tools/lookup_order_fees.py",
+    }
+
+    for path, record in records.items():
+        module_call_names = {
+            _call_name(call) for call in _module_scope_calls(_tool_tree(path))
+        }
+        assert record["runtime_scope_disclosure"] == "enforced"
+        assert record["execution_authority"] == "not_granted"
+        assert record["capabilities"] == ["coinbase_authenticated_rest_read"]
+        assert record["observable_debt"] == []
+        assert record["supported_callers"] == []
+        assert "load_runtime_settings" not in module_call_names
+        assert "build_rest_client" not in module_call_names
+        assert "sys.path.insert" not in module_call_names
+
+    schedule_source = _tool_source("genai_tools/check_live_fee_tier.py")
+    schedule_calls = {
+        _call_name(node)
+        for node in ast.walk(_tool_tree("genai_tools/check_live_fee_tier.py"))
+        if isinstance(node, ast.Call)
+    }
+    assert '"--spot-product-id"' in schedule_source
+    assert '"--future-product-id"' in schedule_source
+    assert "manager.refresh_now" in schedule_calls
+    assert "manager.start" not in schedule_calls
+    assert "manager.start_periodic_refresh" not in schedule_calls
+
+    order_source = _tool_source("genai_tools/lookup_order_fees.py")
+    assert '"--exchange-order-id"' in order_source
+    assert '"--expected-product-id"' in order_source
+    assert '"--expected-client-order-id"' in order_source
+    assert "._client" not in order_source
+    assert "float(" not in order_source
+    assert "_FILL_PAGE_SIZE = 100" in order_source
+    assert "_FILL_PAGE_CEILING = 1_000" in order_source
+
+
 def test_stage_3_observable_capability_and_debt_baseline_is_frozen() -> None:
     assert _manifest_paths_by_value("capabilities") == EXPECTED_CAPABILITY_PATHS
     assert _manifest_paths_by_value("observable_debt") == EXPECTED_DEBT_PATHS
@@ -406,12 +431,14 @@ def test_stage_3_observable_capability_and_debt_baseline_is_frozen() -> None:
             import_time_clients.add(path)
 
     assert module_path_mutators == EXPECTED_DEBT_PATHS["sys_path_mutation"]
-    assert import_time_settings == EXPECTED_DEBT_PATHS[
-        "import_time_runtime_settings"
-    ]
-    assert import_time_clients == EXPECTED_DEBT_PATHS[
-        "import_time_authenticated_client"
-    ]
+    assert import_time_settings == EXPECTED_DEBT_PATHS.get(
+        "import_time_runtime_settings",
+        set(),
+    )
+    assert import_time_clients == EXPECTED_DEBT_PATHS.get(
+        "import_time_authenticated_client",
+        set(),
+    )
 
 
 def test_stage_3_only_backfill_declares_database_mutation_and_reset_calls_it() -> None:

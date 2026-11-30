@@ -127,7 +127,6 @@
           "uniqueItems": true,
           "items": {
             "enum": [
-              "background_thread",
               "coinbase_authenticated_rest_read",
               "postgres_ddl",
               "postgres_read",
@@ -141,13 +140,7 @@
           "uniqueItems": true,
           "items": {
             "enum": [
-              "claimed_fallback_missing",
-              "fixed_product_target",
               "implicit_database_client",
-              "import_time_authenticated_client",
-              "import_time_runtime_settings",
-              "private_adapter_access",
-              "raw_payload_output",
               "sys_path_mutation"
             ]
           }

@@ -128,7 +128,12 @@ Examples include:
   known mutation/credential-output signatures; fake-cursor lifecycle-audit
   coverage freezes mandatory targeting, disclosure-before-connection,
   canonical exchange mapping, nonrecursive flat-lineage handling, evidence
-  classes, allowlisted output, and optional market-context behavior
+  classes, allowlisted output, and optional market-context behavior;
+  Stage 3D fake-client fee-diagnostic coverage freezes explicit product/order
+  targets, disclosure before authenticated-client construction, exactly two
+  synchronous schedule reads without a worker, bounded complete fill
+  pagination, stable order evidence, Decimal aggregation, identifier
+  assertions, allowlisted output, sanitized failures, and fallback rejection
 
 ### E2E
 Top-level user-message and workflow tests.

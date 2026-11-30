@@ -7,11 +7,12 @@
   Stage 2 retirement of the corrected 32-file unsupported-tool boundary, plus
   the Stage 3A static capability/debt contract, Stage 3B reduction from ten
   retained candidates to seven, and Stage 3C consolidation of four overlapping
-  PostgreSQL probes into one hardened lifecycle audit.
+  PostgreSQL probes into one hardened lifecycle audit, and Stage 3D hardening
+  of the two authenticated fee diagnostics.
 - Approval: the operator approved each separately reviewed Stage 1, Stage 2,
-  Stage 3A, Stage 3B, and Stage 3C implementation boundary on 2026-11-29.
-- Later Stage 3 fee, candle, and final-contract hardening remains separately
-  gated.
+  Stage 3A, Stage 3B, and Stage 3C implementation boundary on 2026-11-29 and
+  approved Stage 3D on 2026-11-30.
+- Later candle and final-contract hardening remains separately gated.
 
 This specification records the reviewed safety boundary for tracked source in
 `genai_tools/`. Current source and tests remain the evidence for implemented
@@ -485,16 +486,114 @@ tools to two; remaining fee and candle debt stays separately gated.
    check, and repository-graph build/check pass.
 8. The task is committed once with a single-line summary and is not pushed.
 
+## Stage 3D: Approved Authenticated Fee Diagnostics
+
+The two retained fee tools answer different questions and therefore remain
+separate one-shot modules:
+
+- `check_live_fee_tier.py` observes the current filtered Coinbase fee
+  schedules used by the production `FeeManager`. It requires one configured
+  SPOT product and one configured FUTURE product as quote contexts, performs
+  exactly one synchronous public `refresh_now()` call, and therefore issues
+  exactly the canonical SPOT/CBE and FUTURE/EXPIRING/FCM transaction-summary
+  reads. It never starts the periodic fee thread. The report contains only an
+  allowlist of fee-tier/range fields, public immutable snapshots, public
+  maker/taker quotes, and the selected future's fixed per-contract constant.
+  A request failure, malformed response, or fallback schedule is incomplete
+  evidence and returns nonzero.
+- `lookup_order_fees.py` audits actual historical fill evidence for exactly one
+  exchange-assigned `order_id` and required expected product. An optional
+  expected `client_order_id` is an assertion only and is never sent as an
+  exchange lookup key. The tool reads Get Order, exhausts public List Fills
+  pagination with bounded page/cursor/duplicate checks, then reads Get Order
+  again. Any identity conflict, changed order signature, missing/repeated
+  cursor, conflicting duplicate, incomplete exact count/size/commission, or
+  terminal settlement/hold contradiction fails closed.
+
+Both modules are inert on import. Runtime settings and the authenticated public
+adapter are constructed only inside `main()`, after required arguments are
+validated and a sanitized read-only scope is printed. Output is allowlisted
+JSON; account totals, raw orders/fills, credentials, and exception messages are
+excluded. Expected validation/configuration failures return status 2 and
+evidence/REST failures return status 1. Successful complete evidence returns
+status 0.
+
+Historical fill price, size, commission, and commission-component aggregation
+uses `Decimal`. Decimal equality is numeric rather than formatting-sensitive.
+The tool does not calculate generic notional or basis-point fees because that
+would misrepresent product-specific futures semantics. An average-price
+difference remains a visible warning because Coinbase may round its cumulative
+field. Identical duplicate `entry_id` rows are ignored with a warning;
+conflicting evidence under one `entry_id` is rejected.
+
+This stage observes negative actual commission without reinterpreting it and
+does not modify production fee acceptance. Coinbase's possible negative maker
+rate/rebate behavior conflicts with the current `FeeManager` non-negative
+parser and requires a separate profitability-model review.
+
+The capability manifest continues to grant no execution authority. Both fee
+tools retain only `coinbase_authenticated_rest_read`, move to enforced runtime
+scope disclosure, and carry no accepted observable debt. Vocabulary used only
+by their removed import-time, private-adapter, raw-output, fixed-target,
+missing-fallback, and background-thread debt is deleted from the schema.
+
+## Stage 3D Blast Radius
+
+- Runtime and supported entrypoints: no production caller or behavior changes;
+  both modules remain opt-in operator diagnostics.
+- Identifiers: `client_order_id` remains internal identity. Only an explicit
+  exchange `order_id` is used for Get Order/List Fills; the optional client ID
+  can only reject mismatched evidence.
+- Concurrency and locks: no production lock changes. The fee-schedule tool no
+  longer creates a periodic background thread and performs one synchronous
+  refresh.
+- Transactions and existing data: no database connection, schema, migration,
+  query, write, correction, or backfill.
+- Exchange state: authenticated reads only; no placement, edit, cancellation,
+  or other exchange mutation.
+- Failure, retry, recovery, and reconciliation: no runtime changes. The order
+  audit independently mirrors exact-fill evidence rules but cannot repair,
+  reconcile, or trigger strategy effects.
+- UI, API, CLI, and protocol: no supported application command or future CLI
+  is added. These remain repository modules with JSON stdout and scope stderr.
+- Deployment, bootstrap, reset, and candle backfill: unchanged.
+- Tests: fake clients cover request shape, pagination, exact arithmetic,
+  allowlists, disclosure ordering, identity assertions, evidence changes,
+  sanitized failures, fallback rejection, and negative observed commission.
+- External state: implementation and validation do not run either diagnostic,
+  contact Coinbase, open a live database, deploy, reset, or push Git history.
+
+## Stage 3D Acceptance Criteria
+
+1. Both modules are import-inert, require explicit targets, disclose sanitized
+   scope before client construction, and use only public adapter methods.
+2. Current-schedule inspection makes exactly two filtered requests through one
+   synchronous `FeeManager.refresh_now()` and starts no background worker.
+3. Historical-order inspection brackets bounded complete pagination with two
+   stable Get Order reads and uses only the exchange order ID for REST lookup.
+4. Output is field-allowlisted and exact numeric aggregation uses `Decimal`;
+   raw payloads, account totals, credentials, exception text, generic notional,
+   and generic basis-point calculations are absent.
+5. Incomplete, conflicting, fallback, or changed evidence returns nonzero and
+   cannot mutate exchange, database, runtime, or strategy state.
+6. The exact four-tool manifest validates; both fee records declare enforced
+   disclosure, authenticated REST read only, empty debt, matching digests, no
+   caller, and no execution authority.
+7. Fake-client coverage and static governance contracts pass in the complete
+   local non-external suite; changed Python compilation, diff check, and
+   repository-graph build/check also pass.
+8. The task is committed once with `Harden authenticated fee diagnostics` and
+   is not pushed.
+
 ## Separately Gated Later Work
 
-- Stage 3D: harden authenticated fee diagnostics with inert imports, public
-  adapter methods, complete pagination, allowlisted output, and explicit
-  exchange identifiers.
 - Stage 3E: harden reset-owned candle backfill without changing its
   best-effort reset semantics.
 - Stage 3F: replace remaining temporary debt allowances with the final
   reduced-debt contract and require sanitized pre-side-effect target disclosure
   across every retained side-effecting tool.
+- Review Coinbase negative maker-rate/rebate behavior against the production
+  profitability model before accepting or valuing negative schedules.
 - A future CLI or operator-console command path must cross the existing typed
   application boundary. This specification does not authorize one.
 
@@ -578,3 +677,26 @@ tools to two; remaining fee and candle debt stays separately gated.
   tools, database state, and exchange state remain unchanged. No operator tool,
   live database command, exchange command, deployment, reset, or Git push was
   executed.
+
+## Stage 3D Implementation Evidence
+
+- The exact four-entry manifest validates. Both fee records have matching
+  full-source digests, main guards, enforced scope disclosure, authenticated
+  REST-read capability only, empty debt, no supported caller, and no execution
+  authority; vocabulary exclusive to their removed debt is absent.
+- Twelve fake-client unit cases cover exact filtered schedule requests,
+  disclosure before client construction, fallback rejection, allowlisted
+  account output, two-page fill traversal, numeric Decimal equality, missing
+  and repeated cursors, conflicting duplicates, changing order evidence,
+  client-ID assertion-only behavior, negative observed commission, and
+  sanitized unexpected failures without contacting Coinbase.
+- The complete local non-external suite passes with 1,982 tests, 17 skipped,
+  and 11 external tests deselected. Changed-Python compilation and
+  `git diff --check` pass.
+- Repository-graph build/check reports 371 files, 8,717 symbols, 1,611 indexed
+  tests, and 207 semantic records with no parse findings, fatal errors, or
+  mismatches.
+- Production REST/FeeManager behavior, runtime, schema, data, UI, protocol,
+  deployment, bootstrap, reset, candle backfill, database state, and exchange
+  state remain unchanged. No operator tool, live database command, Coinbase
+  request, deployment, reset, or Git push was executed.

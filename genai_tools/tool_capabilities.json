@@ -52,44 +52,31 @@
     },
     {
       "path": "genai_tools/check_live_fee_tier.py",
-      "source_sha256": "623dd907e6ad56741ac622ab322fce91ac43e99dd1debb8940326efc6a9f8a6f",
+      "source_sha256": "84a901eba7ad843530c90e0fc3d5e826f8143b25ce6e8b75f12b7e0dc0a8fa4a",
       "review_state": "stage_3_candidate",
       "execution_authority": "not_granted",
       "entrypoint": "main",
       "target_scope": "coinbase_fee_tier_products",
-      "runtime_scope_disclosure": "not_enforced",
+      "runtime_scope_disclosure": "enforced",
       "supported_callers": [],
       "capabilities": [
-        "background_thread",
         "coinbase_authenticated_rest_read"
       ],
-      "observable_debt": [
-        "fixed_product_target",
-        "import_time_authenticated_client",
-        "import_time_runtime_settings",
-        "raw_payload_output",
-        "sys_path_mutation"
-      ]
+      "observable_debt": []
     },
     {
       "path": "genai_tools/lookup_order_fees.py",
-      "source_sha256": "467ee7608664656588fe9f5cdf3eaa60730c32ca76c79684a00f866d7c5b30e4",
+      "source_sha256": "697a02b908d57121e137fdd6c0c40f5c3b3aba3150cbb04090c3612f64053a31",
       "review_state": "stage_3_candidate",
       "execution_authority": "not_granted",
       "entrypoint": "main",
       "target_scope": "coinbase_exchange_order_fees",
-      "runtime_scope_disclosure": "not_enforced",
+      "runtime_scope_disclosure": "enforced",
       "supported_callers": [],
       "capabilities": [
         "coinbase_authenticated_rest_read"
       ],
-      "observable_debt": [
-        "claimed_fallback_missing",
-        "import_time_authenticated_client",
-        "import_time_runtime_settings",
-        "private_adapter_access",
-        "raw_payload_output"
-      ]
+      "observable_debt": []
     }
   ]
 }

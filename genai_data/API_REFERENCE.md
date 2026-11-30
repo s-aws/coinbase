@@ -79,8 +79,20 @@ The settlement-confirmed BIP/default fixed cost is `$0.12` per contract side;
 the legacy full-size BTI/ETI/SLC/XRL value remains `$0.27` per contract side
 pending independent reconciliation. This configuration change requires no
 database correction or backfill. Use
-`genai_tools/check_live_fee_tier.py` for a read-only live diagnostic of both
-filtered responses and the corresponding public FeeManager snapshots/quotes.
+`genai_tools.check_live_fee_tier` is the opt-in current-schedule diagnostic. It
+requires explicit configured SPOT and FUTURE product contexts, discloses scope,
+then performs one synchronous `FeeManager.refresh_now()` (exactly the two
+filtered reads) and emits allowlisted response fields plus public snapshots,
+maker/taker quotes, and the selected future's fixed cost. Any fallback schedule
+is incomplete evidence. It never starts the periodic fee thread.
+
+`genai_tools.lookup_order_fees` answers the separate historical question for
+one explicit exchange `order_id` and expected product. It brackets complete,
+bounded List Fills pagination with Get Order reads, asserts an optional expected
+`client_order_id` without using it as an exchange lookup key, aggregates exact
+size/price/commission evidence with `Decimal`, and fails nonzero on incomplete,
+changed, or conflicting evidence. Its output excludes raw payload/account
+fields and deliberately omits generic notional/basis-point calculations.
 
 `get_account_wallets()` reads one SDK accounts page and filters deleted
 accounts. It does not exhaust pagination in this checkout; do not treat its
@@ -97,6 +109,7 @@ wallet map as proof of complete account inventory.
 - `create_order(...)` (pass-through/flexible order configuration)
 - `list_orders(order_status=None, cursor=None)`
 - `get_order(order_id)`
+- `list_fills(order_id=None, product_id=None, start_date=None, end_date=None, cursor=None, limit=100)`
 - `cancel_order(client_order_id)`
 - `cancel_orders(order_ids)`
 - `limit_order_gtc(...)`
