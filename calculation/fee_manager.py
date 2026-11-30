@@ -50,7 +50,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-from calculation.formatter import safe_float
+from calculation.formatter import safe_finite_float, safe_float
 from core.enums import (
     ContractExpiryType,
     FeeScheduleSource,
@@ -657,7 +657,7 @@ class FeeManager:
         if not product_id:
             return
 
-        volume_24h_float = safe_float(volume_24h, default=0.0)
+        volume_24h_float = safe_finite_float(volume_24h, default=0.0)
         if volume_24h_float <= 0:
             return
 

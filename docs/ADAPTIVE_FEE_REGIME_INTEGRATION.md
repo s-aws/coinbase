@@ -1,12 +1,12 @@
 # Adaptive Fee Regime Integration
 
-Reconciled on 2026-10-09. Symbol references replace stale numeric line anchors.
+Reconciled on 2026-11-30. Symbol references replace stale numeric line anchors.
 
 | Source | Current integration |
 | --- | --- |
 | `calculation/fee_manager.py::FeeManager` | Separate SPOT/CBE and FUTURE/EXPIRING/FCM snapshots, maker/taker quotes, bounded volume/margin factors |
 | `configuration.py::Subscription` | Public ticker/heartbeat roles and one private user/futures-balance/heartbeat role |
-| `core/order_engine.py::OrderEngine.generate_process_event_worker` | Trading-product normalization and `update_volume_signal` ingestion |
+| `business/public_market_data.py::PublicMarketDataComponent._process_ticker_event` | Trading-product normalization and finite `update_volume_signal` ingestion |
 | `core/order_engine.py::OrderEngine.process_futures_balance_summary_event` | Margin-window signal ingestion |
 | `core/order_engine.py::OrderEngine.resolve_parent_target_movement` | Adaptive percentage-target multiplier; absolute targets remain absolute |
 | `calculation/profit_validator.py::ProfitValidator.validate_order_profitability` | Atomic product/post-only fee quote and round-trip profitability at submitted price |
@@ -19,6 +19,8 @@ to post-only intent. Fixed CDE per-side cost is separate and resolved through
 
 FeeManager uses an RLock; `update_margin_window_type` logs outside that lock.
 Shared instance injection preserves one fee source and one follow-up path.
+Boolean, malformed, overflowing, `NaN`, infinite, and non-positive volume
+updates are ignored, preserving the last-known-good EWMA signal.
 
 Relevant checked-in tests include `tests/unit/test_fee_regime_adaptation.py`,
 `tests/integration/test_adaptive_follow_up_spacing_integration.py`, and

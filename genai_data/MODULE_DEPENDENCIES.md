@@ -234,6 +234,13 @@ without either execution importing a market-data owner or market data
 importing execution. No reverse edge, cycle, broad constructor capability, or
 reflection debt is added; item 6 remains empty.
 
+The separately approved public-ticker numeric-admission amendment keeps that
+direction unchanged. `calculation.formatter.safe_finite_float` is a domain
+helper consumed by the market-data owner, execution bridge, and fee policy;
+it adds no market-data-to-execution import. Field admission remains owned by
+`PublicMarketDataComponent`, while the bridge and fee manager defend their
+existing direct compatibility boundaries without adding a capability.
+
 These directions describe the target modular monolith. Reverse-edge debt uses
 exact entries rather than broad package exemptions. Items 4 through 8 have
 retired their forbidden edges and retain empty groups in the machine contract
@@ -301,4 +308,4 @@ When a boundary changes:
 
 ---
 
-Last reconciled with checkout: 2026-11-29
+Last reconciled with checkout: 2026-11-30

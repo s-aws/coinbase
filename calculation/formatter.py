@@ -1,5 +1,6 @@
 """Calculation utilities - Formatting and quantization functions."""
 
+import math
 from typing import Any, Optional, Union, overload
 from core.enums import RoundingDirection
 
@@ -47,6 +48,38 @@ def safe_float(
         return float(value)
     except (TypeError, ValueError):
         return default
+
+
+@overload
+def safe_finite_float(value: Any) -> float: ...
+
+
+@overload
+def safe_finite_float(value: Any, default: float) -> float: ...
+
+
+@overload
+def safe_finite_float(value: Any, default: None) -> Optional[float]: ...
+
+
+def safe_finite_float(
+    value: Any,
+    default: Union[float, None] = 0.0,
+) -> Optional[float]:
+    """Convert one numeric value without admitting booleans or infinities.
+
+    This deliberately does not change :func:`safe_float`, whose tolerant
+    behavior is used by legacy policy hydration. Market-data boundaries use
+    this stricter helper when ``NaN`` or infinity would poison mutable state.
+    """
+
+    if isinstance(value, bool) or value in (None, ""):
+        return default
+    try:
+        candidate = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return candidate if math.isfinite(candidate) else default
 
 
 def format_based_on_reference(value_to_format: float, reference_float: str) -> str:

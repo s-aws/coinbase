@@ -10,6 +10,7 @@ Authenticated user events and execution lifecycle remain owned by
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 import json
@@ -32,7 +33,7 @@ from business.public_feed_health import (
     PublicFeedObservation,
 )
 from business.public_event_correlator import CrossReplicaEventCorrelator
-from calculation.formatter import safe_float
+from calculation.formatter import safe_finite_float
 from core.enums import (
     ChannelType,
     MarketContinuityCause,
@@ -48,6 +49,12 @@ from logging_service import get_logger
 _COINBASE_MESSAGE_TIMESTAMP_KEY = "_coinbase_message_timestamp"
 _MARKET_CONTINUITY_BOUNDARY_KEY = "_market_continuity_boundary"
 _TICKER_RECEIVED_MONOTONIC_KEY = "_ticker_received_monotonic"
+_TICKER_NUMERIC_FIELDS = (
+    "price",
+    "best_bid",
+    "best_ask",
+    "volume_24_h",
+)
 _PRIVATE_CHANNELS = frozenset({
     ChannelType.USER.value,
     ChannelType.FUTURES_BALANCE_SUMMARY.value,
@@ -55,6 +62,18 @@ _PRIVATE_CHANNELS = frozenset({
 
 
 logger = get_logger("PublicMarketDataComponent")
+
+
+@dataclass(frozen=True, slots=True)
+class _AdmittedTicker:
+    """One ticker plus the finite numeric values admitted for side effects."""
+
+    payload: Dict[str, Any]
+    price: float
+    best_bid: float
+    best_ask: float
+    volume_24_h: float
+    invalid_fields: tuple[str, ...]
 
 
 class PublicMarketDataComponent:
@@ -126,6 +145,11 @@ class PublicMarketDataComponent:
 
         self.ticker: Dict[str, dict] = {}
         self.ticker_lock = threading.RLock()
+        self._ticker_numeric_diagnostics_lock = threading.Lock()
+        self._invalid_ticker_numeric_field_counts = {
+            field: 0 for field in _TICKER_NUMERIC_FIELDS
+        }
+        self._warned_invalid_ticker_numeric_fields: set[str] = set()
         self.event_queue = {
             channel: Queue(maxsize=self.queue_maxsize)
             for channel in self.public_channels
@@ -679,6 +703,77 @@ class PublicMarketDataComponent:
 
         return worker
 
+    @staticmethod
+    def _admit_ticker_numeric_fields(
+        ticker: Dict[str, Any],
+    ) -> _AdmittedTicker:
+        """Replace only unusable consumed fields with the zero sentinel.
+
+        Missing fields retain the established unavailable-field behavior.
+        Present malformed, overflowing, non-finite, Boolean, or negative
+        values are observable validation failures and are sanitized on a copy
+        before any strategy, presentation, or mutable-state consumer sees
+        them.
+        """
+
+        parsed_values: Dict[str, float] = {}
+        invalid_fields = []
+        for field in _TICKER_NUMERIC_FIELDS:
+            parsed = safe_finite_float(ticker.get(field), default=None)
+            if parsed is None or parsed < 0:
+                parsed = 0.0
+                if field in ticker:
+                    invalid_fields.append(field)
+            parsed_values[field] = parsed
+
+        payload = ticker
+        if invalid_fields:
+            payload = dict(ticker)
+            for field in invalid_fields:
+                payload[field] = 0.0
+
+        return _AdmittedTicker(
+            payload=payload,
+            price=parsed_values["price"],
+            best_bid=parsed_values["best_bid"],
+            best_ask=parsed_values["best_ask"],
+            volume_24_h=parsed_values["volume_24_h"],
+            invalid_fields=tuple(invalid_fields),
+        )
+
+    def _record_invalid_ticker_numeric_fields(
+        self,
+        product_id: Any,
+        invalid_fields: tuple[str, ...],
+    ) -> None:
+        """Count invalid evidence and warn once per fixed consumed field."""
+
+        if not invalid_fields:
+            return
+        with self._ticker_numeric_diagnostics_lock:
+            newly_observed = []
+            for field in invalid_fields:
+                self._invalid_ticker_numeric_field_counts[field] += 1
+                if field not in self._warned_invalid_ticker_numeric_fields:
+                    self._warned_invalid_ticker_numeric_fields.add(field)
+                    newly_observed.append(field)
+
+        if not newly_observed:
+            return
+        try:
+            self.log_message(
+                "warning",
+                self.build_event_log_payload(
+                    "ticker_numeric_fields_sanitized",
+                    product_id=product_id,
+                    fields=newly_observed,
+                    replacement=0.0,
+                ),
+            )
+        except Exception:
+            # Diagnostics cannot reject already ordered market evidence.
+            pass
+
     def _process_ticker_event(self, event: Dict[str, Any]) -> None:
         """Preserve the established serialized ticker side-effect order."""
 
@@ -708,7 +803,13 @@ class PublicMarketDataComponent:
                 ),
             )
             for ticker in event["tickers"]:
-                product_id = ticker.get("product_id")
+                admitted_ticker = self._admit_ticker_numeric_fields(ticker)
+                ticker_payload = admitted_ticker.payload
+                product_id = ticker_payload.get("product_id")
+                self._record_invalid_ticker_numeric_fields(
+                    product_id,
+                    admitted_ticker.invalid_fields,
+                )
                 trading_product_id = (
                     self._trading_product_resolver(product_id)
                     if product_id
@@ -718,7 +819,7 @@ class PublicMarketDataComponent:
                 if product_id:
                     disposition = self._strategy_sink.publish_ticker_update(
                         product_id,
-                        ticker,
+                        ticker_payload,
                         event_time=message_timestamp,
                     )
                     if disposition == (
@@ -726,18 +827,20 @@ class PublicMarketDataComponent:
                     ):
                         continue
 
-                self.ticker[ticker["product_id"]] = ticker
+                self.ticker[ticker_payload["product_id"]] = ticker_payload
 
-                price = float(ticker.get("price", 0))
+                price = admitted_ticker.price
                 if price > 0 and product_id:
                     self._projection_sink.publish_ticker(
                         product_id,
                         price,
-                        cb_time=(message_timestamp or ticker.get("time")),
+                        cb_time=(
+                            message_timestamp or ticker_payload.get("time")
+                        ),
                     )
 
-                best_bid = float(ticker.get("best_bid", 0))
-                best_ask = float(ticker.get("best_ask", 0))
+                best_bid = admitted_ticker.best_bid
+                best_ask = admitted_ticker.best_ask
                 if best_bid > 0 and best_ask > 0 and product_id:
                     self._projection_sink.record_spread(
                         product_id,
@@ -760,16 +863,13 @@ class PublicMarketDataComponent:
                 if trading_product_id:
                     self._volume_signal_writer(
                         trading_product_id,
-                        safe_float(
-                            ticker.get("volume_24_h"),
-                            default=0.0,
-                        ),
+                        admitted_ticker.volume_24_h,
                     )
 
                 if product_id:
                     self._strategy_sink.process_due_anchor_repricing(
                         product_id,
-                        ticker,
+                        ticker_payload,
                         event_time=message_timestamp,
                         received_monotonic=ticker_received_monotonic,
                     )
@@ -1024,6 +1124,10 @@ class PublicMarketDataComponent:
                 if pending_boundary is not None
                 else None
             )
+        with self._ticker_numeric_diagnostics_lock:
+            invalid_numeric_field_counts = dict(
+                self._invalid_ticker_numeric_field_counts
+            )
         return {
             "started": started,
             "stopping": stopping,
@@ -1039,4 +1143,10 @@ class PublicMarketDataComponent:
             "deduplication": deduplication_health,
             "replica_health": replica_health,
             "continuity": continuity_health,
+            "ticker_numeric_admission": {
+                "invalid_field_counts": invalid_numeric_field_counts,
+                "invalid_field_total": sum(
+                    invalid_numeric_field_counts.values()
+                ),
+            },
         }

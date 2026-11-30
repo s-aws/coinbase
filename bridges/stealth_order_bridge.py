@@ -57,7 +57,7 @@ from core.runtime_controller import (
     EngineNotAdmittingError,
     get_runtime_controller,
 )
-from calculation.formatter import safe_float
+from calculation.formatter import safe_finite_float, safe_float
 from logging_service import get_logger
 
 
@@ -1512,14 +1512,28 @@ class StealthOrderBridge:
         ) or StealthOrderManager._parse_runtime_datetime(
             ticker_data.get("time")
         ) or datetime.utcnow()
+        price = max(
+            safe_finite_float(ticker_data.get("price"), 0.0),
+            0.0,
+        )
+        bid = max(
+            safe_finite_float(ticker_data.get("best_bid"), 0.0),
+            0.0,
+        )
+        ask = max(
+            safe_finite_float(ticker_data.get("best_ask"), 0.0),
+            0.0,
+        )
+        volume_24_h = max(
+            safe_finite_float(ticker_data.get("volume_24_h"), 0.0),
+            0.0,
+        )
         return {
             "product_id": trading_product_id,
-            "price": safe_float(ticker_data.get("price"), 0),
-            "bid": safe_float(ticker_data.get("best_bid"), 0),
-            "ask": safe_float(ticker_data.get("best_ask"), 0),
-            "volume_1m": (
-                safe_float(ticker_data.get("volume_24_h"), 0) / 1440
-            ),
+            "price": price,
+            "bid": bid,
+            "ask": ask,
+            "volume_1m": volume_24_h / 1440,
             "time": normalized_event_time,
             "source": "ticker",
         }

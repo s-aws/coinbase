@@ -1430,6 +1430,35 @@ def test_websocket_market_publication_preserves_every_event_in_order() -> None:
     scheduler.stop()
 
 
+def test_websocket_market_publication_sanitizes_unusable_numeric_fields() -> None:
+    manager = FakeStealthManager()
+    bridge, scheduler = _new_bridge(manager)
+
+    bridge.publish_ticker_update(
+        "CONTRACT-A",
+        {
+            "price": "Infinity",
+            "best_bid": "NaN",
+            "best_ask": -1,
+            "volume_24_h": True,
+        },
+    )
+
+    event = scheduler.run_due().market_events[0]
+    assert event.payload["product_id"] == "CONTRACT-A"
+    assert {
+        "price": 0.0,
+        "bid": 0.0,
+        "ask": 0.0,
+        "volume_1m": 0.0,
+    } == {
+        field: event.payload[field]
+        for field in ("price", "bid", "ask", "volume_1m")
+    }
+    assert event.payload["source"] == "ticker"
+    scheduler.stop()
+
+
 @pytest.mark.parametrize(
     ("disposition", "expected_anchor_calls"),
     (

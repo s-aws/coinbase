@@ -10,7 +10,11 @@ import pytest
 
 import business.public_market_data as public_market_data_module
 from business.public_market_data import PublicMarketDataComponent
-from core.enums import MarketContinuityCause, PublicFeedReplicaPhase
+from core.enums import (
+    MarketContinuityCause,
+    PublicFeedReplicaPhase,
+    TickerPublicationDisposition,
+)
 
 
 pytestmark = pytest.mark.regression
@@ -174,10 +178,214 @@ def test_metrics_and_health_are_detached_component_reads() -> None:
         "observation_failure_count": 0,
         "pending_boundary": None,
     }
+    assert health["ticker_numeric_admission"] == {
+        "invalid_field_counts": {
+            "price": 0,
+            "best_bid": 0,
+            "best_ask": 0,
+            "volume_24_h": 0,
+        },
+        "invalid_field_total": 0,
+    }
     assert [
         replica["replica_id"]
         for replica in health["replica_health"]["replicas"]
     ] == [0, 1, 2]
+
+
+def test_ticker_numeric_admission_preserves_valid_price_and_sanitizes_optional_fields(
+    monkeypatch,
+) -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+    component._strategy_sink.publish_ticker_update.return_value = (
+        TickerPublicationDisposition.ACCEPTED
+    )
+    monkeypatch.setattr(public_market_data_module, "monotonic", lambda: 4.5)
+    ticker = {
+        "product_id": "BTC-USDC",
+        "price": "100.25",
+        "best_bid": "Infinity",
+        "best_ask": "not-a-number",
+        "volume_24_h": True,
+    }
+
+    component._process_ticker_event({"type": "update", "tickers": [ticker]})
+
+    sanitized = (
+        component._strategy_sink.publish_ticker_update.call_args.args[1]
+    )
+    assert sanitized == {
+        "product_id": "BTC-USDC",
+        "price": "100.25",
+        "best_bid": 0.0,
+        "best_ask": 0.0,
+        "volume_24_h": 0.0,
+    }
+    assert sanitized == component.snapshot_latest_tickers()["BTC-USDC"]
+    component._strategy_sink.process_due_anchor_repricing.assert_called_once_with(
+        "BTC-USDC",
+        sanitized,
+        event_time=None,
+        received_monotonic=4.5,
+    )
+    component._projection_sink.publish_ticker.assert_called_once_with(
+        "BTC-USDC",
+        100.25,
+        cb_time=None,
+    )
+    component._projection_sink.record_spread.assert_not_called()
+    component._market_tick_recorder.record.assert_called_once_with(
+        product_id="BTC-USDC",
+        price=100.25,
+        best_bid=None,
+        best_ask=None,
+    )
+    component._market_metrics_tracker.record.assert_called_once_with(
+        product_id="BTC-USDC",
+        price=100.25,
+    )
+    component._volume_signal_writer.assert_called_once_with("BTC-USDC", 0.0)
+    component._strategy_sink.publish_market_continuity_boundary.assert_not_called()
+    assert component.snapshot_health()["ticker_numeric_admission"] == {
+        "invalid_field_counts": {
+            "price": 0,
+            "best_bid": 1,
+            "best_ask": 1,
+            "volume_24_h": 1,
+        },
+        "invalid_field_total": 3,
+    }
+    warning_calls = [
+        call
+        for call in component.log_message.call_args_list
+        if call.args[0] == "warning"
+    ]
+    assert len(warning_calls) == 1
+    assert warning_calls[0].args[1]["fields"] == [
+        "best_bid",
+        "best_ask",
+        "volume_24_h",
+    ]
+
+
+def test_ticker_numeric_diagnostics_count_repeats_but_warn_once() -> None:
+    component = _component()
+    component.log_message = Mock(
+        name="log_message",
+        side_effect=RuntimeError("diagnostic sink unavailable"),
+    )
+
+    component._record_invalid_ticker_numeric_fields(
+        "BTC-USDC",
+        ("price", "best_bid"),
+    )
+    component._record_invalid_ticker_numeric_fields(
+        "BTC-USDC",
+        ("price",),
+    )
+
+    assert component.log_message.call_count == 1
+    assert component.snapshot_health()["ticker_numeric_admission"] == {
+        "invalid_field_counts": {
+            "price": 2,
+            "best_bid": 1,
+            "best_ask": 0,
+            "volume_24_h": 0,
+        },
+        "invalid_field_total": 3,
+    }
+
+
+def test_invalid_price_becomes_unknown_without_discarding_valid_quote_evidence(
+    monkeypatch,
+) -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+    component._strategy_sink.publish_ticker_update.return_value = (
+        TickerPublicationDisposition.ACCEPTED
+    )
+    monkeypatch.setattr(public_market_data_module, "monotonic", lambda: 8.0)
+
+    component._process_ticker_event({
+        "type": "update",
+        "tickers": [{
+            "product_id": "BTC-USDC",
+            "price": "1e999",
+            "best_bid": "99",
+            "best_ask": "101",
+            "volume_24_h": "1440",
+        }],
+    })
+
+    sanitized = (
+        component._strategy_sink.publish_ticker_update.call_args.args[1]
+    )
+    assert sanitized["price"] == 0.0
+    component._projection_sink.publish_ticker.assert_not_called()
+    component._projection_sink.record_spread.assert_called_once_with(
+        "BTC-USDC",
+        99.0,
+        101.0,
+    )
+    component._market_tick_recorder.record.assert_not_called()
+    component._market_metrics_tracker.record.assert_not_called()
+    component._volume_signal_writer.assert_called_once_with(
+        "BTC-USDC",
+        1440.0,
+    )
+    component._strategy_sink.process_due_anchor_repricing.assert_called_once_with(
+        "BTC-USDC",
+        sanitized,
+        event_time=None,
+        received_monotonic=8.0,
+    )
+    component._strategy_sink.publish_market_continuity_boundary.assert_not_called()
+
+
+def test_ticker_worker_continues_after_malformed_numeric_evidence() -> None:
+    component = _component()
+    component._worker_queue_poll_seconds = 0.01
+    component.log_message = Mock(name="log_message")
+    component._strategy_sink.publish_ticker_update.return_value = (
+        TickerPublicationDisposition.ACCEPTED
+    )
+
+    def stop_after_valid_ticker(product_id, *_args, **_kwargs):
+        if product_id == "ETH-USD":
+            component._shutdown_event.set()
+
+    component._strategy_sink.process_due_anchor_repricing.side_effect = (
+        stop_after_valid_ticker
+    )
+    component.event_queue["ticker"].put_nowait({
+        "type": "update",
+        "tickers": [{
+            "product_id": "BTC-USDC",
+            "price": "not-a-number",
+            "best_bid": "NaN",
+            "best_ask": "Infinity",
+            "volume_24_h": 10**400,
+        }],
+    })
+    component.event_queue["ticker"].put_nowait({
+        "type": "update",
+        "tickers": [{
+            "product_id": "ETH-USD",
+            "price": "200",
+            "best_bid": "199",
+            "best_ask": "201",
+            "volume_24_h": "2880",
+        }],
+    })
+
+    component.generate_process_event_worker("ticker")()
+
+    published = component._strategy_sink.publish_ticker_update.call_args_list
+    assert [call.args[0] for call in published] == ["BTC-USDC", "ETH-USD"]
+    assert published[0].args[1]["price"] == 0.0
+    assert published[1].args[1]["price"] == "200"
+    assert component.event_queue["ticker"].unfinished_tasks == 0
 
 
 def test_replica_gap_observation_does_not_change_ticker_admission() -> None:

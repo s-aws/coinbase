@@ -62,6 +62,7 @@ This is a multithreaded Coinbase trading engine with:
   prototype browser consumers.
 - Instance-owned finite-only market metrics, bounded best-effort `market_tick`
   persistence with unconstrained numeric prices and isolated legacy migration,
+  field-level finite public-ticker admission before strategy/presentation,
   bounded 250 ms redundant-public-event correlation, and passive
   fixed-size public-replica generation/sequence/heartbeat health, with
   authenticated `market_candle_1m` candle backfill retained for future

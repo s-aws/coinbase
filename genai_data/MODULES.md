@@ -371,6 +371,8 @@ Responsibilities:
 - stealth persistence reconciliation loop (~30s), discovering durable active
   IDs through the manager-owned query rather than a raw-client reach-through
 - market data forwarding at the front of ticker handling
+- finite nonnegative ticker snapshot normalization for direct and compatibility
+  callers, using zero as unavailable without admitting `NaN` or infinity
 - UTC-normalized Coinbase ticker event-time preservation with host-time fallback
 - ingress-monotonic anchor eligibility retained through ticker queue recovery
 - anchor deadline handoff to the next live ticker, with generation claims before
@@ -486,7 +488,8 @@ latter subsystem and cancel/re-entry distance policy are absent here.
 - `business/public_market_data.py`: instance-owned public connection fan-out,
   parsing, short-window cross-replica correlation, bounded ingress/recovery,
   aggregate blind-interval detection, typed continuity handoff, latest ticker
-  state, ordered strategy/projection effects, telemetry, metrics, and lifecycle
+  state, field-level finite numeric admission before ordered strategy/projection
+  effects, telemetry, metrics, fixed diagnostic counters, and lifecycle
 - `business/public_event_correlator.py`: lock-protected, 250 ms
   channel-plus-payload occurrence cohorts keyed by connection generation;
   bounded and fail-open with detached diagnostic counters
@@ -513,7 +516,9 @@ latter subsystem and cancel/re-entry distance policy are absent here.
 ## `calculation/` (Pure or Mostly-Pure Calculation Helpers)
 
 - `calculation/resolver.py`: normalize product type, resolve sizes/sides/counters.
-- `calculation/formatter.py`: `safe_float`, increment quantization/formatting.
+- `calculation/formatter.py`: legacy-tolerant `safe_float`, additive
+  Boolean/non-finite/overflow-rejecting `safe_finite_float`, and increment
+  quantization/formatting.
 - `calculation/size_validation.py`: size quantize + minimum checks.
 - `calculation/profit_validator.py`: profitability checks with product-type and fee context.
 - `calculation/fee_manager.py`: owns separate immutable SPOT/CBE and
@@ -521,7 +526,8 @@ latter subsystem and cancel/re-entry distance policy are absent here.
   maker selection only for `post_only=True`, taker selection otherwise, and
   adaptive regime multipliers that cannot discount the selected exchange rate.
   Explicit product-type hints and canonical product-id resolution select the
-  same schedule and multiplier within each quote.
+  same schedule and multiplier within each quote. Non-finite volume updates
+  are ignored so they cannot replace last-known-good EWMA state.
 - `calculation/price_camouflage.py`: deterministic round-number price nudging.
 
 ## `database/` (Schema and SQL Helpers)

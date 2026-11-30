@@ -126,6 +126,22 @@ exact positive per-product counts proven by local discard. An
 monotonic duration but never a missing-event count.
 `PUBLIC_FEED_CONTINUITY_OBSERVER_FAILURE` is an unknown-count fail-closed cause.
 
+## Public Ticker Numeric Admission
+
+The public component retains the Coinbase ticker dictionary shape but admits
+only finite consumed numeric evidence before strategy publication. `price`,
+`best_bid`, and `best_ask` use `0.0` as the existing unavailable sentinel when
+a present value is Boolean, malformed, overflowing, non-finite, or negative.
+`volume_24_h` follows the same finite nonnegative rule. Missing fields remain
+unavailable without being classified as malformed.
+
+This is field-level evidence, not a `MarketContinuityBoundary`: the ordered
+sanitized ticker lets price and spread evaluators reset only the continuous
+condition whose required field is unavailable while retaining valid sibling
+evidence. The raw event remains the deduplication and queue-recovery identity.
+Fixed per-field counters are process-local diagnostics, not persistence,
+exchange evidence, or strategy authority.
+
 ## Market Continuity Boundary (`core/market_continuity.py`)
 
 `MarketContinuityBoundary` is an immutable process-local value containing:

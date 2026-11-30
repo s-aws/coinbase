@@ -66,6 +66,9 @@ tracks the corresponding Coinbase placement.
 ### WebSocket processing and runtime safety
 
 - Redundant public ticker/heartbeat sockets with atomic fan-out deduplication.
+- Field-level finite public-ticker admission before strategy, presentation,
+  adaptive-volume, and anchor effects; unusable numeric fields become explicit
+  unavailable evidence without discarding valid sibling fields.
 - Exactly one authenticated private socket for user, futures-balance, and
   private-heartbeat events.
 - Connection-global private sequence validation, paginated snapshot bootstrap,

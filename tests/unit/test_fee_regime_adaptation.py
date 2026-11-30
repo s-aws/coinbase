@@ -99,6 +99,24 @@ def test_fee_manager_high_volume_increases_factors():
     assert elevated_target_factor > baseline_target_factor
 
 
+def test_fee_manager_non_finite_volume_preserves_last_known_good_signal():
+    manager = FeeManager(StubRestClient(), log_callback=lambda *_: None)
+    product_id = "BTC-USDC"
+    manager.update_volume_signal(product_id, volume_24h=144000.0)
+    expected = deepcopy(manager._volume_ewma)
+
+    for invalid_volume in (
+        float("nan"),
+        float("inf"),
+        "1e999",
+        True,
+        10**400,
+    ):
+        manager.update_volume_signal(product_id, volume_24h=invalid_volume)
+
+    assert manager._volume_ewma == expected
+
+
 def test_fee_manager_overnight_and_low_volume_reduce_target_factor():
     manager = FeeManager(StubRestClient(), log_callback=lambda *_: None)
     assert manager._refresh_fee_rate() is True

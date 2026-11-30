@@ -1,6 +1,6 @@
 # Testing Strategy
 
-Reconciled with the `prod` checkout on 2026-11-29. Current source and tests
+Reconciled with the `prod` checkout on 2026-11-30. Current source and tests
 remain the evidence for runtime behavior.
 
 This project uses pytest with one simple default gate: the complete local
@@ -24,9 +24,9 @@ Run the complete non-external suite sequentially. Tests frequently monkeypatch
 process globals and several tests touch shared files or the test database. This
 repository does not provide a parallel test runner.
 
-## Current Inventory (2026-11-29)
+## Current Inventory (2026-11-30)
 
-- `tests/unit/`: 42 test files
+- `tests/unit/`: 43 test files
 - `tests/integration/`: 7 test files
 - `tests/regression/`: 85 test files
 - `tests/e2e/`: 2 test files
@@ -49,6 +49,8 @@ Examples:
 - bounded passive public-replica sequence/heartbeat health
 - aggregate public-feed union-liveness, typed exact-versus-unknown continuity
   evidence, concurrent recovery, and out-of-order monotonic observations
+- finite public-ticker numeric admission, worker survival, bridge compatibility
+  normalization, and last-known-good adaptive-volume preservation
 - stealth policy normalization
 - bridge cleanup retry after bounded scheduler joins or stop exceptions
 

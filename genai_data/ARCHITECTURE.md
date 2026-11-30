@@ -400,6 +400,17 @@ used by the short-window correlator, attached only after correlation, and
 retained with the selected overflow
 envelope.
 
+After dequeue and before the first per-ticker side effect, the component
+parses the four consumed numeric fields once. Present Boolean, malformed,
+overflowing, non-finite, or negative values become the established `0.0`
+unavailable sentinel; missing fields retain unavailable semantics. Strategy,
+cache, presentation, telemetry, metrics, adaptive volume, and anchor consumers
+therefore cannot observe `NaN` or infinity. This is field-level evidence rather
+than a whole-product continuity boundary: the ordered sanitized row resets only
+the continuous condition whose required field is unavailable and preserves
+valid sibling evidence. Correlation and queue selection still use the raw
+event.
+
 `CrossReplicaEventCorrelator` retains at most 10,000 non-refreshing occurrence
 cohorts. The first source wins; a different `(replica_id, generation)` joins
 and is suppressed once; and a repeat from a source already represented in all

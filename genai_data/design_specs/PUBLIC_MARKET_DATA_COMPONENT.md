@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29; precision amendment approved on 2026-11-30 |
+| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29; precision and public-ticker numeric-admission amendments approved on 2026-11-30 |
 | Checklist or objective | Modular-monolith checklist item 6 |
-| Last evidence review | 2026-11-30 separately approved `market_tick` precision implementation based on `b1e695c3` |
-| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C plus the precision amendment implemented, reconciled, and validated |
+| Last evidence review | 2026-11-30 separately approved public-ticker numeric-admission implementation based on `5137331f` |
+| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C plus the precision and numeric-admission amendments implemented, reconciled, and validated |
 
 ## Problem
 
@@ -174,6 +174,66 @@ single-owner concurrency, incompatible-schema failure, and finite-only metrics.
 The complete local non-external gate passes 2,018 tests with 17 skipped and 11
 external tests deselected. Changed-Python compilation, diff check, and the
 372-file/8,824-symbol/1,638-test/207-semantic-record graph build/check pass.
+
+## Separately Approved Public-Ticker Numeric-Admission Amendment
+
+The 2026-11-30 focused review found that positivity checks happened after
+strategy publication. A positive infinity could therefore reach continuous
+condition evaluation, the shared market cache, anchor repricing, or adaptive
+fee state before the recorder and metrics finite guards rejected it. Malformed
+numeric text could also raise during later projection conversion and terminate
+the sole ticker worker after strategy had already consumed the row.
+
+The approved correction is one field-level admission step before the first
+per-ticker side effect:
+
+- `price`, `best_bid`, and `best_ask` admit only finite nonnegative values;
+  zero retains its established unavailable sentinel meaning, and negative or
+  unusable present values become `0.0`.
+- `volume_24_h` admits only finite nonnegative values; unusable present values
+  become `0.0`.
+- Missing fields retain the established unavailable behavior and are not
+  reported as malformed. Boolean, overflowing, malformed, `NaN`, infinite,
+  and negative present values are counted by fixed per-field health counters.
+- Raw Coinbase events remain unchanged for cross-replica correlation and
+  bounded queue recovery. Sanitization occurs after dequeue, and one sanitized
+  payload is used by strategy publication, latest-ticker state, and anchor
+  repricing. Already parsed values feed projection, telemetry, metrics, and
+  adaptive volume in the existing order.
+- The stricter `safe_finite_float` helper is additive. Legacy `safe_float`
+  behavior is unchanged. The bridge snapshot builder applies the same finite
+  boundary to its retained compatibility entrypoint, while `FeeManager`
+  preserves last-known-good volume state when a caller supplies unusable
+  evidence.
+- Diagnostics warn only on the first occurrence of each fixed field and cannot
+  reject ordered evidence. Counters retain all occurrences in component
+  health.
+
+There is deliberately no new continuity cause and no whole-ticker rejection.
+The sanitized ticker still enters the ordered strategy lane: zero price makes
+price truth unknown and resets only price continuity; zero bid or ask does the
+same for spread continuity. Valid sibling fields remain usable, fixed time
+conditions still observe the real ticker occurrence, and anchor policy retains
+its existing valid-reference fallback. A product-wide boundary would discard
+truthful sibling evidence and reset unrelated holds.
+
+Structural ticker-envelope validation is not part of this amendment. A
+non-dictionary row, missing product identity, or malformed `tickers` container
+still requires a separately reviewed attribution and continuity policy.
+Finite-but-crossed quotes (`best_bid > best_ask`) likewise remain a separate
+quote-coherence decision. No reconnect, retry, deduplication, queue recovery,
+stale-event, database/schema, deployment, reset, order-identity, UI/API, or
+exchange behavior changes here.
+
+Implementation evidence: focused formatter, fee-regime, scheduler-compatibility,
+order-engine ingress, and public-component tests prove finite conversion,
+independent field sanitization, valid-sibling progress, worker survival,
+last-known-good adaptive volume, and diagnostics. The complete local
+non-external gate passes 2,036 tests with 17 skipped and 11 external tests
+deselected; the exact regression gate passes 1,224 tests with 17 skipped.
+Changed-Python compilation, diff check, and the
+373-file/8,844-symbol/1,647-test/208-semantic-record repository-graph
+build/check pass.
 
 ## Stage 6.1 Scope
 

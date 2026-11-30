@@ -2,6 +2,32 @@
 
 ## Status
 
+- Completed implementation objective: finite public-ticker numeric admission
+  before the first per-ticker side effect. Price, bid, ask, and 24-hour volume
+  are normalized independently; unusable present values become the established
+  zero/unavailable sentinel while valid sibling evidence remains usable.
+- Approval: after a focused ordered-effects, strategy-continuity, cache,
+  anchor, projection, telemetry, metrics, adaptive-fee, diagnostics,
+  compatibility, test, documentation, and graph review, the operator explicitly
+  approved the implementation plan on 2026-11-30.
+- Preserved boundaries: raw events remain authoritative for correlation,
+  deduplication, and bounded queue recovery; sanitization adds no continuity
+  cause or product-wide rejection. Ticker ordering, side-effect order,
+  reconnect/retry behavior, persistence schema, deployment/reset, order
+  identity, UI/API/protocol, and exchange behavior are unchanged.
+- Accepted deferrals: structural ticker-envelope faults, finite-but-crossed
+  quotes, historical ticker-to-trading-product warm-load key consistency,
+  Stage 3F, negative-maker/rebate production behavior, the future CLI, and
+  modular-monolith checklist item 9 remain separately gated.
+- Validation: the complete local non-external gate passes 2,036 tests with 17
+  skipped and 11 external tests deselected; the exact regression gate passes
+  1,224 tests with 17 skipped. Focused tests prove additive finite conversion,
+  independent field sanitization, valid-sibling progress, worker survival,
+  compatibility-snapshot protection, last-known-good fee volume, counters, and
+  first-occurrence warnings. Changed-Python compilation and diff check pass.
+  Repository-graph build/check reports 373 files, 8,844 symbols, 1,647 indexed
+  tests, and 208 semantic records with no parse findings, fatal errors, or
+  mismatches.
 - Completed implementation objective: correct `market_tick` fixed-scale telemetry
   precision without expanding the trading-price contract. New telemetry stores
   unconstrained PostgreSQL numeric values; existing fixed-scale tables migrate
@@ -290,34 +316,39 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: `market_tick` fixed-scale precision consistency.
-- Implemented behavior: use unconstrained PostgreSQL numeric columns for price,
-  bid, and ask; conditionally migrate legacy fixed-scale columns; isolate
-  storage preparation on a short-lived independent connection; reject
-  non-finite telemetry and metrics evidence; preserve asynchronous fail-soft
-  recorder and warm-load behavior.
+- Completed objective: finite public-ticker numeric admission.
+- Implemented behavior: normalize price, bid, ask, and 24-hour volume
+  independently before strategy publication; convert unusable present values
+  to the existing zero/unavailable sentinel; retain valid sibling fields; pass
+  one sanitized payload through strategy, cache, and anchor consumers; feed
+  parsed values to projections, telemetry, metrics, and adaptive fee state;
+  expose fixed per-field counters and one warning per affected field.
 - Implementation base: clean synchronized `prod` and `origin/prod` at
-  `b1e695c3`, with a passing 372-file repository-graph baseline check.
-- Explicit non-goals: no live database migration, Coinbase request, deployment,
-  reset, exact-decimal runtime refactor, historical precision reconstruction,
-  canonical bootstrap ownership, UI/API/protocol change, product-key hydration
-  repair, Stage 3F, negative-maker/rebate behavior, future CLI, modular-monolith
-  item 9, or Git push.
-- Accepted risk: the first legacy-table migration still requires a PostgreSQL
-  table lock and can temporarily delay/drop best-effort tick telemetry. Its
-  independent connection prevents that wait from owning the shared order
-  cursor; already-rounded rows remain rounded.
+  `5137331f`, with a passing 372-file/8,824-symbol/1,638-test/207-semantic
+  repository-graph baseline check.
+- Explicit non-goals: no structural ticker-envelope policy, crossed-quote
+  coherence rule, product-key hydration repair, reconnect/retry/deduplication
+  change, database/schema/data change, Coinbase request, deployment, reset,
+  UI/API/protocol change, Stage 3F, negative-maker/rebate behavior, future CLI,
+  modular-monolith item 9, or Git push.
+- Accepted risk: a structurally malformed ticker row or container can still
+  terminate the sole worker because attribution and continuity semantics are
+  undefined. Finite crossed quotes can still produce a negative spread and may
+  satisfy the existing spread condition. Both require separate decisions
+  rather than being hidden inside numeric admission.
 - Approval: the operator approved the complete focused implementation plan on
   2026-11-30. Tests, living documentation, repository-graph reconciliation,
   checklist state, and the task-ending commit are included.
-- Validation: the complete local non-external gate passes 2,018 tests with 17
-  skipped and 11 external tests deselected. Changed-Python compilation,
-  `git diff --check`, isolated PostgreSQL migration coverage, and repository-
-  graph build/check pass. The graph reports 372 files, 8,824 symbols, 1,638
-  indexed tests, and 207 semantic records with no findings or mismatches.
-- Later authorization: none. The two pending market-data consistency reviews,
-  Stage 3F, negative-maker/rebate behavior, the future CLI, and modular-monolith
-  checklist item 9 remain separately gated.
+- Validation: the complete local non-external gate passes 2,036 tests with 17
+  skipped and 11 external tests deselected; the exact regression gate passes
+  1,224 tests with 17 skipped. Changed-Python compilation, `git diff --check`,
+  focused finite-admission coverage, and repository-graph build/check pass.
+  The graph reports 373 files, 8,844 symbols, 1,647 indexed tests, and 208
+  semantic records with no findings or mismatches.
+- Later authorization: none. Product-key consistency, structural ticker
+  envelopes, crossed-quote coherence, Stage 3F, negative-maker/rebate behavior,
+  the future CLI, and modular-monolith checklist item 9 remain separately
+  gated.
 
 ## Completed Automation Checklist
 
@@ -520,11 +551,17 @@ work into a parallel operator CLI implementation.
    mapping is empty, but enabling it would split warm-loaded and live metric
    buckets. Review resolver ownership and existing-row compatibility before a
    change.
-2. `PENDING`: the broader public ticker path tests positivity but not finiteness
-   before strategy and presentation effects. Telemetry and metrics now reject
-   infinity, but malformed positive-infinite price or quote evidence could
-   reach earlier consumers. Review the complete ordered ticker contract before
-   changing admission.
+2. `COMPLETE`: public ticker price, bid, ask, and 24-hour volume now cross one
+   finite field-level admission boundary before strategy or presentation
+   effects. Invalid present fields become the established zero/unavailable
+   sentinel without discarding valid siblings or inventing a continuity cause.
+3. `PENDING`: a non-dictionary ticker row, malformed `tickers` container, or
+   missing/unassignable product identity can still terminate the sole ticker
+   worker. Review attribution, worker-survival, and strategy-continuity policy
+   together before changing structural admission.
+4. `PENDING`: finite crossed quotes can produce a negative spread and satisfy
+   the current maximum-spread condition. Decide whether to reject, normalize,
+   mark unknown, or preserve that evidence before adding quote-coherence logic.
 
 ### Cancelled-Parent Move Follow-up Checklist
 
