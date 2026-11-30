@@ -159,13 +159,13 @@ Check:
 - Keep scripts focused and disposable.
 - Never promote temporary scripts directly into production modules.
 - Document findings in commit notes or updated docs.
-- Do not restore a retired mutation/repair script from Git history to bypass
-  current Execution Core, persistence, identifier, lock, or test-isolation
-  boundaries. Reintroducing an operator capability requires a new focused
-  review and approval.
+- Do not restore a Stage 1 or Stage 2 retired script from Git history to bypass
+  current Execution Core, persistence, identifier, lock, test-isolation, or
+  target-disclosure boundaries. Reintroducing an operator capability requires
+  a new focused review and approval.
 - The staged inventory and exact retired-surface contract are recorded in
-  `design_specs/OPERATOR_TOOLBOX_SAFETY.md`; remaining tracked tools are not
-  implicitly reviewed or approved to run.
+  `design_specs/OPERATOR_TOOLBOX_SAFETY.md`; the ten remaining Python tools are
+  Stage 3 candidates, not implicitly hardened or approved to run.
 
 ## What Not To Do
 

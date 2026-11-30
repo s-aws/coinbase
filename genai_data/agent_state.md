@@ -2,6 +2,11 @@
 
 ## Status
 
+- Completed implementation objective: Operator Toolbox Safety Stage 2. The
+  corrected 32-file unsupported-tool set is deleted without replacement and
+  frozen absent separately from Stage 1. Ten Python tools remain unchanged as
+  unapproved Stage 3 candidates; no tool, database, exchange, deployment, or
+  reset command was run.
 - Completed implementation objective: Operator Toolbox Safety Stage 1. The
   exact 32 approved database/exchange mutation paths, hard-coded or
   contract-invalid diagnostics, and unsafe infrastructure remnants are deleted
@@ -171,34 +176,37 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: Operator Toolbox Safety Stage 1, retirement of the 32
-  reviewed high-risk tracked tools named in
-  `design_specs/OPERATOR_TOOLBOX_SAFETY.md`.
-- Implemented behavior: those exact database/exchange mutation paths,
-  hard-coded or contract-invalid diagnostics, and unsafe infrastructure
-  remnants are deleted without replacement and frozen absent in regression;
-  living documentation and graph evidence are reconciled.
+- Completed objective: Operator Toolbox Safety Stage 2, retirement of the
+  corrected 32-file unsupported-tool boundary reviewed and approved on
+  2026-11-29.
+- Implemented behavior: the 31 previously classified import-active, obsolete,
+  redundant, broad-dump, and uncollected tools plus the newly proven orphaned
+  `calculate_usdc_min_buy_sum.py` are deleted; their exact absence is frozen
+  separately from Stage 1 and living documentation and graph evidence are
+  reconciled.
 - Preserved behavior: runtime code, schema, database data, exchange state,
   Execution Core, UI/API/protocol, deployment/bootstrap, destructive reset,
-  candle backfill, and every retained tool remain unchanged.
+  candle backfill, and the ten Stage 3 retained-tool candidates remain
+  unchanged.
 - Explicit non-goals: do not run any tool, mutate database or exchange state,
-  delete the remaining 31 unsupported tools, harden retained tools, add a CLI,
-  change deployment/reset behavior, push Git history, or begin modular-monolith
-  checklist item 9.
-- Remaining risk: the unsupported toolbox debt stays present until a
-  separately approved Stage 2; the Stage 1 absence sentinel is static source
-  governance, not a runtime sandbox.
-- Approval: after the focused inventory and blast-radius plan, the operator
-  approved Stage 1 implementation on 2026-11-29.
-- Implementation base: `prod` and `origin/prod` at `6ca3ffc9`, with a clean
-  worktree and a passing 441-file repository-graph baseline check.
-- Validation: the complete local non-external gate passed 1,962 tests with 17
+  harden or execute retained tools, add or restore a purchase command, add a
+  CLI, change deployment/reset behavior, push Git history, begin Stage 3, or
+  begin modular-monolith checklist item 9.
+- Remaining risk: retained candidates remain opt-in and unapproved to execute
+  until separately reviewed and hardened in Stage 3. Static absence coverage
+  is source governance, not an execution sandbox.
+- Approval: after the focused caller, schema, entrypoint, and blast-radius
+  review corrected the boundary from 31 to 32 files, the operator approved
+  Stage 2 implementation on 2026-11-29.
+- Implementation base: clean `prod` and `origin/prod` at `4e8f80ca`, with a
+  passing 411-file repository-graph baseline check.
+- Validation: the complete local non-external gate passed 1,963 tests with 17
   skipped and 11 external tests deselected. `git diff --check` passed.
-  Repository-graph build/check reports 411 files, 8,936 symbols, 1,593 indexed
+  Repository-graph build/check reports 379 files, 8,741 symbols, 1,594 indexed
   tests, and 207 semantic records with no parse findings, fatal errors, or
   mismatches.
-- Next gate after completion: focused approval for Operator Toolbox Safety
-  Stage 2; it is not authorized by the Stage 1 approval.
+- Next gate after completion: focused Operator Toolbox Safety Stage 3 review;
+  Stage 2 approval does not authorize hardening or executing retained tools.
 
 ## Completed Automation Checklist
 
@@ -386,13 +394,11 @@ are complete and validated.
 
 ### Pending Operator-Toolbox Safety Checklist
 
-Status: Stage 1 complete and validated. The reviewed inventory, blast radius,
-and implementation evidence are recorded in
-`design_specs/OPERATOR_TOOLBOX_SAFETY.md`. The exact 32 high-risk tools remain
-frozen absent without having been run and without changing runtime behavior.
-Stage 2 removal of the remaining unsupported historical tools and Stage 3
-retained-tool hardening remain separately gated. Do not turn this work into a
-parallel operator CLI implementation.
+Status: Stages 1 and 2 are complete and validated. Their exact, disjoint
+32-file retirement sets, blast radii, and implementation evidence are recorded
+in `design_specs/OPERATOR_TOOLBOX_SAFETY.md`. Ten Python tools remain unchanged
+as Stage 3 candidates; retained-tool hardening remains separately gated. Do not
+run a tool or turn this work into a parallel operator CLI implementation.
 
 ### Cancelled-Parent Move Follow-up Checklist
 

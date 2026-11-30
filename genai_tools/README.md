@@ -49,15 +49,16 @@ execution; the user's authorized scope controls whether a live/DB action may run
 
 ## Safety review status
 
-Operator Toolbox Safety Stage 1 removed 32 tracked mutation paths, hard-coded
-incident probes, contract-invalid replacement diagnostics, live-database manual
-tests, and unsafe infrastructure remnants. Their absence is frozen in the
+Operator Toolbox Safety Stages 1 and 2 removed 64 tracked mutation paths,
+import-active database probes, hard-coded incident diagnostics, obsolete or
+uncollected manual tests, broad account dumps, redundant reports, and broken or
+orphaned utilities. Their exact, disjoint absence sets are frozen in the
 regression suite. Git history remains the archive; do not restore one as a
 shortcut around the current Execution Core, persistence, identifier, lock, or
 test-isolation boundaries.
 
-The remaining tracked files are not thereby approved or guaranteed current.
-The later historical-cleanup and retained-tool-hardening stages remain
+Ten Python tools remain as Stage 3 review candidates. They are not thereby
+approved, hardened, or guaranteed current. Retained-tool hardening remains
 separately gated in
 [`OPERATOR_TOOLBOX_SAFETY.md`](../genai_data/design_specs/OPERATOR_TOOLBOX_SAFETY.md).
 Presence in this directory still grants no execution authority.

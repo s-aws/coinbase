@@ -601,11 +601,12 @@ Correlated `v1.runtime.status` poller used by deployment. A healthy result requi
   snapshots and post-only maker/non-post-only taker quotes. It displays source,
   pricing tier, cost-plus state, and fixed CDE fee scope without reading private
   cache globals or modifying the database.
-- Operator Toolbox Safety Stage 1 removes the exact 32 high-risk mutation,
-  hard-coded incident, contract-invalid, and test-isolation-bypassing surfaces
-  recorded in `design_specs/OPERATOR_TOOLBOX_SAFETY.md`. Remaining tracked
-  tools are still opt-in and non-authoritative; later cleanup and hardening are
-  separately gated.
+- Operator Toolbox Safety Stages 1 and 2 remove 64 exact high-risk or
+  unsupported mutation, import-active database, hard-coded incident,
+  contract-invalid, broad-dump, redundant-report, broken-utility, and
+  test-isolation-bypassing surfaces recorded in
+  `design_specs/OPERATOR_TOOLBOX_SAFETY.md`. Ten Python tools remain opt-in and
+  non-authoritative pending the separately gated Stage 3 hardening review.
 
 ## `integration/` (Runtime Adapters and Hook Registries)
 

@@ -1,4 +1,4 @@
-"""Regression contract for retired high-risk operator tools."""
+"""Regression contract for retired unsupported operator tools."""
 
 from pathlib import Path
 
@@ -43,15 +43,59 @@ RETIRED_STAGE_1_TOOL_PATHS = (
     "genai_tools/verify_schema_migration.py",
 )
 
+RETIRED_STAGE_2_TOOL_PATHS = (
+    "genai_tools/__exchange_order_forensic_audit__.py",
+    "genai_tools/_fees_last_24h.py",
+    "genai_tools/_fees_last_30d.py",
+    "genai_tools/_probe_all_dbs_schema.py",
+    "genai_tools/_probe_schema.py",
+    "genai_tools/_schema_dump.py",
+    "genai_tools/_volume_notional.py",
+    "genai_tools/analyze_placement_success.py",
+    "genai_tools/analyze_revealed_orders.py",
+    "genai_tools/audit_target_movement.py",
+    "genai_tools/calculate_usdc_min_buy_sum.py",
+    "genai_tools/check_actual_placements.py",
+    "genai_tools/check_all_stealth.py",
+    "genai_tools/check_db.py",
+    "genai_tools/check_parent_orders.py",
+    "genai_tools/check_stealth_db.py",
+    "genai_tools/debug_futures_command_suite_serialization.py",
+    "genai_tools/inspect_conditions.py",
+    "genai_tools/inspect_db_snapshot.py",
+    "genai_tools/inspect_lifecycle.py",
+    "genai_tools/inspect_reveal_condition.py",
+    "genai_tools/inspect_reveal_history_schema.py",
+    "genai_tools/inspect_stealth_audit.py",
+    "genai_tools/inspect_stealth_statuses.py",
+    "genai_tools/profile_repricing_loop.py",
+    "genai_tools/test_fee_calculation_fix.py",
+    "genai_tools/test_order_placement_hooks.py",
+    "genai_tools/test_websocket_hooks.py",
+    "genai_tools/tmp_db_inspect_storyboard.py",
+    "genai_tools/verify_enum_replacements.py",
+    "genai_tools/verify_stealth_order_moves.py",
+    "genai_tools/websocket_hook_examples.py",
+)
 
-def test_stage_1_high_risk_operator_tools_remain_retired() -> None:
-    assert len(RETIRED_STAGE_1_TOOL_PATHS) == 32
-    assert len(set(RETIRED_STAGE_1_TOOL_PATHS)) == 32
+
+def _assert_paths_remain_retired(paths: tuple[str, ...], expected_count: int) -> None:
+    assert len(paths) == expected_count
+    assert len(set(paths)) == expected_count
 
     restored = [
         relative_path
-        for relative_path in RETIRED_STAGE_1_TOOL_PATHS
+        for relative_path in paths
         if (PROJECT_ROOT / relative_path).exists()
     ]
 
     assert restored == []
+
+
+def test_stage_1_high_risk_operator_tools_remain_retired() -> None:
+    _assert_paths_remain_retired(RETIRED_STAGE_1_TOOL_PATHS, expected_count=32)
+
+
+def test_stage_2_unsupported_operator_tools_remain_retired() -> None:
+    assert set(RETIRED_STAGE_1_TOOL_PATHS).isdisjoint(RETIRED_STAGE_2_TOOL_PATHS)
+    _assert_paths_remain_retired(RETIRED_STAGE_2_TOOL_PATHS, expected_count=32)

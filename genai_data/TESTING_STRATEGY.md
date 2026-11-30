@@ -118,9 +118,9 @@ Examples include:
 - source-only modular-monolith enforcement for module classification, allowed
   dependency direction, exact reverse-edge and cycle debt, broad constructor
   capability surfaces, and dependency-obscuring reflection
-- source-only retirement of the exact Operator Toolbox Safety Stage 1
-  mutation, hard-coded incident, contract-invalid, and isolation-bypassing
-  tool surfaces
+- source-only retirement of the exact, disjoint Operator Toolbox Safety Stage
+  1 and Stage 2 mutation, import-active, hard-coded incident, contract-invalid,
+  broad-dump, redundant, broken, and isolation-bypassing tool surfaces
 
 ### E2E
 Top-level user-message and workflow tests.
