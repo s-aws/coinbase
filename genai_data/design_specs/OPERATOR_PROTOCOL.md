@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Stage 1, Stage 2A, outbound bootstrap notification barrier, and Stage 7.2 clean command-contract break approved through 2026-11-29 |
+| Operator approval | Stage 1, Stage 2A, outbound bootstrap notification barrier, and Stage 7.2 clean command-contract break approved through 2026-11-29; product-routing projection amendment approved 2026-11-30 |
 | Checklist or objective | Normalize the operator transport and complete its bidirectional schema before TypeScript generation |
-| Last evidence review | 2026-11-29, current worktree |
-| Implementation | Stage 1 framing, Stage 2A bidirectional contracts and producer validation, response-first bootstrap notification gating/catch-up, Stage 7.1 truthful reads, and Stage 7.2 typed mutations implemented |
+| Last evidence review | 2026-11-30, product-routing projection amendment based on `27359689` |
+| Implementation | Stage 1 framing, Stage 2A bidirectional contracts and producer validation, response-first bootstrap notification gating/catch-up, Stage 7.1 truthful reads, Stage 7.2 typed mutations, and product-routing projection amendment implemented |
 
 ## Decision
 
@@ -52,7 +52,9 @@ reflection or by transforming untrusted method strings into attribute access.
 capabilities, runtime status, products, dashboard state, and the enriched
 stealth-order projection. The bootstrap reads the already-hydrated manager
 through `ExecutionCore` and reuses that one fresh view in both response
-locations; products come from the startup-selected runtime catalog.
+locations; products come from the startup-selected runtime execution catalog.
+That catalog includes `default_spot_product_id`; public-only ticker aliases are
+not order choices.
 Registration places a socket behind a notification
 barrier: no server notification is delivered until the validated bootstrap
 response has been sent. The server then activates that socket and sends fresh
@@ -124,6 +126,12 @@ publication failure does not rewrite a successful command result. The same
 ordering applies when a completed handler's result violates its producer
 contract: the correlated indeterminate error precedes the requested
 best-effort projections.
+
+Ticker and spread `product_id` is the exact execution product used by order
+commands and UI lookup. Each payload also requires `source_product_id`, the
+actual Coinbase public product that supplied the observation. Identity routes
+repeat the same value in both fields; non-identity routes remain explicit and
+never masquerade as venue-originated target quotes.
 
 Span rung results retain the pre-existing `parent_order_id` spelling while
 normal order projections expose `parent_client_order_id`. Stage 2A records that
@@ -216,7 +224,9 @@ its schemas, bootstrap ordering, or request/notification vocabulary.
   replacement-limit method rejects extra CRUD fields.
 - Backup v2 round-trips `enable_hotpoint_replication`; explicit v1 and
   historical unversioned migration contracts are tested.
-- The complete non-external suite passed on 2026-11-29 with 1,949 tests,
-  17 skipped tests, and 11 external tests deselected. Python compilation,
-  schema smoke checks, diff validation, living documentation, and the
-  repository graph were reconciled in the same change.
+- The product-routing closeout's complete non-external suite passes 2,049 tests
+  with 17 skipped and 11 external tests deselected; the exact regression gate
+  passes 1,236 tests with 17 skipped. Python compilation, schema parsing, diff
+  validation, living documentation, and the 373-file/8,896-symbol/
+  1,658-test/208-semantic-record repository graph are reconciled in the same
+  change.

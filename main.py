@@ -36,6 +36,7 @@ from core.enums import (
     ProductType,
 )
 from core.execution_core import ExecutionCore
+from core.exceptions import CoinbaseAPIError
 from core.order_engine import OrderEngine
 from core.orderbook import OrderBook
 from core.periodic_reconciler import PeriodicReconciler
@@ -181,23 +182,36 @@ def _load_startup_products(
     try:
         products = fetch_products(
             rest_client,
-            product_configuration.product_ids,
+            product_configuration.catalog_product_ids,
         )
         if not products:
             raise RuntimeError("Coinbase returned an empty product catalog")
     except Exception as exc:
+        if isinstance(exc, CoinbaseAPIError) and exc.status_code == 404:
+            raise RuntimeError(
+                "Coinbase reported a configured product as missing"
+            ) from exc
         products = product_configuration.local_products()
         logger.warning(
             "Coinbase product refresh unavailable during startup; using "
             "cached products.json metadata (%s)",
             type(exc).__name__,
         )
+        _require_configured_products(products, product_configuration)
         return products
 
+    _require_configured_products(products, product_configuration)
     try:
         persist_product_configuration(
             products,
+            spot_product_ids=product_configuration.spot_product_ids,
+            derivatives_product_ids=(
+                product_configuration.derivatives_product_ids
+            ),
             ticker_to_trading=product_configuration.ticker_to_trading,
+            default_spot_product_id=(
+                product_configuration.default_spot_product_id
+            ),
             path=product_configuration.path,
         )
     except Exception:
@@ -207,6 +221,33 @@ def _load_startup_products(
             exc_info=True,
         )
     return products
+
+
+def _require_configured_products(
+    products: Mapping[str, Mapping[str, Any]],
+    product_configuration: ProductConfiguration,
+) -> None:
+    """Fail closed when a required source or execution product is unusable."""
+
+    required = product_configuration.catalog_product_ids
+    missing = [product_id for product_id in required if product_id not in products]
+    disabled = [
+        product_id
+        for product_id in required
+        if product_id in products
+        and products[product_id].get("trading_disabled") is not False
+    ]
+    if not missing and not disabled:
+        return
+
+    details = []
+    if missing:
+        details.append("missing=" + ",".join(missing))
+    if disabled:
+        details.append("disabled_or_unknown=" + ",".join(disabled))
+    raise RuntimeError(
+        "Configured product topology is unavailable; " + "; ".join(details)
+    )
 
 
 def _load_startup_positions(rest_client: Any) -> dict[str, dict[str, Any]]:
@@ -276,17 +317,28 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         runtime_controller=controller,
         stealth_commands=stealth_bridge,
         stealth_queries=stealth_bridge,
+        execution_product_ids=settings.products.product_ids,
     )
     product_document = build_persisted_product_document(
         products,
+        spot_product_ids=settings.products.spot_product_ids,
+        derivatives_product_ids=settings.products.derivatives_product_ids,
         ticker_to_trading=settings.products.ticker_to_trading,
+        default_spot_product_id=settings.products.default_spot_product_id,
     )
+    execution_product_ids = settings.products.product_ids
     operator_projection = OperatorProjectionStore(
         stealth_reader=execution_core,
         product_catalog={
             "derivatives": product_document["derivatives"],
             "spot": product_document["spot"],
-            "metadata": product_document["metadata"],
+            "default_spot_product_id": product_document[
+                "default_spot_product_id"
+            ],
+            "metadata": {
+                product_id: product_document["metadata"][product_id]
+                for product_id in execution_product_ids
+            },
         },
         market_metrics_reader=market_metrics_tracker,
     )
@@ -312,7 +364,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
             websocket_client_factory.create_private
         ),
         websocket_connection_runner=run_websocket_connection,
-        product_ids=subscription.product_ids,
+        product_ids=subscription.private_product_ids,
         private_channels=subscription.private_channels,
         order_post_only=settings.order_post_only,
         stealth_order_bridge=stealth_bridge,
@@ -325,7 +377,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         futures_positions_reader=lambda: fetch_futures_positions(rest_client),
     )
     public_market_data = PublicMarketDataComponent(
-        product_ids=subscription.product_ids,
+        product_ids=subscription.public_product_ids,
         public_channels=subscription.public_channels,
         websocket_client_builder=websocket_client_factory.create_public,
         websocket_connection_runner=run_websocket_connection,

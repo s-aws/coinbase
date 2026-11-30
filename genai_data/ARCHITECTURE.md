@@ -110,11 +110,11 @@ existing registries, including best-effort stealth lifecycle auditing.
   and audit capabilities and never import database helpers or store a raw
   database client.
 - `database/market_data_persistence.py` owns lazy `market_tick` DDL, conditional
-  removal of legacy numeric typmods, inserts, retention, and history reads
-  behind the market-data-owned persistence contract. Storage preparation and
-  history reads use separate short-lived connections; row writes and retention
-  retain the shared runtime client. Metrics and recorder modules contain no SQL
-  or database import.
+  removal of legacy numeric typmods, additive execution-identity migration,
+  inserts, retention, and history reads behind the market-data-owned
+  persistence contract. Storage preparation and history reads use separate
+  short-lived connections; row writes and retention retain the shared runtime
+  client. Metrics and recorder modules contain no SQL or database import.
 - Database-backed order records are the durable authority. `OrderEngine` and
   `StealthOrderManager` hold working execution state; dashboard payloads,
   event-stream rows, and lifecycle audit markers are projections and must not
@@ -302,6 +302,16 @@ adapters must not add blocking network or database work at these call sites.
 - bounded market tick persistence worker and retention sweeper (when the
   explicit recorder is configured)
 - asynchronous market-metrics history replay (when its reader is configured)
+
+Product topology is resolved once from the immutable startup configuration.
+`spot` and `derivatives` name exact execution instruments used by the private
+feed and order placement. Each execution product has one public source: itself
+unless `ticker_to_trading` supplies a direct exceptional source. The public
+component subscribes only to those sources; startup fetches and validates the
+union. A missing/disabled required product aborts startup. Incoming evidence is
+resolved once to its execution target for strategy, metrics, fee signals, and
+operator product identity while retaining the Coinbase source as provenance.
+CDE funding/collateral is outside this symbol-routing contract.
 
 Parent/child reconciliation reads the flat `order_parent` table once per cycle.
 It builds roots and linked rows in two passes, validates that every link points
@@ -818,7 +828,8 @@ without changing successful required-schema recreation into reset failure.
 Analytics support tables are created lazily by their telemetry paths rather
 than included in the required runtime bootstrap:
 - `market_tick` (bounded live recorder through the market persistence adapter;
-  unconstrained numeric price/quote columns with conditional legacy widening)
+  public source plus nullable persisted execution target, and unconstrained
+  numeric price/quote columns with conditional legacy widening)
 - `market_candle_1m` (optional exact-decimal archival candles retained for
   future analysis; no current runtime reader)
 
@@ -866,7 +877,10 @@ builders are regression-checked against their method-specific schemas without
 adding validation work to the live ticker path.
 
 Every operator mutation crosses an explicit typed `ExecutionCore` method.
-Single/span create, import, Rehide, manual reprice, and move-revealed use the
+Originating single, import, and span creation also cross its immutable
+execution-product allowlist, so a public source alias or other unconfigured
+instrument cannot reach the manager or exchange path. Single/span create,
+import, Rehide, manual reprice, and move-revealed use the
 `application_command` origination guard and require `RUNNING`. Price-condition,
 root-target, and root-replacement-limit edits use the post-bootstrap
 `application_maintenance` guard and are accepted in `RUNNING` or `PAUSED`.
@@ -907,6 +921,12 @@ bootstrap reads the manager directly, there is no startup interval in which a
 separate dashboard stealth cache can report an empty set. Batches and client
 notifications are unsupported. The API remains unauthenticated and
 loopback-only in supported deployment.
+
+Operator product catalogs contain execution instruments only and include
+`default_spot_product_id`. Ticker and spread projections use that execution
+instrument as `product_id` and carry the actual Coinbase source separately as
+`source_product_id`, allowing live previews to match order identity without
+misstating quote provenance.
 
 ## Optional Cross-Venue Intelligence
 

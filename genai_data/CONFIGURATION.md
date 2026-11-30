@@ -171,20 +171,28 @@ pages selecting `wss` require TLS termination outside this plain listener.
 Primary product catalog and metadata source.
 
 Contains:
-- `spot`: spot product ids
-- `derivatives`: derivatives product ids
-- `ticker_to_trading`: ticker product id to trading product id mapping
+- `spot`: exact spot execution product IDs exposed to operator order creation
+- `derivatives`: exact derivative execution product IDs exposed to operator
+  order creation
+- `default_spot_product_id`: initial spot selection for operator order creation;
+  it must name a configured `spot` product
+- `ticker_to_trading`: exceptional public ticker source ID to exact configured
+  execution product ID mapping. Absence means identity routing.
 - `metadata`: per-product increments/min sizes/type data. Metadata may carry
   API-style `type`; `ProductConfiguration.local_products()` normalizes this
   into canonical `product_type` values for cached-startup consumers.
 
 `load_product_configuration()` copies these fields into one immutable
-`ProductConfiguration`. `main.py` prefers a validated live catalog, falls back
-to `ProductConfiguration.local_products()`, and installs one complete snapshot
-in the shared `core.orderbook.OrderBook`. Validators and strategy consumers
-receive its `get_product_metadata()` reader. A successful manual dashboard
-refresh atomically persists `products.json` before replacing the live snapshot;
-a cache-write failure leaves the runtime catalog unchanged.
+`ProductConfiguration` and validates one direct source per target, configured
+targets, disjoint execution/source aliases, unique product lists, and the spot
+default. `main.py` fetches the union of execution and public-source products,
+prefers that validated live catalog, falls back only to a complete enabled
+cached snapshot, and installs one union snapshot in the shared
+`core.orderbook.OrderBook`. A live missing/disabled required product aborts
+startup; the runtime never silently substitutes USD and USDC instruments.
+Successful startup refresh atomically updates metadata while preserving the
+configured execution lists, route map, and default. Operator catalog entries
+contain execution products only.
 
 ### `pyproject.toml`
 Project/package metadata and package inclusion list.
@@ -193,7 +201,10 @@ Project/package metadata and package inclusion list.
 
 Defined in `configuration.py::Subscription` and built from the immutable
 `ProductConfiguration`:
-- `product_ids = derivatives_product_ids + spot_product_ids`
+- `private_product_ids = derivatives_product_ids + spot_product_ids` (exact
+  execution instruments)
+- `public_product_ids` contains the configured ticker source for each execution
+  product, using identity when no mapping exists
 - `public_channels = [heartbeats, ticker]`
 - `private_channels = [heartbeats, user, futures_balance_summary]`
 - `channels`: compatibility/read-only deduplicated union of the two role lists
@@ -283,8 +294,14 @@ Do not introduce duplicate global settings when a per-order canonical field alre
 - Product increments/min sizes come from the shared `OrderBook` catalog: live
   Coinbase metadata when startup/refresh succeeds, otherwise the cached
   `products.json` snapshot.
-- Spot ticker/trading mappings must only point to live tradable products. The
-  default BTC spot path keeps `BTC-USD` as both ticker and trading product.
+- Spot ticker/trading mappings must point directly to configured, live
+  execution products. A source alias is market evidence only and cannot be
+  submitted through `ExecutionCore` as an order product.
+- The configured BTC spot products are `BTC-USDC` and `BTC-USD`, with
+  `BTC-USDC` as the operator default. Both are exact choices; there is no
+  automatic fallback or suffix-based routing.
+- CDE product IDs remain identity-routed. Funding/collateral currency is
+  account state and is not represented by `ticker_to_trading`.
 
 ## 7) Operational Commands (Linux/Bash)
 

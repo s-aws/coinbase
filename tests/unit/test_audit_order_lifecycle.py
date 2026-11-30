@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable
@@ -388,6 +389,44 @@ def test_optional_market_context_never_creates_storage() -> None:
     assert "market_tick_unavailable" in {
         finding["code"] for finding in payload["findings"]
     }
+
+
+def test_market_context_joins_execution_identity_and_reports_source() -> None:
+    reveal_time = datetime(2026, 11, 30, 12, 0, 0)
+
+    def handler(query: str, _params: tuple[Any, ...]):
+        if "to_regclass('public.market_tick')" in query:
+            return [{"relation_name": "market_tick"}]
+        if "LEFT JOIN LATERAL" in query:
+            return [{
+                "reveal_history_id": 1,
+                "reveal_recorded_at": reveal_time,
+                "product_id": "BTC-USDC",
+                "before_tick_time": reveal_time - timedelta(seconds=1),
+                "before_tick_price": Decimal("100"),
+                "before_tick_best_bid": Decimal("99"),
+                "before_tick_best_ask": Decimal("101"),
+                "before_tick_source_product_id": "BTC-USD",
+                "before_tick_trading_product_id": "BTC-USDC",
+                "after_tick_time": None,
+                "after_tick_price": None,
+                "after_tick_best_bid": None,
+                "after_tick_best_ask": None,
+                "after_tick_source_product_id": None,
+                "after_tick_trading_product_id": None,
+            }]
+        return []
+
+    cursor = FakeCursor(handler)
+    context = audit._load_market_context(cursor, [{"id": 1}], [])
+
+    market_query = next(
+        query for query, _params in cursor.calls if "LEFT JOIN LATERAL" in query
+    )
+    assert "to_jsonb(tick)->>'trading_product_id'" in market_query
+    nearest = context["rows"][0]["nearest_tick"]
+    assert nearest["source_product_id"] == "BTC-USD"
+    assert nearest["trading_product_id"] == "BTC-USDC"
 
 
 def test_main_discloses_scope_before_opening_cursor() -> None:

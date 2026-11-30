@@ -322,7 +322,7 @@ def warm_load_from_market_tick(
     replayed = 0
     for row in rows:
         try:
-            product_id = row.get("product_id")
+            product_id = row.get("trading_product_id") or row.get("product_id")
             price = row.get("price")
             ts = row.get("ts")
             if not product_id or price is None or ts is None:

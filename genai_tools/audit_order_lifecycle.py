@@ -1125,6 +1125,12 @@ def _nearest_tick(row: Mapping[str, Any]) -> dict[str, Any] | None:
                         "price": row.get(f"{prefix}_tick_price"),
                         "best_bid": row.get(f"{prefix}_tick_best_bid"),
                         "best_ask": row.get(f"{prefix}_tick_best_ask"),
+                        "source_product_id": row.get(
+                            f"{prefix}_tick_source_product_id"
+                        ),
+                        "trading_product_id": row.get(
+                            f"{prefix}_tick_trading_product_id"
+                        ),
                     },
                 )
             )
@@ -1168,25 +1174,65 @@ def _load_market_context(
             before_tick.price AS before_tick_price,
             before_tick.best_bid AS before_tick_best_bid,
             before_tick.best_ask AS before_tick_best_ask,
+            before_tick.source_product_id AS before_tick_source_product_id,
+            before_tick.trading_product_id AS before_tick_trading_product_id,
             after_tick.ts AS after_tick_time,
             after_tick.price AS after_tick_price,
             after_tick.best_bid AS after_tick_best_bid,
-            after_tick.best_ask AS after_tick_best_ask
+            after_tick.best_ask AS after_tick_best_ask,
+            after_tick.source_product_id AS after_tick_source_product_id,
+            after_tick.trading_product_id AS after_tick_trading_product_id
         FROM stealth_order_reveal_history AS rh
         JOIN stealth_orders AS so
           ON so.stealth_order_id = rh.stealth_order_id
         LEFT JOIN LATERAL (
-            SELECT ts, price, best_bid, best_ask
-            FROM market_tick
-            WHERE product_id = so.product_id
+            SELECT
+                tick.ts,
+                tick.price,
+                tick.best_bid,
+                tick.best_ask,
+                tick.product_id AS source_product_id,
+                COALESCE(
+                    NULLIF(
+                        to_jsonb(tick)->>'trading_product_id',
+                        ''
+                    ),
+                    tick.product_id
+                ) AS trading_product_id
+            FROM market_tick AS tick
+            WHERE COALESCE(
+                    NULLIF(
+                        to_jsonb(tick)->>'trading_product_id',
+                        ''
+                    ),
+                    tick.product_id
+                  ) = so.product_id
               AND ts <= rh.created_at
             ORDER BY ts DESC
             LIMIT 1
         ) AS before_tick ON TRUE
         LEFT JOIN LATERAL (
-            SELECT ts, price, best_bid, best_ask
-            FROM market_tick
-            WHERE product_id = so.product_id
+            SELECT
+                tick.ts,
+                tick.price,
+                tick.best_bid,
+                tick.best_ask,
+                tick.product_id AS source_product_id,
+                COALESCE(
+                    NULLIF(
+                        to_jsonb(tick)->>'trading_product_id',
+                        ''
+                    ),
+                    tick.product_id
+                ) AS trading_product_id
+            FROM market_tick AS tick
+            WHERE COALESCE(
+                    NULLIF(
+                        to_jsonb(tick)->>'trading_product_id',
+                        ''
+                    ),
+                    tick.product_id
+                  ) = so.product_id
               AND ts >= rh.created_at
             ORDER BY ts ASC
             LIMIT 1

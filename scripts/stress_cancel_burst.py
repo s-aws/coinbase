@@ -86,6 +86,7 @@ def _fresh_operator_transport(
         runtime_controller=controller,
         stealth_commands=unused_stealth_port,
         stealth_queries=unused_stealth_port,
+        execution_product_ids=(),
     )
     return dashboard_server.OperatorWebSocketTransport(
         execution_core=execution_core,

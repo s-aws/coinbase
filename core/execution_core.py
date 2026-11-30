@@ -12,7 +12,17 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Generic, Mapping, Optional, Protocol, TypeVar
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    Generic,
+    Mapping,
+    Optional,
+    Protocol,
+    TypeVar,
+)
 
 from core.enums import (
     EngineState,
@@ -464,10 +474,23 @@ class ExecutionCore:
         runtime_controller: RuntimeLifecyclePort,
         stealth_commands: StealthOrderCommandPort,
         stealth_queries: StealthOrderQueryPort,
+        execution_product_ids: Collection[str],
     ) -> None:
         self._runtime_controller = runtime_controller
         self._stealth_commands = stealth_commands
         self._stealth_queries = stealth_queries
+        self._execution_product_ids = frozenset(execution_product_ids)
+
+    def _require_execution_product_id(self, product_id: Any) -> str:
+        """Reject public source aliases and unconfigured execution products."""
+
+        if not isinstance(product_id, str) or product_id not in (
+            self._execution_product_ids
+        ):
+            raise ValueError(
+                f"product_id is not configured for execution: {product_id!r}"
+            )
+        return product_id
 
     def runtime_status(self) -> RuntimeStatusSnapshot:
         """Return one coherent lifecycle snapshot from the runtime owner."""
@@ -605,6 +628,7 @@ class ExecutionCore:
         self,
         request: CreateStealthOrderRequest,
     ) -> str:
+        self._require_execution_product_id(request.product_id)
         return self._stealth_commands.create_stealth_order(
             stealth_order_id=request.client_order_id,
             product_id=request.product_id,
@@ -646,11 +670,13 @@ class ExecutionCore:
     ) -> OriginatingCommandResult[Dict[str, Any]]:
         """Atomically admit one deterministic, resumable span operation."""
 
-        return self._run_originating(
-            lambda: self._stealth_commands.create_stealth_order_span(
+        def create_span() -> Dict[str, Any]:
+            self._require_execution_product_id(request.span.get("product_id"))
+            return self._stealth_commands.create_stealth_order_span(
                 deepcopy(dict(request.span))
             )
-        )
+
+        return self._run_originating(create_span)
 
     def import_stealth_orders(
         self,

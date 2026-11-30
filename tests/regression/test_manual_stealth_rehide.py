@@ -357,6 +357,7 @@ def test_execution_core_registers_rehide_once_outside_sid_lock(rehide_bridge):
         runtime_controller=controller,
         stealth_commands=bridge,
         stealth_queries=bridge,
+        execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
     lock_held = False
     original_lock = bridge._get_order_action_lock(SID)
@@ -399,6 +400,7 @@ def test_admitted_rehide_rechecks_readiness_but_may_finish_after_pause(
         runtime_controller=controller,
         stealth_commands=bridge,
         stealth_queries=bridge,
+        execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
     @contextmanager

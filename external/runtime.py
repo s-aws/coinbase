@@ -47,7 +47,7 @@ def fetch_products(
     rest_client: StartupRestClient,
     product_ids: Iterable[str],
 ) -> dict[str, dict[str, Any]]:
-    """Fetch configured products and reject malformed venue responses."""
+    """Fetch exact configured products and reject malformed venue responses."""
 
     products: dict[str, dict[str, Any]] = {}
     for requested_product_id in product_ids:
@@ -64,8 +64,12 @@ def fetch_products(
                 "Coinbase product response omitted product_id",
                 api_error_code="malformed_product_response",
             )
-        if product.get("trading_disabled") is False:
-            products[str(product_id)] = product
+        if str(product_id) != str(requested_product_id):
+            raise CoinbaseAPIError(
+                "Coinbase product response did not match the requested product",
+                api_error_code="malformed_product_response",
+            )
+        products[str(product_id)] = product
     return products
 
 

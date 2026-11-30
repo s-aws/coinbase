@@ -242,6 +242,7 @@ def test_spread_samples_use_constant_space_without_dashboard_clients(monkeypatch
 
     assert dashboard_server._take_spread_snapshot(transport) == [{
         "product_id": "BTC-USDC",
+        "source_product_id": "BTC-USDC",
         "bid": 100.0,
         "ask": 102.0,
         "mid": 101.0,

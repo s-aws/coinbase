@@ -201,6 +201,30 @@ def test_warm_load_replays_rows_into_explicit_tracker():
     assert snap["BTC-USDC"]["price"] == pytest.approx(50_250.0)
 
 
+def test_warm_load_prefers_persisted_execution_product_identity():
+    from datetime import datetime, timezone
+    from business import market_metrics
+
+    now = datetime.now(timezone.utc)
+
+    class _HistoryReader:
+        def load_recent_market_ticks(self, _lookback_minutes):
+            return [{
+                "product_id": "BTC-USD",
+                "trading_product_id": "BTC-USDC",
+                "ts": now,
+                "price": 100.0,
+            }]
+
+    tracker = market_metrics.MarketMetricsTracker()
+    assert market_metrics.warm_load_from_market_tick(
+        tracker,
+        _HistoryReader(),
+    ) == 1
+    snapshot = tracker.snapshot(windows_minutes=(1,), now_ts=now.timestamp())
+    assert set(snapshot) == {"BTC-USDC"}
+
+
 def test_warm_load_returns_zero_on_db_error():
     from business import market_metrics
 

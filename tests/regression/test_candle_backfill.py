@@ -24,6 +24,7 @@ _CLOCK = 1_800_000_000.0
 def _settings(
     *,
     products: tuple[str, ...] = ("BTC-USD",),
+    ticker_to_trading: dict[str, str] | None = None,
     api_key: str | None = "key",
     api_secret: str | None = "secret",
 ) -> RuntimeSettings:
@@ -34,7 +35,7 @@ def _settings(
             spot_product_ids=products,
             derivatives_product_ids=(),
             metadata={},
-            ticker_to_trading={},
+            ticker_to_trading=ticker_to_trading or {},
         ),
         dashboard_host="localhost",
         dashboard_port=8765,
@@ -163,6 +164,24 @@ def test_dry_run_discloses_deduplicated_scope_without_side_effects() -> None:
     assert client.calls == []
     assert not db.cursor_requested
     assert db.disconnected
+    assert store.ensure_calls == 0
+
+
+def test_default_scope_uses_public_market_source_products() -> None:
+    status, report, _disclosure, client, db, store = _run(
+        ["--dry-run", "--hours", "1"],
+        settings=_settings(
+            products=("BTC-USDC",),
+            ticker_to_trading={"BTC-USD": "BTC-USDC"},
+            api_key=None,
+            api_secret=None,
+        ),
+    )
+
+    assert status == 0
+    assert report["scope"]["products"] == ["BTC-USD"]
+    assert client.calls == []
+    assert not db.cursor_requested
     assert store.ensure_calls == 0
 
 

@@ -40,7 +40,7 @@ stage.
 | [Terminal Follow-Up Origination](TERMINAL_FOLLOW_UP_ORIGINATION.md) | `IMPLEMENTED` | Restart-idempotent terminal decisions plus atomic managed-child, flat-lineage, and cancellation-budget commit | Reviewing filled/cancelled follow-up identity, replay, cap concurrency, or recovery |
 | [Operator Console](OPERATOR_CONSOLE.md) | `ACCEPTED` | Stage 1 JSON-RPC, Stage 2A schema, and prerequisite application boundary implemented; no remaining console stage is active | Reviewing operator UI, protocol, frontend tooling, static delivery, or deployment prerequisites |
 | [Operator Protocol](OPERATOR_PROTOCOL.md) | `IMPLEMENTED` | Stage 1 framing, Stage 2A bidirectional contracts, and Stage 7.2 clean typed-command surface | Reviewing operator wire framing, method dispatch, identifiers, errors, results, notifications, or backup versions |
-| [Public Market-Data Component](PUBLIC_MARKET_DATA_COMPONENT.md) | `IMPLEMENTED` | Checklist item 6, Stages 6.1-6.3C, plus separately approved `market_tick` precision and public-ticker numeric-admission amendments complete | Reviewing public feed ownership, replica health/continuity, numeric admission, market telemetry, metrics hydration, ticker persistence, precision, or continuity boundaries |
+| [Public Market-Data Component](PUBLIC_MARKET_DATA_COMPONENT.md) | `IMPLEMENTED` | Checklist item 6, Stages 6.1-6.3C, plus `market_tick` precision, numeric admission, and public-source/execution-product routing amendments complete | Reviewing public feed ownership, symbol routing, subscriptions, replica health/continuity, numeric admission, telemetry identity, metrics hydration, ticker persistence, precision, or continuity boundaries |
 
 Read only the task-relevant spec. Do not bulk-load this directory.
 

@@ -184,7 +184,7 @@ def build_pipeline_engine(
         channels=(ChannelType.USER.value,),
         private_channels=(ChannelType.USER.value,),
         public_channels=(),
-        product_ids=("BTC-USDC",),
+        private_product_ids=("BTC-USDC",),
     )
     persistence = DatabaseOrderPersistenceAdapter(order_database.DB_CLIENT)
     engine = OrderEngine(
@@ -199,7 +199,7 @@ def build_pipeline_engine(
             OfflineWebSocketClientFactory().create_private
         ),
         websocket_connection_runner=run_websocket_connection,
-        product_ids=subscription.product_ids,
+        product_ids=subscription.private_product_ids,
         private_channels=subscription.private_channels,
         order_post_only={"BUY": False, "SELL": False},
         max_workers=max_workers,

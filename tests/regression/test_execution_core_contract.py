@@ -184,6 +184,7 @@ def test_runtime_admin_commands_return_immutable_typed_results() -> None:
         runtime_controller=runtime,
         stealth_commands=_bridge_for(_manager_with_nested_orders()),
         stealth_queries=_bridge_for(_manager_with_nested_orders()),
+        execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
     initial = execution_core.runtime_status()
@@ -216,6 +217,7 @@ def test_stealth_query_is_enum_filtered_and_deeply_detached() -> None:
         runtime_controller=_RuntimeLifecycleStub(),
         stealth_commands=_bridge_for(manager),
         stealth_queries=_bridge_for(manager),
+        execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
     hidden = execution_core.snapshot_stealth_orders(
@@ -277,6 +279,7 @@ def test_operator_projection_routes_through_execution_core_and_is_detached() -> 
         runtime_controller=_RuntimeLifecycleStub(),
         stealth_commands=bridge,
         stealth_queries=bridge,
+        execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
     projection = execution_core.snapshot_stealth_order_projection()
@@ -375,7 +378,8 @@ def test_main_composes_one_execution_core_from_existing_owners(
     )
     configure_order = Mock(name="configure_order_runtime_dependencies")
     subscription = SimpleNamespace(
-        product_ids=("BTC-USDC",),
+        public_product_ids=("BTC-USD",),
+        private_product_ids=("BTC-USDC",),
         public_channels=("heartbeats", "ticker"),
         private_channels=("heartbeats", "user"),
     )
@@ -386,7 +390,13 @@ def test_main_composes_one_execution_core_from_existing_owners(
     settings = SimpleNamespace(
         api_key="test-key",
         api_secret="test-secret",
-        products=SimpleNamespace(ticker_to_trading={}),
+        products=SimpleNamespace(
+            spot_product_ids=(),
+            derivatives_product_ids=(),
+            product_ids=(),
+            ticker_to_trading={},
+            default_spot_product_id=None,
+        ),
         order_post_only=True,
         dashboard_host="127.0.0.1",
         dashboard_port=8765,
@@ -505,6 +515,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
         product_catalog={
             "derivatives": [],
             "spot": [],
+            "default_spot_product_id": None,
             "metadata": {},
         },
         market_metrics_reader=market_metrics_tracker,
@@ -560,7 +571,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
             websocket_client_factory.create_private
         ),
         "websocket_connection_runner": websocket_connection_runner,
-        "product_ids": subscription.product_ids,
+        "product_ids": subscription.private_product_ids,
         "private_channels": subscription.private_channels,
         "order_post_only": True,
         "stealth_order_bridge": bridge,
@@ -580,7 +591,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
         "market_metrics_warm_loader"
     )
     assert market_data_arguments == {
-        "product_ids": subscription.product_ids,
+        "product_ids": subscription.public_product_ids,
         "public_channels": subscription.public_channels,
         "websocket_client_builder": websocket_client_factory.create_public,
         "websocket_connection_runner": websocket_connection_runner,
@@ -601,6 +612,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
         runtime_controller=controller,
         stealth_commands=bridge,
         stealth_queries=bridge,
+        execution_product_ids=(),
     )
     assert runtime.execution_core is execution_core
     assert runtime.reconciliation_order_status_reader is execution_persistence
@@ -683,11 +695,13 @@ def test_dashboard_projection_adapter_updates_composed_store(
         100.0,
         price_24h=95.0,
         cb_time="2026-11-27T00:00:00Z",
+        source_product_id=None,
     )
     publisher.record_spread.assert_called_once_with(
         "BTC-USD",
         99.0,
         101.0,
+        source_product_id=None,
     )
 
 
@@ -772,7 +786,9 @@ def _originating_command_cases():
         (
             "create_stealth_order_span",
             lambda core: core.create_stealth_order_span(
-                CreateStealthOrderSpanRequest(span={"span_id": "span-1"})
+                CreateStealthOrderSpanRequest(
+                    span={"span_id": "span-1", "product_id": "BTC-USD"}
+                )
             ),
         ),
         (
@@ -875,7 +891,33 @@ def _running_execution_core(
         runtime_controller=controller,
         stealth_commands=commands,
         stealth_queries=Mock(name="stealth_queries"),
+        execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
+
+
+def test_originating_order_rejects_public_source_alias() -> None:
+    commands = _command_port()
+    controller = RuntimeController()
+    assert controller.complete_startup() is True
+    execution_core = ExecutionCore(
+        runtime_controller=controller,
+        stealth_commands=commands,
+        stealth_queries=Mock(name="stealth_queries"),
+        execution_product_ids=("BTC-USDC",),
+    )
+    request = CreateStealthOrderRequest(
+        product_id="BTC-USD",
+        side=OrderSide.BUY,
+        total_size=1.0,
+        limit_price=100.0,
+        reveal_condition={"type": "time_delay", "delay_seconds": 0},
+    )
+
+    with pytest.raises(ValueError, match="not configured for execution"):
+        execution_core.create_stealth_order(request)
+
+    commands.create_stealth_order.assert_not_called()
+    assert controller.total_inflight() == 0
 
 
 def _maintenance_command_cases():
@@ -1011,6 +1053,7 @@ def test_strategy_maintenance_rejects_startup_and_shutdown_states(
         runtime_controller=controller,
         stealth_commands=commands,
         stealth_queries=Mock(name="stealth_queries"),
+        execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
     outcome = invoke(execution_core)
@@ -1047,6 +1090,7 @@ def test_wind_down_cancel_rejects_after_stopped() -> None:
         runtime_controller=controller,
         stealth_commands=commands,
         stealth_queries=Mock(name="stealth_queries"),
+        execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
     outcome = execution_core.cancel_stealth_order(

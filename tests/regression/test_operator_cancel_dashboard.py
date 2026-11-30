@@ -80,6 +80,7 @@ def command_case(monkeypatch):
         runtime_controller=controller,
         stealth_commands=bridge,
         stealth_queries=bridge,
+        execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
     websocket = Mock(send=AsyncMock())
     transport = operator_transport(execution_core)

@@ -361,7 +361,7 @@ def main(
         products = _normalize_products(
             args.products
             if args.products is not None
-            else settings.products.product_ids
+            else settings.products.public_product_ids
         )
     except ValueError as exc:
         parser.error(str(exc))

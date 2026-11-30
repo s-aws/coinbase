@@ -106,6 +106,8 @@ class MarketDataProjectionSink(Protocol):
         price: float,
         price_24h: Optional[float] = None,
         cb_time: Any = None,
+        *,
+        source_product_id: Optional[str] = None,
     ) -> None: ...
 
     def record_spread(
@@ -113,6 +115,8 @@ class MarketDataProjectionSink(Protocol):
         product_id: str,
         bid: float,
         ask: float,
+        *,
+        source_product_id: Optional[str] = None,
     ) -> None: ...
 
 
@@ -123,6 +127,7 @@ class MarketDataPersistence(Protocol):
         self,
         *,
         product_id: str,
+        trading_product_id: Optional[str] = None,
         recorded_at: float,
         price: float,
         best_bid: float | None,

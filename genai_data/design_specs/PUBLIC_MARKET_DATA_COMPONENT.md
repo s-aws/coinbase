@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29; precision and public-ticker numeric-admission amendments approved on 2026-11-30 |
+| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29; precision, public-ticker numeric admission, and product-routing/telemetry-identity amendments approved on 2026-11-30 |
 | Checklist or objective | Modular-monolith checklist item 6 |
-| Last evidence review | 2026-11-30 separately approved public-ticker numeric-admission implementation based on `5137331f` |
-| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C plus the precision and numeric-admission amendments implemented, reconciled, and validated |
+| Last evidence review | 2026-11-30 separately approved public-source/execution-product routing and telemetry-identity implementation based on `27359689` |
+| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C plus the precision, numeric-admission, and product-routing amendments implemented, reconciled, and validated |
 
 ## Problem
 
@@ -81,6 +81,14 @@ approved strategy-safety behavior.
   business policy remain with their respective owners.
 - The dashboard receives a snapshot callable. It cannot discover or mutate the
   tracker through a global getter.
+- `ProductConfiguration` owns the one-hop symbol contract. `spot` and
+  `derivatives` are exact execution products; each has exactly one public
+  source, itself unless `ticker_to_trading` supplies an exceptional source.
+  Public and private subscriptions use those distinct sets, and startup
+  validates the union before any worker can launch.
+- Market evidence is target-keyed for strategy, metrics, fee signals, and
+  operator presentation while retaining its public source as provenance.
+  Originating execution commands accept configured execution products only.
 - `DatabaseMarketDataPersistenceAdapter` owns all `market_tick` SQL, lazy DDL,
   conditional legacy numeric-typmod removal, cursor use, and transaction
   boundaries. Storage preparation is isolated from the shared order cursor.
@@ -174,6 +182,73 @@ single-owner concurrency, incompatible-schema failure, and finite-only metrics.
 The complete local non-external gate passes 2,018 tests with 17 skipped and 11
 external tests deselected. Changed-Python compilation, diff check, and the
 372-file/8,824-symbol/1,638-test/207-semantic-record graph build/check pass.
+
+## Separately Approved Product-Routing and Telemetry-Identity Amendment
+
+The 2026-11-30 focused review found that the dormant
+`ticker_to_trading` feature was only applied to live strategy/metric effects.
+Order creation, public/private subscriptions, catalog fetches, operator
+presentation, persisted ticks, warm hydration, and lifecycle auditing used
+incompatible identities. Re-enabling `BTC-USD -> BTC-USDC` would therefore have
+made the strategy look for a different product than the one the operator could
+create, while restart hydration rebuilt a third view.
+
+The approved correction defines one direct contract:
+
+- `spot` and `derivatives` contain exact execution instruments. They feed the
+  private user subscription, operator order catalog, order admission, and
+  exchange placement unchanged.
+- `ticker_to_trading` is a public-source-to-execution-target exception. Every
+  target must be configured for execution, every target has at most one source,
+  a non-identity source cannot simultaneously be an execution product, and
+  chains or suffix inference do not exist. Absence means identity routing.
+- Startup fetches the union of source and execution products, preserves the
+  configured lists when refreshing `products.json`, and aborts when Coinbase
+  reports any required product missing, disabled, or without an affirmative
+  enabled state. A transient remote failure may use only a complete enabled
+  cached union.
+- `default_spot_product_id` affects only initial operator selection. The
+  tracked catalog exposes both `BTC-USDC` and `BTC-USD`, defaults to
+  `BTC-USDC`, and never silently substitutes either instrument.
+- `ExecutionCore` owns the immutable execution-product allowlist for all
+  single, imported, and span roots. Public aliases cannot bypass the operator
+  catalog. Children inherit their already-admitted exact product.
+- Public ticker strategy/anchor calls retain source input so the bridge's one
+  resolver remains authoritative. Metrics, adaptive volume, and operator
+  `product_id` use the resolved target. Operator ticker/spread payloads add
+  `source_product_id` so the UI can match an order without falsifying venue
+  provenance.
+- `market_tick.product_id` remains the public source. Additive nullable
+  `trading_product_id` freezes the route selected when the observation was
+  recorded. New rows always populate both. Warm replay and lifecycle auditing
+  prefer the persisted target; legacy rows with no target remain keyed by their
+  source rather than being relabeled by current configuration.
+- The optional candle backfill defaults to public source IDs; explicit CLI
+  product arguments remain exact operator scope. Fee diagnostics and order
+  validation continue to use execution products.
+
+CDE instruments remain identity-routed. CDE funding, collateral, settlement,
+and balance conversion are account concerns and are deliberately not encoded
+in product-symbol routing. Trading schema, order/fill identity, Coinbase order
+requests, public retry/continuity policy, deployment bootstrap, destructive
+reset, ticker structural admission, and crossed-quote policy are unchanged.
+`market_tick` remains lazy optional telemetry, so its additive column is not a
+required deployment-schema table.
+
+Acceptance coverage proves topology validation, split subscriptions, catalog
+union preservation, missing/disabled fail-close behavior, execution-only
+origination, non-identity ordered ticker effects, dual-identity persistence,
+legacy-compatible history reads, target-key warm replay, source-aware audit
+correlation, operator protocol/UI provenance, and source-scoped candle
+backfill without external I/O.
+
+Implementation evidence: the exact regression gate passes 1,236 tests with 17
+skipped. The complete local non-external gate passes 2,049 tests with 17 skipped
+and 11 external tests deselected. Changed-Python compilation, JSON parsing,
+tool-capability digest validation, and `git diff --check` pass. Repository-graph
+build/check reports 373 files, 8,896 symbols, 1,658 indexed tests, and 208
+semantic records with no parse findings, fatal errors, history-snapshot errors,
+or mismatches.
 
 ## Separately Approved Public-Ticker Numeric-Admission Amendment
 
@@ -730,6 +805,8 @@ as UTC. Aware timestamps retain their supplied timezone.
 ## Implementation Mapping
 
 - Composition: `main.py::build_application_runtime`
+- Product topology and split subscriptions: `configuration.py`
+- Exact execution-product admission: `core/execution_core.py::ExecutionCore`
 - Public owner: `business/public_market_data.py::PublicMarketDataComponent`
 - Passive replica health:
   `business/public_feed_health.py::PublicFeedHealthTracker`
@@ -750,6 +827,9 @@ as UTC. Aware timestamps retain their supplied timezone.
   `database/market_data_persistence.py::DatabaseMarketDataPersistenceAdapter`
 - Private execution owner: `core/order_engine.py::OrderEngine`
 - Dashboard reader: `dashboard_server.py::_build_market_metrics_payload`
+- Operator ticker/source contract: `operator_api/schema.json`
+- Source-aware lifecycle audit: `genai_tools/audit_order_lifecycle.py`
+- Source-scoped optional candle archive: `genai_tools/backfill_candles.py`
 - Regression coverage: `tests/regression/test_market_metrics_tracker.py`,
   `tests/regression/test_market_tick_recorder.py`,
   `tests/regression/test_public_market_data_component.py`,

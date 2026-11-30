@@ -2,6 +2,49 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for Market-Data Consistency Checklist item 1.
+- Completed implementation objective: public market-source identity and exact
+  execution-product identity now form one explicit, restart-stable routing
+  contract.
+  Configured `spot`/`derivatives` IDs remain exact execution instruments;
+  `ticker_to_trading` directly maps an exceptional public source to one
+  configured execution target; public and private subscriptions, product
+  metadata, operator projections, telemetry, warm hydration, and lifecycle
+  auditing must agree with that contract.
+- Approval: after a focused configuration, startup catalog, public/private
+  subscription, order creation, operator UI/protocol, telemetry schema,
+  hydration, audit, candle-backfill, existing-data, failure, documentation,
+  and graph review, the operator explicitly approved implementation on
+  2026-11-30. The approved failure policy is fail closed: a configured
+  execution target reported missing or trading-disabled aborts startup, and
+  USD/USDC instruments are never silently substituted.
+- Approved scope: configuration validation and persistence; split public-source
+  and private-execution subscriptions; union metadata loading; target-keyed
+  strategy and operator projections with additive source provenance; a
+  configured USDC spot default; dual-identity `market_tick` storage and warm
+  replay; lifecycle-audit correlation; candle-backfill default source scope;
+  focused/full tests; living documentation; repository graph; and the required
+  task-ending commit.
+- Explicit non-goals: do not contact Coinbase, mutate a live database, deploy,
+  reset data, infer instruments from suffixes, model CDE funding/collateral,
+  silently fall back between USD and USDC, change order/fill identity, alter
+  ticker structural admission or crossed-quote policy, begin Stage 3F or
+  modular-monolith item 9, add the future CLI, or push Git history.
+- Preserved boundaries: CDE instruments remain identity-routed and
+  funding/collateral remains account state; order/fill identity, children,
+  ticker ordering, public retry/continuity policy, deployment/bootstrap/reset,
+  and Coinbase order requests are unchanged. Legacy `market_tick` rows remain
+  source-keyed instead of being relabeled by current configuration.
+- Validation: the complete local non-external gate passes 2,049 tests with 17
+  skipped and 11 external tests deselected; the exact regression gate passes
+  1,236 tests with 17 skipped. Focused routing coverage passes 212 tests.
+  Changed-Python compilation, JSON parsing, tool-capability digest validation,
+  and diff check pass. Repository-graph build reports 373 files, 8,896 symbols,
+  1,658 indexed tests, and 208 semantic records with no parse findings, fatal
+  errors, history-snapshot errors, or check mismatches.
+- Remaining checklist: structural ticker-envelope admission and finite crossed-
+  quote policy remain items 3 and 4, separately gated. Item 3 is the recommended
+  next focused review; no implementation is approved.
 - Completed implementation objective: finite public-ticker numeric admission
   before the first per-ticker side effect. Price, bid, ask, and 24-hour volume
   are normalized independently; unusable present values become the established
@@ -546,11 +589,16 @@ work into a parallel operator CLI implementation.
 
 ### Pending Market-Data Consistency Checklist
 
-1. `PENDING`: persisted `market_tick` rows use the public ticker product ID,
-   while live metrics prefer the resolved trading product ID. The current
-   mapping is empty, but enabling it would split warm-loaded and live metric
-   buckets. Review resolver ownership and existing-row compatibility before a
-   change.
+1. `COMPLETE`: public market-source and exact execution-product identity are
+   explicit across configuration, subscriptions, startup
+   metadata, strategy/operator projections, dual-identity `market_tick`
+   persistence, warm hydration, lifecycle auditing, and candle-backfill
+   defaults. Configured missing/disabled execution targets fail startup and
+   USD/USDC instruments are never silently substituted. The complete gate
+   passes 2,049 tests with 17 skipped and 11 external tests deselected; the
+   exact regression gate passes 1,236 tests with 17 skipped. Repository-graph
+   build/check is reconciled at 373 files, 8,896 symbols, 1,658 indexed tests,
+   and 208 semantic records.
 2. `COMPLETE`: public ticker price, bid, ask, and 24-hour volume now cross one
    finite field-level admission boundary before strategy or presentation
    effects. Invalid present fields become the established zero/unavailable

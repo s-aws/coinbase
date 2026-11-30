@@ -218,6 +218,13 @@ telemetry, and health. `OrderEngine` retains only private authenticated-feed
 and execution-lifecycle ownership. Both consumers receive the same mechanical
 `external.websocket_connection.run_websocket_connection` path from `main.py`;
 the runner owns no channel, retry, generation, message, or strategy policy.
+
+The product-routing amendment adds no module edge. `configuration.py` derives
+public-source and private-execution product sets; `main.py` injects those sets
+and the existing resolver into their current owners. Market persistence adds a
+source/target field through its existing consumer-owned port. `ExecutionCore`
+receives a plain immutable execution-product collection and does not import
+configuration or market-data modules.
 This empties item 6 and reduces the frozen totals from 5/0/23/6 to 3/0/19/5.
 Stage 6.3A additionally classifies `business.public_feed_health` as market data.
 It is a same-zone helper owned by the public component, so passive replica

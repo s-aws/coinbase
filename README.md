@@ -159,11 +159,17 @@ export ENGINE_START_PAUSED="true"
 Do not commit credentials. Product scope, ticker mappings, increments, minimum
 sizes, and product-level policy are loaded from `products.json`; startup tries
 to refresh product metadata from Coinbase and falls back to that validated
-local catalog when the remote catalog is unavailable. A successful dashboard
-startup refresh rewrites the tracked `products.json` file and may leave the
-working tree dirty. Operator bootstrap uses that already-selected in-memory
-catalog, so a cache-write failure cannot make the UI disagree with the live
-runtime.
+local catalog when the remote catalog is transiently unavailable. `spot` and
+`derivatives` are exact execution products; public ticker sources are derived
+through the direct `ticker_to_trading` map. Public and private WebSockets use
+those separate identities. Coinbase reporting any required product missing or
+disabled aborts startup, and the runtime never substitutes USD and USDC
+instruments. `default_spot_product_id` controls only the initial operator
+selection (`BTC-USDC` in the tracked configuration). A successful startup
+refresh rewrites tracked metadata in `products.json` while preserving this
+routing intent and may leave the working tree dirty. Operator bootstrap uses
+that already-selected in-memory execution catalog, so a cache-write failure
+cannot make the UI disagree with the live runtime.
 
 The database defaults are `127.0.0.1:5432/postgres` with user/password
 `postgres`/`postgres`, so deployment requires every database variable

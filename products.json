@@ -1,5 +1,6 @@
 {
   "spot": [
+    "BTC-USDC",
     "BTC-USD"
   ],
   "derivatives": [
@@ -11,6 +12,7 @@
     "PAU-20DEC30-CDE"
   ],
   "ticker_to_trading": {},
+  "default_spot_product_id": "BTC-USDC",
   "metadata": {
     "BIP-20DEC30-CDE": {
       "type": "FUTURE",
@@ -118,6 +120,22 @@
       "base_min_size": "0.00000001",
       "quote_min_size": "1",
       "display_name": "BTC-USD",
+      "status": "online",
+      "mid_price": null,
+      "trading_disabled": false,
+      "contract_size": null,
+      "expiry": null
+    },
+    "BTC-USDC": {
+      "type": "SPOT",
+      "base_currency": null,
+      "quote_currency": null,
+      "base_increment": "0.00000001",
+      "quote_increment": "0.01",
+      "price_increment": "0.01",
+      "base_min_size": "0.00000001",
+      "quote_min_size": "1",
+      "display_name": "BTC-USDC",
       "status": "online",
       "mid_price": null,
       "trading_disabled": false,

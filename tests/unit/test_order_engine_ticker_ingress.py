@@ -520,12 +520,20 @@ def test_ticker_worker_suppresses_only_stale_product_side_effects():
     assert side_effects == [
         ("publish", "SOL-USD", stale_ticker, event_time),
         ("publish", "ETH-USD", accepted_ticker, event_time),
-        ("dashboard", ("ETH-USD", 20.0), {"cb_time": event_time}),
+        (
+            "dashboard",
+            ("ETH-USD", 20.0),
+            {
+                "cb_time": event_time,
+                "source_product_id": "ETH-USD",
+            },
+        ),
         ("spread", ("ETH-USD", 19.0, 21.0)),
         (
             "record",
             {
                 "product_id": "ETH-USD",
+                "trading_product_id": "ETH-USD",
                 "price": 20.0,
                 "best_bid": 19.0,
                 "best_ask": 21.0,

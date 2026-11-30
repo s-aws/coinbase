@@ -183,6 +183,7 @@ def _product_catalog():
     return {
         "derivatives": [],
         "spot": ["BTC-USD"],
+        "default_spot_product_id": "BTC-USD",
         "metadata": {
             "BTC-USD": {
                 "type": "SPOT",
@@ -1155,6 +1156,7 @@ def test_current_notification_builders_match_method_specific_contracts():
             transport,
             {
                 "product_id": "BTC-USD",
+                "source_product_id": "BTC-USD",
                 "price": 100.0,
                 "time": 1.0,
                 "server_time_ms": 1000,
@@ -1172,6 +1174,7 @@ def test_current_notification_builders_match_method_specific_contracts():
             transport,
             [{
                 "product_id": "BTC-USD",
+                "source_product_id": "BTC-USD",
                 "bid": 99.0,
                 "ask": 101.0,
                 "mid": 100.0,
@@ -1359,4 +1362,6 @@ def test_operator_pages_contain_only_the_versioned_wire_contract():
         assert "order_update" not in page
         assert "stealth_order_update" not in page
     assert "client_order_id: newRpcRequestId()" in manager
+    assert "defaultSpotProductId = catalog.default_spot_product_id" in manager
+    assert "ticker.source_product_id || ticker.product_id" in manager
     assert "sendRpc(RPC_METHODS.CREATE_SPAN" in span

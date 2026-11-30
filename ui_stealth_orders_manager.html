@@ -1872,6 +1872,7 @@
         const pendingCancelRequests = new Set();
         let orderedProducts = [];
         let allProducts = [];  // All available products from JSON
+        let defaultSpotProductId = null;
         let productMetadata = {};  // Product metadata (base_increment, etc.)
         let refreshInterval = null;
         let refreshCountdown = 5;
@@ -1932,6 +1933,7 @@
         function applyProducts(products) {
             const catalog = products || {};
             allProducts = [...(catalog.derivatives || []), ...(catalog.spot || [])].sort();
+            defaultSpotProductId = catalog.default_spot_product_id || null;
             productMetadata = catalog.metadata || {};
             productMetadataHandler.setProductMetadata(productMetadata);
             updateProductDropdown();
@@ -2083,6 +2085,7 @@
                 if (ticker.product_id && isFinite(parseFloat(ticker.price))) {
                     const slot = liveTickers[ticker.product_id] || {};
                     slot.price = parseFloat(ticker.price);
+                    slot.sourceProductId = ticker.source_product_id || ticker.product_id;
                     slot.ts = Date.now();
                     liveTickers[ticker.product_id] = slot;
                     if (ticker.product_id === document.getElementById('product_id').value) recomputeLivePreview();
@@ -2097,6 +2100,7 @@
                     if (isFinite(parseFloat(spread.bid))) slot.bid = parseFloat(spread.bid);
                     if (isFinite(parseFloat(spread.ask))) slot.ask = parseFloat(spread.ask);
                     if (isFinite(parseFloat(spread.mid))) slot.mid = parseFloat(spread.mid);
+                    slot.sourceProductId = spread.source_product_id || spread.product_id;
                     slot.ts = Date.now();
                     liveTickers[spread.product_id] = slot;
                     if (spread.product_id === selected) touchedSelected = true;
@@ -2313,6 +2317,10 @@
             select.innerHTML = options;
             if (currentValue && products.includes(currentValue)) {
                 select.value = currentValue;
+            } else if (
+                defaultSpotProductId && products.includes(defaultSpotProductId)
+            ) {
+                select.value = defaultSpotProductId;
             }
         }
 

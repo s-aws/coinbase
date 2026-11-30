@@ -44,7 +44,10 @@ def _positive_finite_or_none(value: Optional[float]) -> Optional[float]:
 
 @dataclass(frozen=True)
 class _QueuedMarketTick:
+    """One source observation attributed to its execution-product route."""
+
     product_id: str
+    trading_product_id: str
     recorded_at: float
     price: float
     best_bid: Optional[float]
@@ -82,7 +85,7 @@ class MarketTickRecorder:
             maxsize=int(queue_maxsize)
         )
 
-        self._last_submitted_at: dict[str, float] = {}
+        self._last_submitted_at: dict[tuple[str, str], float] = {}
         self._throttle_lock = threading.Lock()
         self._health_lock = threading.Lock()
         self._submitted = 0
@@ -104,6 +107,8 @@ class MarketTickRecorder:
         best_bid: Optional[float] = None,
         best_ask: Optional[float] = None,
         now: Optional[float] = None,
+        *,
+        trading_product_id: Optional[str] = None,
     ) -> bool:
         """Submit one downsampled tick without performing database work.
 
@@ -112,7 +117,8 @@ class MarketTickRecorder:
         shutdown, or telemetry-only queue loss.
         """
 
-        if not product_id or price is None:
+        effective_trading_product_id = trading_product_id or product_id
+        if not product_id or not effective_trading_product_id or price is None:
             return False
         if self._shutdown_event.is_set():
             return False
@@ -131,6 +137,7 @@ class MarketTickRecorder:
 
         queued_tick = _QueuedMarketTick(
             product_id=str(product_id),
+            trading_product_id=str(effective_trading_product_id),
             recorded_at=recorded_at,
             price=price_value,
             best_bid=_positive_finite_or_none(best_bid),
@@ -140,14 +147,18 @@ class MarketTickRecorder:
         with self._throttle_lock:
             if self._shutdown_event.is_set():
                 return False
-            last = self._last_submitted_at.get(queued_tick.product_id, 0.0)
+            route_key = (
+                queued_tick.product_id,
+                queued_tick.trading_product_id,
+            )
+            last = self._last_submitted_at.get(route_key, 0.0)
             if (recorded_at - last) < self._min_interval_seconds:
                 return False
 
             # Preserve the old recorder's failure throttle: even a failed or
             # dropped attempt suppresses another candidate until the next
             # interval, avoiding a hot-loop against unavailable telemetry.
-            self._last_submitted_at[queued_tick.product_id] = recorded_at
+            self._last_submitted_at[route_key] = recorded_at
             try:
                 self._queue.put_nowait(queued_tick)
             except Full:
@@ -169,6 +180,7 @@ class MarketTickRecorder:
             try:
                 self._persistence.insert_market_tick(
                     product_id=tick.product_id,
+                    trading_product_id=tick.trading_product_id,
                     recorded_at=tick.recorded_at,
                     price=tick.price,
                     best_bid=tick.best_bid,

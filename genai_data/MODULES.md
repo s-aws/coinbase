@@ -160,7 +160,9 @@ Passive configuration model and loader. Importing it performs no environment,
 file, network, or runtime-object construction. `load_runtime_settings()` reads
 the environment and `products.json` only when called by `main()`. It also owns
 the immutable `RuntimeSettings`, `ProductConfiguration`, and `Subscription`
-snapshots plus atomic product-cache serialization.
+snapshots plus atomic product-cache serialization. Product configuration owns
+exact execution IDs, direct public-source routing, the operator spot default,
+topology validation, and distinct public/private subscription product sets.
 
 ### `external/runtime.py`
 Composition adapters for constructing the Coinbase REST wrapper and WebSocket
@@ -214,8 +216,11 @@ typed strategy-maintenance commands, and typed wind-down commands. Originating
 work uses one atomic `application_command` admission registration and requires
 `RUNNING`; maintenance uses `application_maintenance` and accepts `RUNNING` or
 `PAUSED`; cancel and guarded cleanup use `application_wind_down` and may start
-until the runtime reaches `STOPPED`. It owns no domain lifecycle, persistence,
-exchange client, transport session, or database transaction.
+until the runtime reaches `STOPPED`. Single/import/span origination also
+requires membership in the immutable configured execution-product set, so a
+public ticker alias cannot become an order instrument. It owns no domain
+lifecycle, persistence, exchange client, transport session, or database
+transaction.
 
 ### `core/execution_ports.py`
 Consumer-owned structural protocols for execution persistence, the projection
@@ -502,10 +507,11 @@ latter subsystem and cancel/re-entry distance policy are absent here.
   unknown-count evidence without reusing per-replica counter diagnostics
 - `business/market_data_ports.py`: narrow public WebSocket,
   strategy/projection, and persistence contracts owned by market-data consumers
-- `business/market_tick_recorder.py`: instance-owned per-product throttle,
+- `business/market_tick_recorder.py`: instance-owned per-source/target throttle,
   bounded non-blocking submission queue, persistence/retention workers, and
-  detached health counters; non-finite time/price evidence is rejected and
-  invalid optional quotes are omitted before queue admission
+  detached health counters; each row retains both public source and execution
+  target, non-finite time/price evidence is rejected, and invalid optional
+  quotes are omitted before queue admission
 - `business/market_metrics.py`: instance-owned rolling minute buckets,
   timestamp-monotonic latest marker, finite-value admission, and injected
   best-effort history replay
@@ -553,12 +559,13 @@ introduce parallel implementations.
 
 ### `database/market_data_persistence.py`
 Concrete `market_tick` adapter composed by `main.py`. It owns lazy table/index
-DDL, conditional removal of legacy fixed numeric typmods, per-row inserts,
-retention deletes, and startup history SELECTs. Lazy storage preparation and
-history replay each use and close a short-lived independent client, so a schema
-lock wait or multi-day read cannot occupy the execution client's cursor lock.
-Live row writes and retention retain the shared runtime database client's
-serialized transaction lock.
+DDL, additive nullable `trading_product_id`, conditional removal of legacy
+fixed numeric typmods, per-row inserts, retention deletes, and legacy-compatible
+startup history SELECTs. Lazy storage preparation and history replay each use
+and close a short-lived independent client, so a schema lock wait or multi-day
+read cannot occupy the execution client's cursor lock. Live row writes and
+retention retain the shared runtime database client's serialized transaction
+lock.
 
 ### `database/schema.py`
 Single ordered additive bootstrap for all required runtime trading tables.

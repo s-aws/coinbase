@@ -460,7 +460,12 @@
     },
     "productCatalog": {
       "type": "object",
-      "required": ["derivatives", "spot", "metadata"],
+      "required": [
+        "derivatives",
+        "spot",
+        "default_spot_product_id",
+        "metadata"
+      ],
       "properties": {
         "derivatives": {
           "type": "array",
@@ -470,6 +475,7 @@
           "type": "array",
           "items": {"type": "string"}
         },
+        "default_spot_product_id": {"type": ["string", "null"]},
         "metadata": {
           "type": "object",
           "additionalProperties": {"$ref": "#/$defs/productMetadata"}
@@ -831,9 +837,16 @@
     },
     "tickerProjection": {
       "type": "object",
-      "required": ["product_id", "price", "time", "server_time_ms"],
+      "required": [
+        "product_id",
+        "source_product_id",
+        "price",
+        "time",
+        "server_time_ms"
+      ],
       "properties": {
         "product_id": {"type": "string"},
+        "source_product_id": {"type": "string"},
         "price": {"type": "number"},
         "time": {"type": "number"},
         "server_time_ms": {"type": "integer"},
@@ -844,9 +857,10 @@
     },
     "spreadProjection": {
       "type": "object",
-      "required": ["product_id", "bid", "ask", "mid"],
+      "required": ["product_id", "source_product_id", "bid", "ask", "mid"],
       "properties": {
         "product_id": {"type": "string"},
+        "source_product_id": {"type": "string"},
         "bid": {"type": "number"},
         "ask": {"type": "number"},
         "mid": {"type": "number"}

@@ -314,6 +314,8 @@ class OperatorWebSocketTransport:
         price: float,
         price_24h: Optional[float] = None,
         cb_time: Any = None,
+        *,
+        source_product_id: Optional[str] = None,
     ) -> None:
         _broadcast_ticker(
             self,
@@ -321,6 +323,7 @@ class OperatorWebSocketTransport:
             price,
             price_24h=price_24h,
             cb_time=cb_time,
+            source_product_id=source_product_id,
         )
 
     def record_spread(
@@ -328,8 +331,16 @@ class OperatorWebSocketTransport:
         product_id: str,
         bid: float,
         ask: float,
+        *,
+        source_product_id: Optional[str] = None,
     ) -> None:
-        _record_spread_tick(self, product_id, bid, ask)
+        _record_spread_tick(
+            self,
+            product_id,
+            bid,
+            ask,
+            source_product_id=source_product_id,
+        )
 
 
 def _build_market_metrics_payload(
@@ -2001,6 +2012,8 @@ def _broadcast_ticker(
     price: float,
     price_24h: float = None,
     cb_time: Any = None,
+    *,
+    source_product_id: Optional[str] = None,
 ):
     """Broadcast ticker/price update to all connected chart clients.
 
@@ -2040,6 +2053,7 @@ def _broadcast_ticker(
         # equivalent — chart consumers should prefer it.
         ticker_data = {
             "product_id": product_id,
+            "source_product_id": source_product_id or product_id,
             "price": float(price),
             "time": datetime.utcnow().timestamp(),
             # New (additive) fields for clock-skew detection. Both are
@@ -2120,6 +2134,8 @@ def _record_spread_tick(
     product_id: str,
     bid: float,
     ask: float,
+    *,
+    source_product_id: Optional[str] = None,
 ) -> None:
     """Record a bid/ask tick for spread monitoring.
     
@@ -2139,9 +2155,11 @@ def _record_spread_tick(
                 'ask_total': 0.0,
                 'sample_count': 0,
                 'last_window': datetime.utcnow().timestamp(),
+                'source_product_id': source_product_id or product_id,
             }
 
         data = transport.spread_data[product_id]
+        data['source_product_id'] = source_product_id or product_id
         data['bid_total'] += float(bid)
         data['ask_total'] += float(ask)
         data['sample_count'] += 1
@@ -2177,6 +2195,8 @@ class _DashboardProjectionPublisher(Protocol):
         price: float,
         price_24h: Optional[float] = None,
         cb_time: Any = None,
+        *,
+        source_product_id: Optional[str] = None,
     ) -> None: ...
 
     def record_spread(
@@ -2184,6 +2204,8 @@ class _DashboardProjectionPublisher(Protocol):
         product_id: str,
         bid: float,
         ask: float,
+        *,
+        source_product_id: Optional[str] = None,
     ) -> None: ...
 
 
@@ -2230,12 +2252,15 @@ class DashboardExecutionProjectionSink:
         price: float,
         price_24h: Optional[float] = None,
         cb_time: Any = None,
+        *,
+        source_product_id: Optional[str] = None,
     ) -> None:
         self._publisher.publish_ticker(
             product_id,
             price,
             price_24h=price_24h,
             cb_time=cb_time,
+            source_product_id=source_product_id,
         )
 
     def record_spread(
@@ -2243,8 +2268,15 @@ class DashboardExecutionProjectionSink:
         product_id: str,
         bid: float,
         ask: float,
+        *,
+        source_product_id: Optional[str] = None,
     ) -> None:
-        self._publisher.record_spread(product_id, bid, ask)
+        self._publisher.record_spread(
+            product_id,
+            bid,
+            ask,
+            source_product_id=source_product_id,
+        )
 
 
 def _take_spread_snapshot(
@@ -2263,6 +2295,7 @@ def _take_spread_snapshot(
             avg_ask = data['ask_total'] / sample_count
             snapshot.append({
                 'product_id': product_id,
+                'source_product_id': data['source_product_id'],
                 'bid': round(avg_bid, 8),
                 'ask': round(avg_ask, 8),
                 'mid': round((avg_bid + avg_ask) / 2, 8),

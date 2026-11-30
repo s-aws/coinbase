@@ -13,7 +13,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from core.enums import ProductType
 
@@ -40,11 +40,127 @@ class ProductConfiguration:
     derivatives_product_ids: tuple[str, ...]
     metadata: Mapping[str, Mapping[str, Any]]
     ticker_to_trading: Mapping[str, str]
+    default_spot_product_id: Optional[str] = None
     path: Path = PRODUCTS_FILE
+
+    def __post_init__(self) -> None:
+        """Validate one direct public-source to execution-product topology."""
+
+        spot = self._validated_product_ids("spot", self.spot_product_ids)
+        derivatives = self._validated_product_ids(
+            "derivatives",
+            self.derivatives_product_ids,
+        )
+        overlap = set(spot).intersection(derivatives)
+        if overlap:
+            raise ValueError(
+                "product IDs cannot be both spot and derivatives: "
+                + ", ".join(sorted(overlap))
+            )
+
+        execution_ids = set(derivatives + spot)
+        normalized_mapping: dict[str, str] = {}
+        source_by_target: dict[str, str] = {}
+        for source, target in self.ticker_to_trading.items():
+            source_id = self._validated_product_id(
+                "ticker_to_trading source",
+                source,
+            )
+            target_id = self._validated_product_id(
+                "ticker_to_trading target",
+                target,
+            )
+            if target_id not in execution_ids:
+                raise ValueError(
+                    "ticker_to_trading target must be a configured execution "
+                    f"product: {target_id!r}"
+                )
+            if source_id != target_id and source_id in execution_ids:
+                raise ValueError(
+                    "a non-identity ticker source cannot also be a configured "
+                    f"execution product: {source_id!r}"
+                )
+            previous_source = source_by_target.get(target_id)
+            if previous_source is not None and previous_source != source_id:
+                raise ValueError(
+                    "an execution product cannot have multiple ticker sources: "
+                    f"{target_id!r}"
+                )
+            normalized_mapping[source_id] = target_id
+            source_by_target[target_id] = source_id
+
+        default_spot_product_id = self.default_spot_product_id
+        if default_spot_product_id is None and spot:
+            default_spot_product_id = spot[0]
+        elif default_spot_product_id is not None:
+            default_spot_product_id = self._validated_product_id(
+                "default_spot_product_id",
+                default_spot_product_id,
+            )
+            if default_spot_product_id not in spot:
+                raise ValueError(
+                    "default_spot_product_id must be one of the configured "
+                    "spot execution products"
+                )
+
+        object.__setattr__(self, "spot_product_ids", spot)
+        object.__setattr__(self, "derivatives_product_ids", derivatives)
+        object.__setattr__(self, "ticker_to_trading", normalized_mapping)
+        object.__setattr__(
+            self,
+            "default_spot_product_id",
+            default_spot_product_id,
+        )
+
+    @staticmethod
+    def _validated_product_id(label: str, product_id: Any) -> str:
+        if not isinstance(product_id, str) or not product_id.strip():
+            raise ValueError(f"{label} must be a non-empty string")
+        normalized = product_id.strip()
+        if normalized != product_id:
+            raise ValueError(f"{label} cannot contain surrounding whitespace")
+        return normalized
+
+    @classmethod
+    def _validated_product_ids(
+        cls,
+        label: str,
+        product_ids: Sequence[Any],
+    ) -> tuple[str, ...]:
+        normalized = tuple(
+            cls._validated_product_id(f"{label} product ID", product_id)
+            for product_id in product_ids
+        )
+        if len(normalized) != len(set(normalized)):
+            raise ValueError(f"{label} product IDs must be unique")
+        return normalized
 
     @property
     def product_ids(self) -> tuple[str, ...]:
+        """Return exact execution products (legacy read-only alias)."""
+
         return self.derivatives_product_ids + self.spot_product_ids
+
+    @property
+    def public_product_ids(self) -> tuple[str, ...]:
+        """Return the one public market source for each execution product."""
+
+        source_by_target = {
+            target: source
+            for source, target in self.ticker_to_trading.items()
+        }
+        return tuple(
+            dict.fromkeys(
+                source_by_target.get(product_id, product_id)
+                for product_id in self.product_ids
+            )
+        )
+
+    @property
+    def catalog_product_ids(self) -> tuple[str, ...]:
+        """Return every execution and public-source product needing metadata."""
+
+        return tuple(dict.fromkeys(self.product_ids + self.public_product_ids))
 
     def resolve_trading_product_id(self, product_id: str) -> str:
         return self.ticker_to_trading.get(product_id, product_id)
@@ -53,12 +169,10 @@ class ProductConfiguration:
         """Return cached metadata normalized to the REST product shape."""
 
         products: dict[str, dict[str, Any]] = {}
-        for product_id in self.product_ids:
-            trading_product_id = self.resolve_trading_product_id(product_id)
-            metadata = self.metadata.get(product_id) or self.metadata.get(
-                trading_product_id,
-                {},
-            )
+        for product_id in self.catalog_product_ids:
+            metadata = self.metadata.get(product_id)
+            if not isinstance(metadata, Mapping):
+                continue
             product_type = (
                 metadata.get("product_type")
                 or metadata.get("type")
@@ -68,16 +182,14 @@ class ProductConfiguration:
                 **deepcopy(dict(metadata)),
                 "product_id": product_id,
                 "product_type": product_type,
-                "trading_disabled": bool(
-                    metadata.get("trading_disabled", False)
-                ),
+                "trading_disabled": metadata.get("trading_disabled"),
             }
             if product_type == ProductType.FUTURE.value:
                 product.setdefault(
                     "future_product_details",
                     {"contract_size": metadata.get("contract_size") or 1},
                 )
-            if not product["trading_disabled"]:
+            if product["trading_disabled"] is False:
                 products[product_id] = product
         return products
 
@@ -99,7 +211,8 @@ class RuntimeSettings:
 class Subscription:
     """Immutable WebSocket subscription topology for one runtime."""
 
-    product_ids: tuple[str, ...]
+    public_product_ids: tuple[str, ...]
+    private_product_ids: tuple[str, ...]
     derivatives_product_ids: tuple[str, ...]
     public_channels: tuple[str, ...] = ("heartbeats", "ticker")
     private_channels: tuple[str, ...] = (
@@ -115,7 +228,8 @@ class Subscription:
     @classmethod
     def from_products(cls, products: ProductConfiguration) -> "Subscription":
         return cls(
-            product_ids=products.product_ids,
+            public_product_ids=products.public_product_ids,
+            private_product_ids=products.product_ids,
             derivatives_product_ids=products.derivatives_product_ids,
         )
 
@@ -142,6 +256,11 @@ def load_product_configuration(
         metadata=deepcopy(metadata) if isinstance(metadata, Mapping) else {},
         ticker_to_trading=(
             dict(ticker_mapping) if isinstance(ticker_mapping, Mapping) else {}
+        ),
+        default_spot_product_id=(
+            raw.get("default_spot_product_id")
+            if isinstance(raw, dict)
+            else None
         ),
         path=path,
     )
@@ -185,20 +304,17 @@ def load_runtime_settings(
 def build_persisted_product_document(
     products: Mapping[str, Mapping[str, Any]],
     *,
+    spot_product_ids: Sequence[str],
+    derivatives_product_ids: Sequence[str],
     ticker_to_trading: Mapping[str, str],
+    default_spot_product_id: Optional[str],
 ) -> dict[str, Any]:
-    """Build the stable ``products.json`` representation for live products."""
+    """Build a catalog cache without rewriting configured execution intent."""
 
-    derivatives: list[str] = []
-    spot: list[str] = []
     metadata: dict[str, dict[str, Any]] = {}
 
     for product_id, product_data in products.items():
         product_type = str(product_data.get("product_type") or "").upper()
-        if product_type in {"PERPETUAL_FUTURE", ProductType.FUTURE.value}:
-            derivatives.append(product_id)
-        else:
-            spot.append(product_id)
         metadata[product_id] = {
             "type": (
                 product_type
@@ -225,9 +341,10 @@ def build_persisted_product_document(
         }
 
     return {
-        "spot": sorted(spot),
-        "derivatives": sorted(derivatives),
+        "spot": list(spot_product_ids),
+        "derivatives": list(derivatives_product_ids),
         "ticker_to_trading": dict(ticker_to_trading),
+        "default_spot_product_id": default_spot_product_id,
         "metadata": metadata,
     }
 
@@ -235,14 +352,20 @@ def build_persisted_product_document(
 def persist_product_configuration(
     products: Mapping[str, Mapping[str, Any]],
     *,
+    spot_product_ids: Sequence[str],
+    derivatives_product_ids: Sequence[str],
     ticker_to_trading: Mapping[str, str],
+    default_spot_product_id: Optional[str],
     path: Path = PRODUCTS_FILE,
 ) -> None:
     """Atomically persist a successful live product refresh."""
 
     document = build_persisted_product_document(
         products,
+        spot_product_ids=spot_product_ids,
+        derivatives_product_ids=derivatives_product_ids,
         ticker_to_trading=ticker_to_trading,
+        default_spot_product_id=default_spot_product_id,
     )
     temporary_path = path.with_name(f".{path.name}.tmp")
     try:

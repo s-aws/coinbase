@@ -779,8 +779,8 @@ class OrderBook:
         with self._lock:
             trading_product_id = self._ticker_to_trading.get(product_id, product_id)
             metadata = (
-                self._products.get(product_id)
-                or self._products.get(trading_product_id)
+                self._products.get(trading_product_id)
+                or self._products.get(product_id)
                 or {}
             )
             return deepcopy(dict(metadata))

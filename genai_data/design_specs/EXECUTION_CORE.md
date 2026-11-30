@@ -3,9 +3,9 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5, 5.5, 5.6, and 7.1-7.4 approved 2026-11-29 |
+| Operator approval | Accepted 2026-11-26; stages 5.1-5.4A approved 2026-11-27; stages 5.4B.1-5.4B.4 and 5.4C.1-5.4C.4 approved 2026-11-28; stages 5.4C.5, 5.5, 5.6, and 7.1-7.4 approved 2026-11-29; execution-product admission amendment approved 2026-11-30 |
 | Checklist or objective | Modular-monolith boundary checklist items 5 and 7 |
-| Last evidence review | 2026-11-29, Stage 7.4 production caller, capability, protocol, lifecycle, test, documentation, and graph closeout review |
+| Last evidence review | 2026-11-30, public-source/execution-product routing admission review based on `27359689` |
 | Implementation | Stages 5.1-5.6 and 7.1-7.4 complete; checklist items 5 and 7 complete |
 
 > This spec records the implemented item-5 design. Current behavior is
@@ -723,7 +723,8 @@ Stages 5.1 through 5.3 are mapped as follows:
   untyped status string.
 - `main.py::build_application_runtime` constructs one `ExecutionCore` from the
   shared bridge and `RuntimeController`, retains it in `ApplicationRuntime`,
-  and explicitly installs that same instance in the embedded dashboard.
+  supplies the immutable exact execution-product set, and explicitly installs
+  that same instance in the embedded dashboard.
 - `tests/regression/test_execution_core_contract.py` verifies immutable admin
   results, rejection-as-data, enum filtering, nested detachment, internal
   client-ID indexing, serializable snapshot isolation, composition, all six
@@ -1132,6 +1133,25 @@ Stage 7.4 validation: the complete local non-external gate passed 1,952 tests
 with 17 skipped and 11 external tests deselected. Changed-Python compilation,
 diff validation, living documentation, and repository-graph build/check are
 reconciled in the same change. Checklist item 7 is complete.
+
+## Product-Routing Admission Amendment
+
+The separately approved market-data routing review established that a public
+ticker source can differ from the exact exchange instrument. The UI catalog is
+not an adequate security or correctness boundary because import and future CLI
+callers also reach `ExecutionCore`. Its constructor therefore requires the
+immutable configured execution-product set. Single creation and every imported
+root validate `request.product_id` inside the existing originating admission;
+span creation validates the span product before delegation. Public source
+aliases and otherwise unconfigured symbols fail before manager persistence or
+exchange work. This adds no second placement path, changes no child behavior,
+and preserves one `application_command` registration per originating command.
+
+Regression and complete-gate coverage for the shared routing amendment pass as
+part of the public market-data closeout: 1,236 regression tests pass with 17
+skipped, and 2,049 non-external tests pass with 17 skipped and 11 external tests
+deselected. Repository-graph build/check is reconciled at 373 files, 8,896
+symbols, 1,658 indexed tests, and 208 semantic records.
 
 Relevant current navigation:
 

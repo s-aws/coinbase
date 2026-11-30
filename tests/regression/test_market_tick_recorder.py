@@ -90,6 +90,23 @@ def test_throttle_allows_one_submission_per_product_interval() -> None:
         recorder.stop()
 
 
+def test_recorder_persists_public_source_and_execution_target() -> None:
+    persistence = _FakePersistence()
+    recorder = _started_recorder(persistence, min_interval_seconds=0.0)
+    try:
+        assert recorder.record(
+            "BTC-USD",
+            price=100.0,
+            trading_product_id="BTC-USDC",
+            now=10.0,
+        )
+        _wait_until(lambda: len(persistence.writes) == 1)
+        assert persistence.writes[0]["product_id"] == "BTC-USD"
+        assert persistence.writes[0]["trading_product_id"] == "BTC-USDC"
+    finally:
+        recorder.stop()
+
+
 def test_invalid_inputs_skip_without_persistence() -> None:
     persistence = _FakePersistence()
     recorder = _started_recorder(persistence)
@@ -314,12 +331,14 @@ def test_database_adapter_owns_lazy_ddl_insert_and_retention_sql() -> None:
     deletes = [item for item in db.executed if "DELETE FROM" in item[0]]
     assert len(ddl) == 1
     assert "NUMERIC(16,2)" not in ddl[0]
-    assert "ALTER TABLE" not in "\n".join(
+    assert "ADD COLUMN IF NOT EXISTS trading_product_id" in ddl[0]
+    assert "ALTER COLUMN" not in "\n".join(
         sql_text for sql_text, _ in storage_db.executed
     )
     assert storage_db.disconnected
     assert len(inserts) == 2
     assert inserts[0][1] == (
+        "BTC-USDC",
         "BTC-USDC",
         datetime.fromtimestamp(10.0, timezone.utc).replace(tzinfo=None),
         100.0,
@@ -361,7 +380,7 @@ def test_database_adapter_conditionally_removes_legacy_numeric_typmods() -> None
     alters = [
         sql_text
         for sql_text, _ in storage_db.executed
-        if "ALTER TABLE market_tick" in sql_text
+        if "ALTER COLUMN" in sql_text
     ]
     assert len(alters) == 1
     assert alters[0].count("ALTER COLUMN") == 3
@@ -571,7 +590,7 @@ def test_database_adapter_preserves_rounded_history_and_new_precision(
         )
         rows = reader.execute_query(
             """
-            SELECT price, best_bid, best_ask
+            SELECT product_id, trading_product_id, price, best_bid, best_ask
               FROM market_tick
              ORDER BY id
             """
@@ -587,11 +606,15 @@ def test_database_adapter_preserves_rounded_history_and_new_precision(
     ]
     assert rows == [
         {
+            "product_id": "NER-20DEC30-CDE",
+            "trading_product_id": None,
             "price": Decimal("0.12"),
             "best_bid": Decimal("0.12"),
             "best_ask": Decimal("0.12"),
         },
         {
+            "product_id": "NER-20DEC30-CDE",
+            "trading_product_id": "NER-20DEC30-CDE",
             "price": Decimal("0.1234"),
             "best_bid": Decimal("0.1233"),
             "best_ask": Decimal("0.1235"),

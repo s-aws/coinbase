@@ -65,6 +65,7 @@ def _application_core(controller: RuntimeController) -> ExecutionCore:
         runtime_controller=controller,
         stealth_commands=Mock(name="stealth_commands"),
         stealth_queries=Mock(name="stealth_queries"),
+        execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
 

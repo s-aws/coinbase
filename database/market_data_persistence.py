@@ -13,13 +13,18 @@ _MARKET_TICK_DDL = """
     CREATE TABLE IF NOT EXISTS market_tick (
         id          BIGSERIAL PRIMARY KEY,
         product_id  VARCHAR(32) NOT NULL,
+        trading_product_id VARCHAR(32),
         ts          TIMESTAMP   NOT NULL,
         price       NUMERIC,
         best_bid    NUMERIC,
         best_ask    NUMERIC
     );
+    ALTER TABLE market_tick
+        ADD COLUMN IF NOT EXISTS trading_product_id VARCHAR(32);
     CREATE INDEX IF NOT EXISTS idx_market_tick_product_ts
         ON market_tick (product_id, ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_market_tick_trading_product_ts
+        ON market_tick (trading_product_id, ts DESC);
     CREATE INDEX IF NOT EXISTS idx_market_tick_ts
         ON market_tick (ts);
 """
@@ -140,6 +145,7 @@ class DatabaseMarketDataPersistenceAdapter:
         self,
         *,
         product_id: str,
+        trading_product_id: str | None = None,
         recorded_at: float,
         price: float,
         best_bid: float | None,
@@ -154,11 +160,12 @@ class DatabaseMarketDataPersistenceAdapter:
             cursor.execute(
                 """
                 INSERT INTO market_tick
-                    (product_id, ts, price, best_bid, best_ask)
-                VALUES (%s, %s, %s, %s, %s)
+                    (product_id, trading_product_id, ts, price, best_bid, best_ask)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 """,
                 (
                     product_id,
+                    trading_product_id or product_id,
                     wall_timestamp,
                     price,
                     best_bid,
@@ -187,7 +194,14 @@ class DatabaseMarketDataPersistenceAdapter:
         try:
             return history_db.execute_query(
                 """
-                SELECT product_id, ts, price
+                SELECT
+                    product_id,
+                    NULLIF(
+                        to_jsonb(market_tick)->>'trading_product_id',
+                        ''
+                    ) AS trading_product_id,
+                    ts,
+                    price
                   FROM market_tick
                  WHERE ts >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
                              - (%s || ' minutes')::interval

@@ -832,25 +832,28 @@ class PublicMarketDataComponent:
                 price = admitted_ticker.price
                 if price > 0 and product_id:
                     self._projection_sink.publish_ticker(
-                        product_id,
+                        trading_product_id or product_id,
                         price,
                         cb_time=(
                             message_timestamp or ticker_payload.get("time")
                         ),
+                        source_product_id=product_id,
                     )
 
                 best_bid = admitted_ticker.best_bid
                 best_ask = admitted_ticker.best_ask
                 if best_bid > 0 and best_ask > 0 and product_id:
                     self._projection_sink.record_spread(
-                        product_id,
+                        trading_product_id or product_id,
                         best_bid,
                         best_ask,
+                        source_product_id=product_id,
                     )
 
                 if product_id and price > 0:
                     self._market_tick_recorder.record(
                         product_id=product_id,
+                        trading_product_id=trading_product_id or product_id,
                         price=price,
                         best_bid=best_bid if best_bid > 0 else None,
                         best_ask=best_ask if best_ask > 0 else None,

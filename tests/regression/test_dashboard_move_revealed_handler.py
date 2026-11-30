@@ -62,6 +62,7 @@ def _execution_core(controller: RuntimeController, bridge) -> ExecutionCore:
         runtime_controller=controller,
         stealth_commands=bridge,
         stealth_queries=bridge,
+        execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
 

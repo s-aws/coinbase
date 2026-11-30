@@ -80,8 +80,11 @@ status after required-schema recreation succeeds.
 
 `audit_order_lifecycle.py` requires one client or exchange identifier, prints
 its sanitized database and query scope before connecting, and performs one
-repeatable-read/read-only transaction. It is still not approved merely because
-it is tracked. Example, after separate operator authorization:
+repeatable-read/read-only transaction. Market evidence is matched against the
+execution product recorded with each tick while preserving the public source;
+legacy rows without that additive identity remain source-identity observations.
+It is still not approved merely because it is tracked. Example, after separate
+operator authorization:
 
 ```bash
 ./.venv/bin/python3.14 -m genai_tools.audit_order_lifecycle \
@@ -108,7 +111,8 @@ widen `market_candle_1m` before idempotent per-chunk upserts. The fixed request
 ceiling is 1,000. Output contains only sanitized failure types/codes; raw
 Coinbase responses and exception text are not emitted. The table is optional
 archival telemetry retained for future analysis and has no current runtime
-reader.
+reader. With no explicit `--products`, the plan uses configured public market
+source IDs; explicit CLI values remain the operator's exact requested scope.
 
 The fee tools intentionally answer different questions. After separate
 operator authorization, inspect the current configured schedules with exactly

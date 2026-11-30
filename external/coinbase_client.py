@@ -36,6 +36,7 @@ from core.enums import (
     ProductVenue,
     TimeInForce,
 )
+from core.exceptions import CoinbaseAPIError
 from logging_service import get_logger
 
 
@@ -401,7 +402,7 @@ class CoinbaseRestClient:
             product_id: The product identifier (e.g., 'BTC-USDC')
         
         Returns:
-            Product data dict if found, None if not found
+            Product data dict if found
         
         Raises:
             Exception: If API call fails
@@ -411,7 +412,11 @@ class CoinbaseRestClient:
             return response.to_dict() if hasattr(response, 'to_dict') else response
         except Exception as e:
             if "404" in str(e) or "not found" in str(e).lower():
-                return None
+                raise CoinbaseAPIError(
+                    "Coinbase product was not found",
+                    status_code=404,
+                    api_error_code="product_not_found",
+                ) from e
             raise
     
     def get_accounts(self) -> Dict[str, Any]:

@@ -25,6 +25,7 @@ def _component(
     recorder: Mock | None = None,
     tracker: Mock | None = None,
     warm_loader: Mock | None = None,
+    trading_product_resolver=None,
 ) -> PublicMarketDataComponent:
     tick_recorder = recorder or Mock(name="market_tick_recorder")
     metrics_tracker = tracker or Mock(name="market_metrics_tracker")
@@ -39,7 +40,9 @@ def _component(
         websocket_connection_runner=Mock(name="connection_runner"),
         strategy_sink=Mock(name="strategy_sink"),
         projection_sink=Mock(name="projection_sink"),
-        trading_product_resolver=lambda product_id: product_id,
+        trading_product_resolver=(
+            trading_product_resolver or (lambda product_id: product_id)
+        ),
         volume_signal_writer=Mock(name="volume_signal_writer"),
         market_tick_recorder=tick_recorder,
         market_metrics_tracker=metrics_tracker,
@@ -233,10 +236,12 @@ def test_ticker_numeric_admission_preserves_valid_price_and_sanitizes_optional_f
         "BTC-USDC",
         100.25,
         cb_time=None,
+        source_product_id="BTC-USDC",
     )
     component._projection_sink.record_spread.assert_not_called()
     component._market_tick_recorder.record.assert_called_once_with(
         product_id="BTC-USDC",
+        trading_product_id="BTC-USDC",
         price=100.25,
         best_bid=None,
         best_ask=None,
@@ -267,6 +272,63 @@ def test_ticker_numeric_admission_preserves_valid_price_and_sanitizes_optional_f
         "best_ask",
         "volume_24_h",
     ]
+
+
+def test_non_identity_route_keeps_source_provenance_and_targets_effects() -> None:
+    component = _component(
+        trading_product_resolver=lambda product_id: {
+            "BTC-USD": "BTC-USDC",
+        }.get(product_id, product_id)
+    )
+    component._strategy_sink.publish_ticker_update.return_value = (
+        TickerPublicationDisposition.ACCEPTED
+    )
+    ticker = {
+        "product_id": "BTC-USD",
+        "price": "100.25",
+        "best_bid": "100",
+        "best_ask": "100.5",
+        "volume_24_h": "1440",
+    }
+
+    component._process_ticker_event({"type": "update", "tickers": [ticker]})
+
+    component._strategy_sink.publish_ticker_update.assert_called_once_with(
+        "BTC-USD",
+        ticker,
+        event_time=None,
+    )
+    component._projection_sink.publish_ticker.assert_called_once_with(
+        "BTC-USDC",
+        100.25,
+        cb_time=None,
+        source_product_id="BTC-USD",
+    )
+    component._projection_sink.record_spread.assert_called_once_with(
+        "BTC-USDC",
+        100.0,
+        100.5,
+        source_product_id="BTC-USD",
+    )
+    component._market_tick_recorder.record.assert_called_once_with(
+        product_id="BTC-USD",
+        trading_product_id="BTC-USDC",
+        price=100.25,
+        best_bid=100.0,
+        best_ask=100.5,
+    )
+    component._market_metrics_tracker.record.assert_called_once_with(
+        product_id="BTC-USDC",
+        price=100.25,
+    )
+    component._volume_signal_writer.assert_called_once_with(
+        "BTC-USDC",
+        1440.0,
+    )
+    anchor_call = component._strategy_sink.process_due_anchor_repricing.call_args
+    assert anchor_call.args == ("BTC-USD", ticker)
+    assert anchor_call.kwargs["event_time"] is None
+    assert isinstance(anchor_call.kwargs["received_monotonic"], float)
 
 
 def test_ticker_numeric_diagnostics_count_repeats_but_warn_once() -> None:
@@ -327,6 +389,7 @@ def test_invalid_price_becomes_unknown_without_discarding_valid_quote_evidence(
         "BTC-USDC",
         99.0,
         101.0,
+        source_product_id="BTC-USDC",
     )
     component._market_tick_recorder.record.assert_not_called()
     component._market_metrics_tracker.record.assert_not_called()
