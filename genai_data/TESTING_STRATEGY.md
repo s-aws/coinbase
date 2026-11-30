@@ -119,8 +119,10 @@ Examples include:
   dependency direction, exact reverse-edge and cycle debt, broad constructor
   capability surfaces, and dependency-obscuring reflection
 - source-only retirement of the exact, disjoint Operator Toolbox Safety Stage
-  1 and Stage 2 mutation, import-active, hard-coded incident, contract-invalid,
-  broad-dump, redundant, broken, and isolation-bypassing tool surfaces;
+  1, Stage 2, and Stage 3B mutation, import-active, hard-coded incident,
+  contract-invalid, broad-dump, redundant, broken, isolation-bypassing,
+  superseded-network, misleading-measurement, legacy-generator, and historical
+  artifact surfaces;
   schema-validated exact retained-tool inventory, source digests, main guards,
   declared capabilities/debt, sole database-write boundary, reset caller, and
   known mutation/credential-output signatures

@@ -101,16 +101,13 @@
         },
         "target_scope": {
           "enum": [
-            "coinbase_configured_products",
             "coinbase_exchange_order_fees",
             "coinbase_fee_tier_products",
             "configured_or_explicit_product_candles",
             "database_order_identity",
             "database_order_lineage",
             "database_reveal_timing",
-            "database_stealth_reveal",
-            "external_derivatives_market_data",
-            "local_order_template_and_backup"
+            "database_stealth_reveal"
           ]
         },
         "runtime_scope_disclosure": {
@@ -132,10 +129,6 @@
             "enum": [
               "background_thread",
               "coinbase_authenticated_rest_read",
-              "coinbase_public_websocket_read",
-              "external_public_websocket_read",
-              "local_file_read",
-              "local_file_write",
               "postgres_ddl",
               "postgres_read",
               "postgres_write"
@@ -149,17 +142,12 @@
           "items": {
             "enum": [
               "claimed_fallback_missing",
-              "credentials_supplied_to_public_feed",
-              "direct_sdk_websocket_path",
               "fixed_product_target",
               "implicit_database_client",
               "implicit_or_broad_target",
               "import_time_authenticated_client",
               "import_time_runtime_settings",
-              "legacy_backup_v1",
-              "misleading_measurement_claim",
               "noncanonical_submission_evidence",
-              "parallel_strategy_definition",
               "private_adapter_access",
               "raw_payload_output",
               "recursive_hierarchy_normalization",

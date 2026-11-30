@@ -2,6 +2,11 @@
 
 ## Status
 
+- Completed implementation objective: Operator Toolbox Safety Stage 3B. The
+  two superseded network probes, unused legacy ladder generator, its dedicated
+  tests, and five tracked version-1 JSON artifacts are retired; their exact
+  nine-path absence is frozen, and the capability contract now covers the
+  seven retained candidates.
 - Completed implementation objective: Operator Toolbox Safety Stage 3A. A
   schema-validated manifest now freezes the exact ten retained Python
   entrypoints' source digests, statically observable capabilities and debt,
@@ -181,37 +186,38 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: Operator Toolbox Safety Stage 3A, a source-only
-  capability contract for the exact ten retained Python entrypoints.
-- Implemented behavior: the schema-validated manifest freezes exact inventory,
-  source digests, main guards, observable
-  database/REST/WebSocket/file/thread capabilities, import-time and path debt,
-  direct credential-output signatures, the sole candle-backfill
-  database-write boundary, and its reset caller.
-- Preserved behavior: no tool is imported, executed, deleted, consolidated, or
-  behaviorally changed. Runtime, schema, database data, exchange state,
-  Execution Core, UI/API/protocol, deployment/bootstrap, destructive reset,
-  and candle-backfill semantics remain unchanged.
-- Explicit non-goals: do not grant execution authority, claim runtime sandbox
-  or authorization enforcement, make Stage 3B retention decisions, harden a
-  tool, add a CLI, mutate external state, push Git history, or begin
+- Completed objective: Operator Toolbox Safety Stage 3B retention correction.
+- Implemented behavior: `probe_ticker_channel.py`,
+  `measure_cross_venue_lead_lag.py`, `generate_order_ladder.py`, the ladder's
+  dedicated unit tests, and the five tracked `ui_order_span/*.json` artifacts
+  are absent; all nine paths are regression-frozen; and the capability
+  manifest/schema now describe exactly seven retained candidates.
+- Preserved behavior: `ui_order_span_builder.html`, the typed
+  `v1.stealth.create_span` application path, version-1 backup import
+  compatibility, version-2 export/import, cross-venue support libraries,
+  runtime code, schema, database data, exchange state, deployment/bootstrap,
+  destructive reset, and candle backfill remain unchanged.
+- Explicit non-goals: do not execute any tool, remove version-1 import support,
+  remove cross-venue libraries, harden or consolidate a retained tool, add the
+  future CLI, mutate external state, push Git history, or begin
   modular-monolith checklist item 9.
-- Accepted risk: Stage 3A intentionally records current debt before reducing
-  it. Static source analysis cannot prove dynamic dispatch, reflection,
-  transitive side effects, runtime target identity, or credential isolation.
-- Approval: after a focused ten-tool caller, capability, entrypoint, and
-  blast-radius review, the operator approved the Stage 3A implementation
-  boundary on 2026-11-29.
-- Implementation base: clean `prod` and `origin/prod` at `f9cce515`, with a
-  passing 379-file repository-graph baseline check.
-- Validation: the complete local non-external gate passed 1,969 tests with 17
+- Accepted risk: Git history becomes the archive for the retired offline
+  random/jitter ladder workflow and its historical files. The future secure
+  CLI remains separately gated and must cross the typed Execution Core
+  boundary rather than restore this file generator.
+- Approval: after the focused caller, history, artifact, UI, protocol, and
+  blast-radius review, the operator confirmed the ladder workflow is not
+  currently used and approved Stage 3B implementation on 2026-11-29.
+- Implementation base: clean synchronized `prod` and `origin/prod` at
+  `3a581581`, with a passing 381-file repository-graph baseline check.
+- Validation: the complete local non-external gate passed 1,955 tests with 17
   skipped and 11 external tests deselected. `git diff --check` and the
-  schema/static contract pass. Repository-graph build/check reports 381 files,
-  8,863 symbols, 1,600 indexed tests, and 207 semantic records with no parse
+  schema/static contract pass. Repository-graph build/check reports 372 files,
+  8,592 symbols, 1,586 indexed tests, and 207 semantic records with no parse
   findings, fatal errors, or mismatches. Closeout uses one task-ending commit;
   no Git push is authorized.
-- Next gate after completion: focused Stage 3B retention correction. Stage 3A
-  approval does not authorize deletion, consolidation, or hardening.
+- Next gate after completion: focused Stage 3C database-audit consolidation.
+  Stage 3B approval does not authorize consolidation or hardening.
 
 ## Completed Automation Checklist
 
@@ -399,11 +405,12 @@ are complete and validated.
 
 ### Pending Operator-Toolbox Safety Checklist
 
-Status: Stages 1 and 2 are complete and validated. Their exact, disjoint
-32-file retirement sets, blast radii, and implementation evidence are recorded
-in `design_specs/OPERATOR_TOOLBOX_SAFETY.md`. Ten Python tools remain unchanged
-as Stage 3 candidates; retained-tool hardening remains separately gated. Do not
-run a tool or turn this work into a parallel operator CLI implementation.
+Status: Stages 1, 2, 3A, and 3B are complete and validated through the local
+suite. Their exact retired-path sets, capability baseline, blast radii, and
+implementation evidence are recorded in
+`design_specs/OPERATOR_TOOLBOX_SAFETY.md`. Seven Python tools remain as Stage 3
+candidates; consolidation and hardening remain separately gated. Do not run a
+tool or turn this work into a parallel operator CLI implementation.
 
 ### Cancelled-Parent Move Follow-up Checklist
 

@@ -5,11 +5,11 @@
 - Status: `ACCEPTED`
 - Implemented stages: Stage 1 retirement of 32 high-risk operator tools and
   Stage 2 retirement of the corrected 32-file unsupported-tool boundary, plus
-  the Stage 3A static capability/debt contract for the ten retained candidates.
+  the Stage 3A static capability/debt contract and Stage 3B reduction from ten
+  retained candidates to seven.
 - Approval: the operator approved each separately reviewed Stage 1, Stage 2,
-  and Stage 3A implementation boundary on 2026-11-29.
-- Later Stage 3 retention, consolidation, and hardening work remains separately
-  gated.
+  Stage 3A, and Stage 3B implementation boundary on 2026-11-29.
+- Later Stage 3 consolidation and hardening work remains separately gated.
 
 This specification records the reviewed safety boundary for tracked source in
 `genai_tools/`. Current source and tests remain the evidence for implemented
@@ -316,11 +316,79 @@ correctly.
    build/check pass.
 7. The task is committed once with a single-line summary and is not pushed.
 
+## Stage 3B: Approved Retention Correction
+
+The focused re-review found two unowned network probes and one historical
+offline strategy-file generator:
+
+- `probe_ticker_channel.py` bypassed the canonical public-market-data component
+  with a raw SDK client and supplied credentials to a public channel. Current
+  runtime health and ticker processing already use the tested component.
+- `measure_cross_venue_lead_lag.py` had no Coinbase midpoint input and therefore
+  could not measure the lead/lag or Coinbase premium named by the tool. The
+  tested cross-venue support libraries remain available without this
+  unsupported entrypoint.
+- `generate_order_ladder.py` provided distinct offline random/jitter expansion,
+  but emitted legacy version-1 files with `stealth_order_id` and no Hotpoint
+  field. The operator confirmed that this workflow is not currently used and
+  that a future CLI should replace it through the typed Execution Core
+  boundary.
+
+Stage 3B deletes those three tools, the ladder's dedicated 15-test unit file,
+and the four tracked templates plus generated output under `ui_order_span/`.
+Git history remains their archive. The exact nine-path absence set is
+regression-frozen separately from Stages 1 and 2.
+
+The manifest and schema are reduced from ten candidates to seven. Unused
+public-WebSocket, external-WebSocket, local-file, target-scope, and
+tool-specific debt vocabulary is removed rather than retained as a second
+historical archive. The current capability boundary contains four PostgreSQL
+readers, one PostgreSQL DDL/write tool, three authenticated REST readers, and
+one background-thread user. Module-scope `sys.path` mutation debt falls from
+seven tools to six; both import-time authenticated-client constructions remain
+for later hardening.
+
+## Stage 3B Blast Radius
+
+- Runtime and supported entrypoints: no change. None of the three tools has a
+  runtime or supported operator caller.
+- Identifiers: the deleted artifacts contain legacy generated
+  `stealth_order_id` values. Runtime `client_order_id` ownership and exchange
+  `order_id` handling are unchanged.
+- Concurrency and locks: no runtime change. Two unsupported standalone
+  background/network paths disappear.
+- Transactions and existing data: no database query, schema, migration, data,
+  or exchange command is run. Only the reviewed tracked files are deleted.
+- Failure, retry, recovery, and reconciliation: no supported behavior change.
+- UI, API, CLI, and protocol: `ui_order_span_builder.html` and typed
+  `v1.stealth.create_span` remain. Version-1 backup import compatibility and
+  canonical version-2 export/import remain unchanged. No replacement CLI is
+  added.
+- Deployment, bootstrap, and reset: no change. Candle backfill remains the sole
+  declared toolbox DDL/write path and its reset caller remains intact.
+- Cross-venue scope: `market_intel/` and external-venue client libraries plus
+  their unit coverage remain; only the misleading unsupported entrypoint is
+  removed.
+- Tests: remove 15 tests exclusive to the deleted generator and add one exact
+  nine-path absence contract.
+- Documentation and graph: reduce living inventory and static vocabulary,
+  reconcile test navigation and workflow state, and regenerate the graph.
+
+## Stage 3B Acceptance Criteria
+
+1. All nine approved Stage 3B paths are absent and regression-frozen separately
+   from Stage 1 and Stage 2.
+2. The manifest exactly matches the seven retained Python tools, and the schema
+   contains no vocabulary used only by retired tools.
+3. Current span UI, version-1 import, version-2 export/import, cross-venue
+   libraries, reset-owned candle backfill, and runtime source remain unchanged.
+4. No tool, database command, exchange command, deployment, or reset is run.
+5. The complete local non-external suite, diff check, and repository-graph
+   build/check pass.
+6. The task is committed once with a single-line summary and is not pushed.
+
 ## Separately Gated Later Work
 
-- Stage 3B: correct the retention boundary. Retire the superseded ticker probe
-  and misleading cross-venue measurement tool; decide whether the legacy
-  ladder generator is still operator-owned.
 - Stage 3C: consolidate the four overlapping database probes into one
   explicit-target, read-only lifecycle audit using canonical identifier and
   submission evidence.
@@ -375,3 +443,19 @@ correctly.
   findings, fatal errors, or mismatches.
 - No retained tool, database command, exchange command, deployment, reset, or
   Git push was executed.
+
+## Stage 3B Implementation Evidence
+
+- The exact nine approved paths are absent and frozen separately from the
+  Stage 1 and Stage 2 retirement sets.
+- The schema validates the exact seven-entry manifest; vocabulary exclusive to
+  the retired tools is absent, and remaining source digests and main guards
+  match.
+- The complete local non-external suite passes with 1,955 tests, 17 skipped,
+  and 11 external tests deselected.
+- `git diff --check` passes. Repository-graph build/check reports 372 files,
+  8,592 symbols, 1,586 indexed tests, and 207 semantic records with no parse
+  findings, fatal errors, or mismatches.
+- Current span UI, version-1 import compatibility, version-2 export/import,
+  cross-venue libraries, candle backfill, runtime source, database state, and
+  exchange state remain unchanged. No tool or external command was run.

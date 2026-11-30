@@ -605,11 +605,12 @@ Correlated `v1.runtime.status` poller used by deployment. A healthy result requi
   unsupported mutation, import-active database, hard-coded incident,
   contract-invalid, broad-dump, redundant-report, broken-utility, and
   test-isolation-bypassing surfaces recorded in
-  `design_specs/OPERATOR_TOOLBOX_SAFETY.md`. The Stage 3A
-  `tool_capabilities.json` manifest and schema freeze the exact ten remaining
-  Python candidates' source digests, capabilities, supported callers, and
-  observable debt without importing them or granting execution authority.
-  Retention correction, consolidation, and behavioral hardening remain
+  `design_specs/OPERATOR_TOOLBOX_SAFETY.md`. Stage 3B additionally retires
+  three unsupported offline/network tools and the ladder-only historical
+  artifacts. The `tool_capabilities.json` manifest and schema now freeze the
+  exact seven remaining Python candidates' source digests, capabilities,
+  supported callers, and observable debt without importing them or granting
+  execution authority. Consolidation and behavioral hardening remain
   separately gated.
 
 ## `integration/` (Runtime Adapters and Hook Registries)

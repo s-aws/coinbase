@@ -57,7 +57,10 @@ regression suite. Git history remains the archive; do not restore one as a
 shortcut around the current Execution Core, persistence, identifier, lock, or
 test-isolation boundaries.
 
-Ten Python tools remain as Stage 3 review candidates. Their reviewed static
+Stage 3B retired the superseded ticker probe, the tool that claimed lead/lag
+measurement without Coinbase input, and the unused legacy ladder generator
+along with its historical version-1 artifacts. Seven Python tools remain as
+Stage 3 candidates. Their reviewed static
 capabilities, target categories, supported callers, observable debt, and full
 source digests are recorded in
 [`tool_capabilities.json`](tool_capabilities.json) under the enumerated
@@ -69,8 +72,8 @@ review.
 This metadata is source governance only. It does not import a tool, inspect the
 runtime database target, isolate credentials, enforce pre-side-effect target
 disclosure, sandbox execution, or grant operator authorization. The retained
-tools are not thereby hardened or guaranteed current. Retention correction,
-consolidation, and hardening remain separately gated in
+tools are not thereby hardened or guaranteed current. Consolidation and
+hardening remain separately gated in
 [`OPERATOR_TOOLBOX_SAFETY.md`](../genai_data/design_specs/OPERATOR_TOOLBOX_SAFETY.md).
 Presence in this directory still grants no execution authority.
 

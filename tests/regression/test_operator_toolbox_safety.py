@@ -86,28 +86,26 @@ RETIRED_STAGE_2_TOOL_PATHS = (
     "genai_tools/websocket_hook_examples.py",
 )
 
+RETIRED_STAGE_3B_PATHS = (
+    "genai_tools/generate_order_ladder.py",
+    "genai_tools/measure_cross_venue_lead_lag.py",
+    "genai_tools/probe_ticker_channel.py",
+    "tests/unit/test_generate_order_ladder_random.py",
+    "ui_order_span/BIP-20DEC30-CDE-buy-input.json",
+    "ui_order_span/BIP-20DEC30-CDE-sell-input.json",
+    "ui_order_span/BIT-29MAY26-CDE-buy-input.json",
+    "ui_order_span/BIT-29MAY26-CDE-sell-input.json",
+    "ui_order_span/output.json",
+)
+
 EXPECTED_CAPABILITY_PATHS = {
     "background_thread": {
         "genai_tools/check_live_fee_tier.py",
-        "genai_tools/measure_cross_venue_lead_lag.py",
-        "genai_tools/probe_ticker_channel.py",
     },
     "coinbase_authenticated_rest_read": {
         "genai_tools/backfill_candles.py",
         "genai_tools/check_live_fee_tier.py",
         "genai_tools/lookup_order_fees.py",
-    },
-    "coinbase_public_websocket_read": {
-        "genai_tools/probe_ticker_channel.py",
-    },
-    "external_public_websocket_read": {
-        "genai_tools/measure_cross_venue_lead_lag.py",
-    },
-    "local_file_read": {
-        "genai_tools/generate_order_ladder.py",
-    },
-    "local_file_write": {
-        "genai_tools/generate_order_ladder.py",
     },
     "postgres_ddl": {
         "genai_tools/backfill_candles.py",
@@ -126,12 +124,6 @@ EXPECTED_CAPABILITY_PATHS = {
 EXPECTED_DEBT_PATHS = {
     "claimed_fallback_missing": {
         "genai_tools/lookup_order_fees.py",
-    },
-    "credentials_supplied_to_public_feed": {
-        "genai_tools/probe_ticker_channel.py",
-    },
-    "direct_sdk_websocket_path": {
-        "genai_tools/probe_ticker_channel.py",
     },
     "fixed_product_target": {
         "genai_tools/check_live_fee_tier.py",
@@ -152,17 +144,8 @@ EXPECTED_DEBT_PATHS = {
         "genai_tools/check_live_fee_tier.py",
         "genai_tools/lookup_order_fees.py",
     },
-    "legacy_backup_v1": {
-        "genai_tools/generate_order_ladder.py",
-    },
-    "misleading_measurement_claim": {
-        "genai_tools/measure_cross_venue_lead_lag.py",
-    },
     "noncanonical_submission_evidence": {
         "genai_tools/inspect_order_id_correlation.py",
-    },
-    "parallel_strategy_definition": {
-        "genai_tools/generate_order_ladder.py",
     },
     "private_adapter_access": {
         "genai_tools/lookup_order_fees.py",
@@ -185,7 +168,6 @@ EXPECTED_DEBT_PATHS = {
         "genai_tools/inspect_order_id_correlation.py",
         "genai_tools/inspect_reveal_timing_correlation.py",
         "genai_tools/inspect_stealth_reveal_order.py",
-        "genai_tools/measure_cross_venue_lead_lag.py",
     },
 }
 
@@ -337,6 +319,14 @@ def test_stage_2_unsupported_operator_tools_remain_retired() -> None:
     _assert_paths_remain_retired(RETIRED_STAGE_2_TOOL_PATHS, expected_count=32)
 
 
+def test_stage_3b_retired_tools_and_artifacts_remain_absent() -> None:
+    earlier_retired = set(RETIRED_STAGE_1_TOOL_PATHS) | set(
+        RETIRED_STAGE_2_TOOL_PATHS
+    )
+    assert earlier_retired.isdisjoint(RETIRED_STAGE_3B_PATHS)
+    _assert_paths_remain_retired(RETIRED_STAGE_3B_PATHS, expected_count=9)
+
+
 def test_stage_3_capability_manifest_is_valid_and_exact() -> None:
     schema = _load_json(CAPABILITY_SCHEMA_PATH)
     manifest = _load_json(CAPABILITY_MANIFEST_PATH)
@@ -352,7 +342,7 @@ def test_stage_3_capability_manifest_is_valid_and_exact() -> None:
     )
 
     assert manifest_paths == sorted(manifest_paths)
-    assert len(manifest_paths) == len(set(manifest_paths)) == 10
+    assert len(manifest_paths) == len(set(manifest_paths)) == 7
     assert manifest_paths == tracked_python_paths
     assert manifest["contract"]["limitations"] == sorted(
         manifest["contract"]["limitations"]

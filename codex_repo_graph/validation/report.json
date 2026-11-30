@@ -46,14 +46,14 @@
     }
   ],
   "counts": {
-    "commits": 2157,
-    "edges": 36391,
-    "files": 381,
+    "commits": 2158,
+    "edges": 35807,
+    "files": 372,
     "git_refs": 12,
-    "path_history": 1568,
+    "path_history": 1570,
     "semantic_records": 207,
-    "symbols": 8863,
-    "tests": 1600
+    "symbols": 8592,
+    "tests": 1586
   },
   "dangling_edge_ids": [],
   "duplicate_conflicts": {
@@ -68,27 +68,27 @@
   "explicit_exclusions": [],
   "fatal_errors": [],
   "index_hashes": {
-    "edges.jsonl": "6ba40e8eaf30b0c42771388dfdc20cd3530d4ef80b7621e371b3bdbddc4e20b0",
-    "files.jsonl": "275b71a8c6a6da9cee30ad2b0e28da0673ec73c942661bd44bfdb4a71dacc6de",
-    "git_commits.jsonl": "ef66d91fcad47881559b607cc8ea0732fe097df1970ad2003480470ec745022c",
-    "git_refs.jsonl": "ea952d771c135a99768cb84bf91b697dc0973a91e961d91d980ba6005fece058",
-    "path_history.jsonl": "25f634c4baab61450e7a0d02dd798f52fda3d415d7fefefb76a4a83c9ee56049",
-    "symbols.jsonl": "164a89e239ceb1c9fbb511cab90aab0b5939f0aaedb06a7e0b23a7a5366972ca",
-    "tests.jsonl": "e41cb2616fa0e77ee08c0ea10f519ba3008168d10728e28a4e97cc7fe8ead095"
+    "edges.jsonl": "33c0ef982263ce6f7243d002bf5f0e9821a7e7aaf577aaaaeb209b2000f7c487",
+    "files.jsonl": "0a221df66296536033accf52df0deda10e443c49f18b3fab7803c3983d20ff4b",
+    "git_commits.jsonl": "46437e83ce9f0e9b9562940d6456049a9e26e28592aa0db137108e7ecdecdfef",
+    "git_refs.jsonl": "27c84a4ccd67c40fea0dc66cf787f92ff9c504f378b60d82718686843987d7ce",
+    "path_history.jsonl": "5ced40d9ed7c6caf2879bfc2089ea93c3c1124d54279ee042258cd8871f1fd2d",
+    "symbols.jsonl": "b8fbd571b512d053d2ce082ef6ce18a0230d100a8960c21723ecf20fe1bd0a7d",
+    "tests.jsonl": "b83447f87f2603fcb66b009dcd6bdfff92f82ba429ff9f40caca9eb3e5d04380"
   },
   "index_invariant_errors": [],
   "parse_findings": [],
   "redaction_errors": [],
-  "represented_path_count": 381,
+  "represented_path_count": 372,
   "schema_validation": {
     "error_count": 0,
-    "record_count": 51179,
+    "record_count": 50304,
     "validator": "built_in_json_schema_subset"
   },
   "semantic_reference_errors": [],
   "sensitive_output_findings": [],
   "source_edge_ids_missing": [],
-  "source_tree_digest": "b050dc393062457e5e7ca3334ec68be31bd2f77c16306687a8ffa6fec672249c",
+  "source_tree_digest": "ce140ff54a723fbb213cd5f0449ef67231fc721083fd2c606eb0fe38fd2a5abe",
   "status": "pass",
-  "unresolved_call_edge_count": 16960
+  "unresolved_call_edge_count": 16761
 }

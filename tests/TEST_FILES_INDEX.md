@@ -12,7 +12,7 @@ an explicit user request.
 | [test_exceptions.py](test_exceptions.py) | 33 | Comprehensive tests for custom exception system. |
 | [test_lot_tracking_integration.py](test_lot_tracking_integration.py) | 5 | Integration tests for exact-ledger lot-based profit-aware execution. |
 
-## tests/unit (42 files)
+## tests/unit (41 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -27,7 +27,6 @@ an explicit user request.
 | [test_fee_regime_adaptation.py](unit/test_fee_regime_adaptation.py) | 7 | Unit tests for adaptive fee and target-movement regime integration. |
 | [test_fill_ledger_persistence_adapter.py](unit/test_fill_ledger_persistence_adapter.py) | 4 | Contracts for authoritative fill-ledger reads on the concrete persistence adapter. |
 | [test_filled_followup_dedup.py](unit/test_filled_followup_dedup.py) | 1 | Unit test proving duplicate FILLED events do not create duplicate follow-up orders. |
-| [test_generate_order_ladder_random.py](unit/test_generate_order_ladder_random.py) | 15 | Unit tests for genai_tools.generate_order_ladder random expansion. |
 | [test_hotpoint_persistence_adapter.py](unit/test_hotpoint_persistence_adapter.py) | 6 | Strict typed Hotpoint history/decay mapping and atomic-finalization delegation. |
 | [test_market_continuity.py](unit/test_market_continuity.py) | 8 | Typed exact-versus-unknown continuity evidence and aggregate public-feed union-liveness contracts. |
 | [test_models.py](unit/test_models.py) | 19 | Unit tests for data models and state management. |
@@ -119,7 +118,7 @@ an explicit user request.
 | [test_operator_cancel_followups.py](regression/test_operator_cancel_followups.py) | 8 | An accepted project cancel stops new automation, not exchange accounting. |
 | [test_operator_cancel_lifecycle.py](regression/test_operator_cancel_lifecycle.py) | 15 | Intentional stealth cancellation stops automation without losing venue truth. |
 | [test_operator_protocol.py](regression/test_operator_protocol.py) | 25 | Complete operator JSON-RPC contracts, producer recovery, response-first bootstrap notification gating and catch-up, correlation, discriminants, formats, and backup versions. |
-| [test_operator_toolbox_safety.py](regression/test_operator_toolbox_safety.py) | 8 | Source-only exact retired-tool absence plus schema-validated retained inventory, full-source digests, main guards, capability/debt baseline, sole database writer/reset caller, and known mutation/credential-output signatures. |
+| [test_operator_toolbox_safety.py](regression/test_operator_toolbox_safety.py) | 9 | Source-only exact Stage 1/2/3B retired-path absence plus schema-validated retained inventory, full-source digests, main guards, capability/debt baseline, sole database writer/reset caller, and known mutation/credential-output signatures. |
 | [test_order_id_regression.py](regression/test_order_id_regression.py) | 3 | Regression guards for critical order ID and hierarchy behavior. |
 | [test_parent_child_strategy_authority.py](regression/test_parent_child_strategy_authority.py) | 7 | Root-owned strategy definitions remain distinct from child execution ownership. |
 | [test_parent_row_before_ws_delta.py](regression/test_parent_row_before_ws_delta.py) | 6 | Regression: order_parent row must exist BEFORE _process_ws_order_delta. |

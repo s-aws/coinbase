@@ -76,24 +76,6 @@
       ]
     },
     {
-      "path": "genai_tools/generate_order_ladder.py",
-      "source_sha256": "1b1bf25b5ff1533c6486c3a0496d5fc32e23091d90528af19934da2cc016c57c",
-      "review_state": "stage_3_candidate",
-      "execution_authority": "not_granted",
-      "entrypoint": "main",
-      "target_scope": "local_order_template_and_backup",
-      "runtime_scope_disclosure": "not_enforced",
-      "supported_callers": [],
-      "capabilities": [
-        "local_file_read",
-        "local_file_write"
-      ],
-      "observable_debt": [
-        "legacy_backup_v1",
-        "parallel_strategy_definition"
-      ]
-    },
-    {
       "path": "genai_tools/inspect_order_id_correlation.py",
       "source_sha256": "b9a80ef0d55318cbb04b4116155728336976a9a80b0ceee8c8afbe09fa279501",
       "review_state": "stage_3_candidate",
@@ -164,42 +146,6 @@
         "import_time_runtime_settings",
         "private_adapter_access",
         "raw_payload_output"
-      ]
-    },
-    {
-      "path": "genai_tools/measure_cross_venue_lead_lag.py",
-      "source_sha256": "0f2ad484093471ad4f67e0f8a1955d9f10904b52468752f1c6e4defef1fbfd34",
-      "review_state": "stage_3_candidate",
-      "execution_authority": "not_granted",
-      "entrypoint": "main",
-      "target_scope": "external_derivatives_market_data",
-      "runtime_scope_disclosure": "not_enforced",
-      "supported_callers": [],
-      "capabilities": [
-        "background_thread",
-        "external_public_websocket_read"
-      ],
-      "observable_debt": [
-        "misleading_measurement_claim",
-        "sys_path_mutation"
-      ]
-    },
-    {
-      "path": "genai_tools/probe_ticker_channel.py",
-      "source_sha256": "247322c8a3050722b463e3790f33915d77afabebc3b9c7b1e9231f7fa7ca184d",
-      "review_state": "stage_3_candidate",
-      "execution_authority": "not_granted",
-      "entrypoint": "main",
-      "target_scope": "coinbase_configured_products",
-      "runtime_scope_disclosure": "not_enforced",
-      "supported_callers": [],
-      "capabilities": [
-        "background_thread",
-        "coinbase_public_websocket_read"
-      ],
-      "observable_debt": [
-        "credentials_supplied_to_public_feed",
-        "direct_sdk_websocket_path"
       ]
     }
   ]
