@@ -3,6 +3,37 @@
 ## Status
 
 - Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
+  Stage 9.3A only.
+- Completed implementation objective: preserve delivered lifecycle history and
+  eligible snapshots through ordinary guarded stealth cleanup without changing
+  producer, dispatcher, canonical-state, or reset behavior.
+- Approval: after a focused schema, cleanup-lock, projection, audit-reader,
+  operator, deployment, test, documentation, and dependency review, the
+  operator explicitly approved the Stage 9.3A implementation plan on
+  2026-11-30.
+- Implemented contract: canonical bootstrap removes the two legacy lifecycle
+  projection cascade constraints; cleanup retains lifecycle outbox, history,
+  snapshots, event stream, placement attempts, and stealth moves; the read-only
+  audit resolves archived logical IDs through flat execution ownership and
+  accepts a missing canonical row only when its highest durable outbox status
+  is terminal. Missing nonterminal owners still fail closed.
+- Explicit non-goals: no delivered-outbox purge or retention interval,
+  permanent deduplication ledger, historical backfill, general repair command,
+  new UI/API/CLI audit workflow, producer/delivery change, process split,
+  Coinbase activity, live database mutation outside the test harness, reset
+  execution, deployment, Git push, or secondary reveal-history durability.
+- Completion evidence: legacy constraint migration, retained projection
+  cleanup, secondary reveal-history cascade, archived audit discovery, and
+  nonterminal fail-closed behavior are covered. The complete local
+  non-external gate passes 2,121 tests with 17 skipped and 11 external tests
+  deselected. Changed-Python compilation, tool-manifest JSON validation, and
+  `git diff --check` pass. The repository graph records 377 files, 9,190
+  symbols, 1,703 indexed tests, and 220 semantic records with no parse
+  findings, fatal errors, history-snapshot errors, or mismatches.
+- Separate observed debt: `check_fill_parents.py` queries a nonexistent
+  `parent_order_id` column from `stealth_order_snapshots`; it remains outside
+  Stage 9.3A and must not be treated as a supported audit reader.
+- Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
   Stage 9.2C only.
 - Completed implementation objective: cut every stealth lifecycle producer over
   from the synchronous fail-soft registry to caller-owned transactions that
@@ -818,12 +849,13 @@ are complete and validated.
    their absence is frozen in regression and the retained List Fills history
    names authoritative execution reconciliation. Complete and validated.
 9. Reassess process boundaries and durable messaging only after the in-process
-   contracts and failure semantics are stable: complete through Stage 9.2C.
+   contracts and failure semantics are stable: complete through Stage 9.3A.
    Placement-attempt recovery, the immutable outbox, bounded delivery,
    idempotent projection, exact requeue, and every current lifecycle producer
    now form one atomic per-`client_order_id` path. The synchronous producer is
-   retired. Delivered-row retention and any process split remain deferred to
-   separately gated Stages 9.3 and 9.4.
+   retired, and ordinary cleanup retains delivered lifecycle history and
+   snapshots. Delivered-row purge/deduplication and any process split remain
+   deferred to separately gated later Stage 9.3 work and Stage 9.4.
 
 ### Pending Operator-Toolbox Safety Checklist
 

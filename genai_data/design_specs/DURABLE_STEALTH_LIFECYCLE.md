@@ -247,17 +247,37 @@ writers are removed in the same change so no transition has two producer paths.
 - No historical backfill, delivered-row purge/retention policy, general audit
   repair command, UI workflow, process split, or Coinbase behavior changes.
 
-## Deferred Stages
+## Stage 9.3A: Cleanup-Safe Audit Retention
 
-Stage 9.3 may reconcile delivered-row retention and the remaining operations
-surface. Stage 9.4 may reassess whether any process split is justified. Neither
-deferred stage is authorized by the completed Stage 9.2C implementation.
+The operator approved the first narrow Stage 9.3 slice: ordinary guarded
+cleanup preserves delivered lifecycle audit evidence while still removing
+terminal operational stealth state.
 
-The operator subsequently approved one Stage 9.3 design invariant: ordinary
-operator cleanup must preserve durable lifecycle audit history. Current cleanup
-retains the non-cascading lifecycle outbox but cascade-deletes lifecycle-history
-and snapshot projections. The schema/authority change needed to reconcile that
-gap, and any delivered-row purge, remain separately gated implementation work.
+- `stealth_order_lifecycle_history` and `stealth_order_snapshots` retain their
+  logical `stealth_order_id`, unique event identity, and outbox identity but no
+  longer carry a foreign key to the mutable canonical row. Canonical bootstrap
+  removes both legacy cascade constraints idempotently.
+- Existing delivery remains the only writer. It locks and verifies the
+  canonical row before atomically projecting history, eligible snapshot,
+  event-stream evidence, latest marker, and acknowledgement, so removing the
+  redundant projection foreign keys does not weaken the production write path.
+- Guarded cleanup retains its canonical/outbox table locks, global undelivered
+  evidence guard, and unresolved-exposure guard. A successful cleanup retains
+  the outbox, lifecycle history, snapshots, event stream, placement attempts,
+  and stealth-move evidence.
+- The read-only lifecycle audit resolves retained logical owners from flat
+  `order_parent.execution_owner_client_order_id` evidence as well as live
+  stealth rows. It classifies a missing canonical row as archived only when the
+  highest durable `outbox_id` for that owner has an enum-backed terminal status;
+  a missing nonterminal owner remains an error.
+- Secondary `stealth_order_reveal_history` remains a mutable best-effort
+  projection and retains its canonical cascade. Making that data independently
+  durable or queryable is not part of Stage 9.3A.
+
+Delivered-row purge, permanent event-identity deduplication, historical
+backfill, a general repair command, new UI/API/CLI audit workflows, and process
+splitting remain separately gated. Stage 9.4 may reassess whether any process
+split is justified.
 
 ## Acceptance Evidence
 
@@ -305,3 +325,14 @@ compilation, tool-manifest JSON validation, and `git diff --check` pass. The
 graph records 377 files, 9,182 symbols, 1,700 indexed tests, and 220 semantic
 records with no parse findings, fatal errors, history-snapshot errors, or check
 mismatches.
+
+Stage 9.3A tests prove idempotent removal of both legacy projection cascade
+constraints, retained lifecycle history/snapshots/event-stream/outbox evidence
+after guarded cleanup, continued secondary reveal-history cleanup, archived
+terminal audit discovery through flat execution ownership, and fail-closed
+missing nonterminal ownership. On 2026-11-30 the complete local non-external
+gate passed 2,121 tests with 17 skipped and 11 external tests deselected.
+Changed-Python compilation, tool-manifest JSON validation, `git diff --check`,
+and repository-graph build/check also pass. The graph records 377 files, 9,190
+symbols, 1,703 indexed tests, and 220 semantic records with no parse findings,
+fatal errors, history-snapshot errors, or check mismatches.

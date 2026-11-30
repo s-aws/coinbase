@@ -341,6 +341,95 @@ def test_run_audit_uses_one_read_only_snapshot_and_labels_evidence() -> None:
     }
 
 
+def test_terminal_archived_owner_remains_auditable_after_cleanup() -> None:
+    lifecycle_row = {
+        "id": 7,
+        "outbox_id": 7,
+        "stealth_order_id": ROOT_ID,
+        "lifecycle_event": "CANCELLED",
+        "status_from": "TRIGGERED",
+        "status_to": "CANCELLED",
+    }
+    snapshot_row = {
+        "id": 8,
+        "stealth_order_id": ROOT_ID,
+        "status": "TRIGGERED",
+    }
+    move_row = {
+        "id": 9,
+        "stealth_order_id": ROOT_ID,
+        "status": "completed",
+    }
+
+    def handler(query: str, params: tuple[Any, ...]):
+        if "FROM stealth_orders" in query:
+            return []
+        if "FROM stealth_order_lifecycle_history" in query:
+            assert params == ([ROOT_ID],)
+            return [lifecycle_row]
+        if "FROM stealth_order_snapshots" in query:
+            assert params == ([ROOT_ID],)
+            return [snapshot_row]
+        if "FROM stealth_order_moves" in query:
+            assert params == ([ROOT_ID],)
+            return [move_row]
+        return _base_handler(query, params)
+
+    cursor = FakeCursor(handler)
+    db = FakeDB(cursor)
+    payload = audit.run_audit(
+        db,
+        {"kind": "client_order_id", "value": ROOT_ID},
+        _scope(db),
+        include_market_context=False,
+    )
+
+    assert payload["summary"]["has_errors"] is False
+    assert payload["stealth_strategy_state"][
+        "archived_terminal_order_ids"
+    ] == [ROOT_ID]
+    assert payload["lifecycle_audit_projections"][
+        "lifecycle_history"
+    ] == [lifecycle_row]
+    assert payload["lifecycle_audit_projections"]["snapshots"] == [
+        snapshot_row
+    ]
+    assert payload["moves"]["stealth_order_moves"] == [move_row]
+
+
+def test_missing_nonterminal_owner_still_fails_closed() -> None:
+    def handler(query: str, params: tuple[Any, ...]):
+        if "FROM stealth_orders" in query:
+            return []
+        if "FROM stealth_order_lifecycle_history" in query:
+            return [{
+                "id": 7,
+                "outbox_id": 7,
+                "stealth_order_id": ROOT_ID,
+                "lifecycle_event": "REVEAL_SUCCEEDED",
+                "status_from": "TRIGGERED",
+                "status_to": "REVEALED",
+            }]
+        return _base_handler(query, params)
+
+    cursor = FakeCursor(handler)
+    db = FakeDB(cursor)
+    payload = audit.run_audit(
+        db,
+        {"kind": "client_order_id", "value": ROOT_ID},
+        _scope(db),
+        include_market_context=False,
+    )
+
+    assert payload["summary"]["has_errors"] is True
+    assert payload["stealth_strategy_state"][
+        "archived_terminal_order_ids"
+    ] == []
+    assert "execution_owner_missing" in {
+        finding["code"] for finding in payload["findings"]
+    }
+
+
 def test_nested_parent_rows_are_reported_but_not_adopted() -> None:
     nested = {
         "client_order_id": NESTED_ID,

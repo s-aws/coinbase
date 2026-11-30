@@ -2104,7 +2104,7 @@ def create_stealth_order_snapshots_table(
         - market_ask: Ask price
         - market_spread: Bid-ask spread
         - market_volume_1m: Trading volume in 1-minute window
-        - Foreign key to stealth_orders.stealth_order_id (cascading delete)
+        - stealth_order_id: retained logical identity after operational cleanup
     
     Purpose:
         - Audit trail of order execution quality
@@ -2142,14 +2142,16 @@ def create_stealth_order_snapshots_table(
         market_bid DECIMAL(16, 2),
         market_ask DECIMAL(16, 2),
         market_spread DECIMAL(16, 2),
-        market_volume_1m DECIMAL(16, 8),
-        
-        FOREIGN KEY (stealth_order_id) REFERENCES stealth_orders(stealth_order_id) ON DELETE CASCADE
+        market_volume_1m DECIMAL(16, 8)
     );
     """
     client = db_client if db_client is not None else DB_CLIENT
     with client.get_cursor() as cursor:
         cursor.execute(create_table_query)
+        cursor.execute(
+            "ALTER TABLE stealth_order_snapshots DROP CONSTRAINT IF EXISTS "
+            "stealth_order_snapshots_stealth_order_id_fkey"
+        )
         cursor.execute(
             "ALTER TABLE stealth_order_snapshots ADD COLUMN IF NOT EXISTS "
             "lifecycle_event VARCHAR(64)"
@@ -2427,9 +2429,7 @@ def create_stealth_order_lifecycle_history_table(
         placed_order_id UUID,
         exchange_order_id VARCHAR(64),
         failure_reason VARCHAR(512),
-        context_json JSONB NOT NULL DEFAULT '{}'::jsonb,
-
-        FOREIGN KEY (stealth_order_id) REFERENCES stealth_orders(stealth_order_id) ON DELETE CASCADE
+        context_json JSONB NOT NULL DEFAULT '{}'::jsonb
     );
     CREATE INDEX IF NOT EXISTS idx_stealth_lifecycle_history_order_id
         ON stealth_order_lifecycle_history (stealth_order_id, created_at DESC);
@@ -2439,6 +2439,11 @@ def create_stealth_order_lifecycle_history_table(
     client = db_client if db_client is not None else DB_CLIENT
     with client.get_cursor() as cursor:
         cursor.execute(create_table_query)
+        cursor.execute(
+            "ALTER TABLE stealth_order_lifecycle_history "
+            "DROP CONSTRAINT IF EXISTS "
+            "stealth_order_lifecycle_history_stealth_order_id_fkey"
+        )
         cursor.execute(
             "ALTER TABLE stealth_order_lifecycle_history ADD COLUMN IF NOT EXISTS exchange_order_id VARCHAR(64)"
         )
@@ -3890,11 +3895,11 @@ def clear_all_stealth_orders(
     """
     Clear settled stealth orders only when no unresolved order remains.
     
-    Deletes all records from the stealth_orders table. Due to cascading delete
-    constraints, related snapshots and reveal history are deleted. The
-    non-cascading ``stealth_placement_attempts`` journal and durable
-    ``stealth_lifecycle_outbox`` evidence are retained; only the full reset
-    utility erases them.
+    Deletes all records from the stealth_orders table. Durable lifecycle
+    history, eligible snapshots, the non-cascading placement-attempt journal,
+    and lifecycle outbox evidence are retained. Secondary best-effort reveal
+    history still follows the canonical row's cascading cleanup; only the full
+    reset utility erases every retained relation.
     
     Returns:
         Dict with clear operation result:
@@ -3956,14 +3961,17 @@ def clear_all_stealth_orders(
             "success": True,
             "blocked": False,
             "rows_deleted": rows_deleted,
-            "message": f"Successfully cleared {rows_deleted} stealth orders"
+            "message": (
+                f"Successfully cleared {rows_deleted} stealth orders; "
+                "durable lifecycle audit evidence retained"
+            )
         }
         
         print(f"? {result['message']}")
         if rows_deleted > 0:
             print(
-                "   (Cascaded: snapshots and reveal history deleted; "
-                "placement-attempt journal and lifecycle outbox retained)"
+                "   (Secondary reveal history deleted; lifecycle history, "
+                "snapshots, placement attempts, and outbox retained)"
             )
         
         return result

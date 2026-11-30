@@ -24,7 +24,7 @@ from decimal import Decimal
 from typing import Any, TextIO
 from uuid import UUID
 
-from core.enums import EventSourceChannel, EventStreamType
+from core.enums import EventSourceChannel, EventStreamType, StealthOrderStatus
 from database.database import PostgresDB
 
 
@@ -531,6 +531,7 @@ def _load_stealth_strategy_rows(
 def _validate_execution_ownership(
     lineage_rows: Sequence[Mapping[str, Any]],
     stealth_rows: Sequence[Mapping[str, Any]],
+    archived_terminal_stealth_ids: Sequence[str],
     root_client_order_id: str,
     findings: list[dict[str, Any]],
 ) -> None:
@@ -544,6 +545,7 @@ def _validate_execution_ownership(
         for row in stealth_rows
         if row.get("stealth_order_id")
     }
+    archived_terminal_ids = set(archived_terminal_stealth_ids)
 
     for row in lineage_rows:
         owner_id = row.get("execution_owner_client_order_id")
@@ -552,6 +554,45 @@ def _validate_execution_ownership(
         owner_id = str(owner_id)
         owner = stealth_by_id.get(owner_id)
         if owner is None:
+            archived_owner = lineage_by_id.get(owner_id)
+            if owner_id in archived_terminal_ids and archived_owner is not None:
+                archived_root = str(
+                    archived_owner.get("parent_order_id") or owner_id
+                )
+                if archived_root != root_client_order_id:
+                    findings.append(
+                        _finding(
+                            "error",
+                            "execution_owner_crosses_strategy_root",
+                            "Archived execution ownership points outside the "
+                            "resolved flat strategy.",
+                            client_order_id=row.get("client_order_id"),
+                            execution_owner_client_order_id=owner_id,
+                            owner_root_client_order_id=archived_root,
+                            expected_root_client_order_id=(
+                                root_client_order_id
+                            ),
+                        )
+                    )
+                elif str(
+                    archived_owner.get("execution_owner_client_order_id")
+                    or ""
+                ) != owner_id:
+                    findings.append(
+                        _finding(
+                            "error",
+                            "logical_stealth_owner_mismatch",
+                            "An archived logical stealth owner does not own "
+                            "its lifecycle projection.",
+                            stealth_order_id=owner_id,
+                            execution_owner_client_order_id=(
+                                archived_owner.get(
+                                    "execution_owner_client_order_id"
+                                )
+                            ),
+                        )
+                    )
+                continue
             findings.append(
                 _finding(
                     "error",
@@ -600,6 +641,57 @@ def _validate_execution_ownership(
                     ),
                 )
             )
+
+
+def _audit_stealth_ids(
+    lineage_rows: Sequence[Mapping[str, Any]],
+    stealth_rows: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Return live and retained logical owner IDs for audit projection reads."""
+
+    identifiers = {
+        str(row["stealth_order_id"])
+        for row in stealth_rows
+        if row.get("stealth_order_id")
+    }
+    identifiers.update(
+        str(owner_id)
+        for row in lineage_rows
+        if (owner_id := row.get("execution_owner_client_order_id"))
+        and _is_uuid_text(owner_id)
+    )
+    return sorted(identifiers)
+
+
+def _terminal_archived_stealth_ids(
+    lifecycle_rows: Sequence[Mapping[str, Any]],
+    live_stealth_ids: Sequence[str],
+) -> list[str]:
+    """Classify absent canonical rows only from their latest durable status."""
+
+    latest_status: dict[str, tuple[int, str]] = {}
+    for row in lifecycle_rows:
+        stealth_order_id = row.get("stealth_order_id")
+        status_to = row.get("status_to")
+        outbox_id = row.get("outbox_id")
+        if not stealth_order_id or not status_to or outbox_id is None:
+            continue
+        candidate = (int(outbox_id), str(status_to))
+        existing = latest_status.get(str(stealth_order_id))
+        if existing is None or candidate[0] > existing[0]:
+            latest_status[str(stealth_order_id)] = candidate
+
+    live_ids = set(live_stealth_ids)
+    terminal_statuses = {
+        StealthOrderStatus.CANCELLED.value,
+        StealthOrderStatus.EXECUTED.value,
+        StealthOrderStatus.ERROR.value,
+    }
+    return sorted(
+        stealth_order_id
+        for stealth_order_id, (_outbox_id, status) in latest_status.items()
+        if stealth_order_id not in live_ids and status in terminal_statuses
+    )
 
 
 def _load_submission_evidence(
@@ -976,6 +1068,8 @@ def _load_lifecycle_audit_projections(
             """
             SELECT
                 id,
+                event_id::text AS event_id,
+                outbox_id,
                 created_at,
                 stealth_order_id::text AS stealth_order_id,
                 lifecycle_event,
@@ -1318,14 +1412,26 @@ def _collect_audit(
         root_client_order_id,
         findings,
     )
-    stealth_ids = [
+    live_stealth_ids = [
         str(row["stealth_order_id"])
         for row in stealth_rows
         if row.get("stealth_order_id")
     ]
+    audit_stealth_ids = _audit_stealth_ids(lineage_rows, stealth_rows)
+    projections = _load_lifecycle_audit_projections(
+        cursor,
+        root_client_order_id,
+        lineage_ids,
+        audit_stealth_ids,
+    )
+    archived_terminal_stealth_ids = _terminal_archived_stealth_ids(
+        projections["lifecycle_history"],
+        live_stealth_ids,
+    )
     _validate_execution_ownership(
         lineage_rows,
         stealth_rows,
+        archived_terminal_stealth_ids,
         root_client_order_id,
         findings,
     )
@@ -1352,13 +1458,7 @@ def _collect_audit(
         root_client_order_id,
         lineage_ids,
     )
-    moves = _load_moves(cursor, lineage_ids, stealth_ids)
-    projections = _load_lifecycle_audit_projections(
-        cursor,
-        root_client_order_id,
-        lineage_ids,
-        stealth_ids,
-    )
+    moves = _load_moves(cursor, lineage_ids, audit_stealth_ids)
     market_context = {
         "requested": include_market_context,
         "available": None,
@@ -1392,6 +1492,7 @@ def _collect_audit(
         "stealth_strategy_state": {
             "evidence_class": "durable_strategy_state",
             "rows": stealth_rows,
+            "archived_terminal_order_ids": archived_terminal_stealth_ids,
             "nested_rows_excluded_from_lineage": nested_stealth_rows,
         },
         "canonical_submission_evidence": _section(

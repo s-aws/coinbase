@@ -450,6 +450,78 @@ def test_database_schema_bootstrap_is_complete_and_idempotent():
         for definition in index_definitions
     )
 
+    audit_projection_foreign_keys = db.execute_query(
+        """
+        SELECT constraint_row.table_name, reference_row.delete_rule
+          FROM information_schema.table_constraints AS constraint_row
+          JOIN information_schema.referential_constraints AS reference_row
+            ON reference_row.constraint_schema =
+               constraint_row.constraint_schema
+           AND reference_row.constraint_name = constraint_row.constraint_name
+         WHERE constraint_row.table_schema = current_schema()
+           AND constraint_row.table_name = ANY(%s)
+           AND constraint_row.constraint_type = 'FOREIGN KEY'
+         ORDER BY constraint_row.table_name
+        """,
+        ([
+            "stealth_order_lifecycle_history",
+            "stealth_order_reveal_history",
+            "stealth_order_snapshots",
+        ],),
+    )
+    assert audit_projection_foreign_keys == [{
+        "table_name": "stealth_order_reveal_history",
+        "delete_rule": "CASCADE",
+    }]
+
+
+def test_projection_schema_drops_legacy_lifecycle_cascade_constraints(
+    fresh_runtime_schema,
+    monkeypatch,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    try:
+        initialize_database_schema()
+        with db.get_cursor() as cursor:
+            cursor.execute(
+                "ALTER TABLE stealth_order_lifecycle_history "
+                "ADD CONSTRAINT "
+                "stealth_order_lifecycle_history_stealth_order_id_fkey "
+                "FOREIGN KEY (stealth_order_id) "
+                "REFERENCES stealth_orders(stealth_order_id) "
+                "ON DELETE CASCADE"
+            )
+            cursor.execute(
+                "ALTER TABLE stealth_order_snapshots ADD CONSTRAINT "
+                "stealth_order_snapshots_stealth_order_id_fkey "
+                "FOREIGN KEY (stealth_order_id) "
+                "REFERENCES stealth_orders(stealth_order_id) "
+                "ON DELETE CASCADE"
+            )
+
+        order_db.create_stealth_order_lifecycle_history_table(db_client=db)
+        order_db.create_stealth_order_snapshots_table(db_client=db)
+
+        remaining_constraints = db.execute_query(
+            """
+            SELECT table_name, constraint_name
+              FROM information_schema.table_constraints
+             WHERE table_schema = current_schema()
+               AND table_name = ANY(%s)
+               AND constraint_type = 'FOREIGN KEY'
+             ORDER BY table_name, constraint_name
+            """,
+            ([
+                "stealth_order_lifecycle_history",
+                "stealth_order_snapshots",
+            ],),
+        )
+        assert remaining_constraints == []
+    finally:
+        db.disconnect()
+
 
 def _seed_stealth_placement_root(
     db: PostgresDB,
@@ -1252,7 +1324,7 @@ def test_lifecycle_outbox_delivery_is_idempotent_and_guards_cleanup(
         db.disconnect()
 
 
-def test_v3_delivery_uses_event_time_context_not_later_canonical_state(
+def test_v3_delivery_uses_event_time_context_and_survives_cleanup(
     fresh_runtime_schema,
     monkeypatch,
 ) -> None:
@@ -1379,6 +1451,86 @@ def test_v3_delivery_uses_event_time_context_not_later_canonical_state(
             "market_spread": Decimal("0.20"),
             "market_volume_1m": Decimal("42"),
         }]
+
+        cancelled_event_id = str(uuid.uuid4())
+        cancelled_transition = _state_transition(
+            stealth_order_id,
+            event=StealthLifecycleEvent.CANCELLED,
+            status_from=StealthOrderStatus.TRIGGERED,
+            status_to=StealthOrderStatus.CANCELLED,
+            event_id=cancelled_event_id,
+        )
+        assert persistence.commit_stealth_order_state(
+            _canonical_state(
+                stealth_order_id,
+                StealthOrderStatus.CANCELLED,
+            ),
+            expected_status=StealthOrderStatus.TRIGGERED,
+            transitions=(cancelled_transition,),
+        ) is True
+        cleanup_delivery_now = datetime.now(timezone.utc) + timedelta(seconds=1)
+        cleanup_claim = persistence.claim_stealth_lifecycle_outbox(
+            lease_owner="cleanup-retention-worker",
+            now=cleanup_delivery_now,
+            limit=1,
+            lease_seconds=30,
+        )
+        assert [
+            record.transition.event_id for record in cleanup_claim
+        ] == [cancelled_event_id]
+        assert persistence.deliver_stealth_lifecycle_outbox(
+            outbox_id=cleanup_claim[0].outbox_id,
+            event_id=cancelled_event_id,
+            lease_owner="cleanup-retention-worker",
+            now=cleanup_delivery_now,
+        ) is True
+        db.execute_update(
+            """
+            INSERT INTO stealth_order_reveal_history (
+                stealth_order_id, reveal_number, revealed_size
+            ) VALUES (%s, 1, 0.25)
+            """,
+            (stealth_order_id,),
+        )
+
+        cleanup_result = clear_all_stealth_orders(db_client=db)
+
+        assert cleanup_result["success"] is True
+        assert "lifecycle audit evidence retained" in cleanup_result["message"]
+        assert db.execute_query(
+            "SELECT COUNT(*) AS count FROM stealth_orders"
+        ) == [{"count": 0}]
+        assert db.execute_query(
+            "SELECT event_id::text AS event_id "
+            "FROM stealth_order_lifecycle_history ORDER BY outbox_id, id"
+        ) == [
+            {"event_id": event_id},
+            {"event_id": cancelled_event_id},
+        ]
+        assert db.execute_query(
+            "SELECT event_id::text AS event_id FROM stealth_order_snapshots"
+        ) == [{"event_id": event_id}]
+        assert db.execute_query(
+            "SELECT event_id::text AS event_id FROM order_event_stream "
+            "WHERE event_id = ANY(%s::uuid[]) ORDER BY id",
+            ([event_id, cancelled_event_id],),
+        ) == [
+            {"event_id": event_id},
+            {"event_id": cancelled_event_id},
+        ]
+        assert db.execute_query(
+            "SELECT event_id::text AS event_id, delivery_status "
+            "FROM stealth_lifecycle_outbox ORDER BY outbox_id"
+        ) == [
+            {"event_id": event_id, "delivery_status": "DELIVERED"},
+            {
+                "event_id": cancelled_event_id,
+                "delivery_status": "DELIVERED",
+            },
+        ]
+        assert db.execute_query(
+            "SELECT COUNT(*) AS count FROM stealth_order_reveal_history"
+        ) == [{"count": 0}]
     finally:
         db.disconnect()
 

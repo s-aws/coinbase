@@ -425,9 +425,13 @@ database, exchange, runtime, or import-time side effect.
 Flat lineage resolution performs one parent hop only. It reports missing roots,
 linked root candidates, nested `order_parent`/`stealth_orders` rows, malformed
 internal identifiers, and execution-owner disagreements instead of adopting or
-repairing them. Current strategy configuration remains visible, but move and
-follow-up classification comes from durable decision/move tables rather than
-free-text reasons.
+repairing them. After ordinary stealth cleanup, retained
+`execution_owner_client_order_id` values supply the logical audit identities;
+an absent canonical stealth row is accepted as archived only when its latest
+durable outbox projection is terminal. Missing nonterminal owners remain
+errors. Current strategy configuration remains visible, but move and follow-up
+classification comes from durable decision/move tables rather than free-text
+reasons.
 
 Output is JSON by default with an optional human rendering. Each section names
 its evidence class: durable strategy membership/state, canonical submission

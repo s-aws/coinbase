@@ -259,8 +259,10 @@ are working execution state, while dashboard state, event-stream rows,
 lifecycle history/snapshots, and latest lifecycle markers are projections.
 Stealth lifecycle producers commit canonical state and outbox evidence in one
 transaction. Lifecycle event-stream/history/eligible-snapshot projections are
-therefore durable and retryable but remain non-authoritative. Reveal history
-and non-lifecycle event-stream sources retain their separate best-effort or
+therefore durable and retryable but remain non-authoritative. Lifecycle history
+and snapshots have no foreign key to mutable canonical rows and survive
+ordinary guarded stealth cleanup. Reveal history retains its cascading,
+best-effort contract, while non-lifecycle event-stream sources retain their
 source-specific contracts.
 
 ### `order_parent`
@@ -342,7 +344,9 @@ lifecycle history, eligible snapshot, latest marker, and `DELIVERED`
 acknowledgement commit atomically; failure rolls them all back before retry or
 quarantine metadata is written. Version-3 delivery reads event-time context,
 not later canonical values. Guarded cleanup blocks globally while any row is
-not delivered; only the full operator reset erases the table.
+not delivered. Once delivery completes, ordinary cleanup retains the outbox,
+lifecycle history, and eligible snapshots; only the full operator reset erases
+them.
 
 ### `terminal_follow_up_decisions`
 
@@ -433,19 +437,25 @@ Key columns:
 > during both startup and lazy hydration; legacy rows default to `opposite`.
 
 ### `stealth_order_snapshots`
-Lifecycle/event snapshots with market context.
+Lifecycle/event snapshots with market context. The logical
+`stealth_order_id` is retained without a canonical-row foreign key so delivered
+snapshots survive ordinary cleanup.
 
 Derived `market_spread` is present only for a positive finite coherent bid/ask
 pair. Crossed or otherwise unavailable quote evidence derives no negative or
-false zero spread; best-effort audit delivery and existing nullable fields are
+false zero spread; durable lifecycle delivery and existing nullable fields are
 otherwise unchanged.
 
 ### `stealth_order_reveal_history`
 One row per reveal/reprice placement event.
-Contains placement IDs, exchange IDs, trigger context, and reference-price audit data.
+Contains placement IDs, exchange IDs, trigger context, and reference-price
+audit data. This remains a secondary best-effort projection and follows the
+canonical stealth row's cascading ordinary cleanup.
 
 ### `stealth_order_lifecycle_history`
 Immutable lifecycle transition history rows for stealth state machine events.
+Its event and outbox identities remain independently queryable after ordinary
+cleanup; no foreign key ties it to the mutable canonical row.
 
 ### `order_moves`
 Parent-order move/premark audit table. A partial unique index permits one

@@ -1306,7 +1306,7 @@
                         Clear All Orders
                     </button>
                     <div style="font-size: 11px; color: #999; margin-top: 8px; text-align: center;">
-                        ⚠️ This will delete all stealth orders
+                        ⚠️ Operational orders are deleted; durable lifecycle audit evidence is retained
                     </div>
                 </div>
 
@@ -3922,7 +3922,7 @@
         document.getElementById('clear-all-btn').addEventListener('click', clearAllStealthOrders);
 
         function clearAllStealthOrders() {
-            const confirmed = confirm('Stop all stealth automation and clear settled orders?\n\nUnresolved exchange cancellations are retained. Retry Clear All after confirmation to delete their records.');
+            const confirmed = confirm('Stop all stealth automation and clear settled orders?\n\nUnresolved exchange cancellations are retained. Durable lifecycle audit evidence is also retained. Retry Clear All after cancellation confirmation to delete the operational records.');
             if (!confirmed) {
                 return;
             }

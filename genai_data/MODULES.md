@@ -559,7 +559,9 @@ functions for core trading tables. It owns the non-cascading
 `stealth_lifecycle_outbox`, internal caller-cursor insert primitive, ordered
 lease/retry/quarantine operations, atomic idempotent projection and
 acknowledgement transaction, health query, exact requeue, and pending-evidence
-cleanup guard. No public auto-commit append path exists.
+cleanup guard. Lifecycle history and eligible snapshots are non-cascading
+retained projections; secondary reveal history retains its best-effort cascade.
+No public auto-commit append path exists.
 
 ### `database/execution_persistence.py`
 Concrete structural adapter composed by `main.py`. Its span parent-row,
@@ -657,9 +659,12 @@ delivery running with available storage, and zero quarantined lifecycle rows.
   `audit_order_lifecycle.py`, whose explicit target, canonical submission
   mapping, flat-lineage findings, sanitized disclosure, allowlisted output, and
   repeatable-read/read-only transaction are covered without executing it
-  against a database. Stage 3D hardens the two fee candidates with inert
-  imports, sanitized pre-client disclosure, public adapters, allowlisted
-  output, and fake-client contracts. Stage 3E hardens the reset-owned candle
+  against a database. It also resolves retained logical owner identities from
+  flat `order_parent` execution ownership after ordinary stealth cleanup and
+  accepts an absent canonical stealth row only when the latest durable outbox
+  projection proves a terminal status. Stage 3D hardens the two fee candidates
+  with inert imports, sanitized pre-client disclosure, public adapters,
+  allowlisted output, and fake-client contracts. Stage 3E hardens the reset-owned candle
   backfill with a fixed request ceiling, explicit products and database target,
   completed-minute chunks, strict response validation, exact-decimal storage,
   per-chunk transactions, sanitized scope/results, and an inert dry run. The

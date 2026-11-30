@@ -141,6 +141,10 @@ durable projection, retry, quarantine, and exact-requeue owner for those rows.
   atomically. The owned dispatcher projects event, history, eligible snapshot,
   and latest-marker rows with the delivery acknowledgement in one idempotent
   transaction; retry or quarantine is isolated per logical order lane.
+  Lifecycle history and eligible snapshots are non-cascading retained audit
+  projections. Guarded cleanup removes terminal canonical stealth state only
+  after delivery, while read-only audit derives archived logical ownership
+  from retained flat-lineage execution-owner identity and terminal history.
 
 5. **Presentation Layer**
 - Named runtime, stealth-order, ticker, and spread JSON-RPC notifications for
@@ -175,6 +179,9 @@ implemented by that same adapter, without combining their transactions or
 failure paths. Stage 9.2C later retired those independent lifecycle writers
 and the synchronous registry; lifecycle history, eligible snapshots, and
 lifecycle event-stream rows are now idempotent durable outbox projections.
+Stage 9.3A removes the two remaining canonical cascade links from lifecycle
+history and snapshots, preserving delivered evidence through ordinary cleanup
+without changing producer or dispatcher ownership.
 Stage 5.4B.3 moves the bridge's deterministic span parent-row lookup behind
 `SpanParentOrderReader`, also implemented by the same adapter. The read remains
 inside the existing all-rung action-lock scope and retains fail-closed preflight

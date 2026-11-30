@@ -60,6 +60,9 @@ The required set includes the non-cascading `stealth_lifecycle_outbox` and its
 delivery metadata. Runtime lifecycle producers atomically enqueue immutable
 transition evidence with canonical state, and the delivery worker projects it
 after commit. The former synchronous fail-soft lifecycle producer is retired.
+Bootstrap also removes legacy canonical cascade constraints from lifecycle
+history and eligible snapshots so ordinary guarded cleanup retains delivered
+audit projections. Secondary reveal history remains best effort and cascading.
 
 Reconciliation has no runtime bypass. Deployment always sets
 `ENGINE_START_PAUSED=true`. If `DASHBOARD_SERVER_HOST` is absent, the launcher

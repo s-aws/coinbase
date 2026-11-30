@@ -436,6 +436,10 @@ after confirmation; there is no deferred-delete job. Database deletion is
 transactionally guarded against active status, pending intent, live placement
 identifiers, and unaccounted revealed exposure. Parent deletion similarly refuses
 to remove a logical root or placement row needed by unresolved stealth activity.
+Successful cleanup removes terminal canonical stealth rows and secondary reveal
+history while retaining lifecycle outbox, lifecycle-history, eligible-snapshot,
+event-stream, placement-attempt, and stealth-move evidence. The full reset
+utility remains the only supported path that erases those retained relations.
 Import remains creation-only and rejects an existing identity rather than
 overwriting pending cancellation evidence.
 
