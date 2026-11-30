@@ -646,7 +646,6 @@ class EventSourceChannel(str, Enum):
     REST_FILL               = "rest_fill"
     REST_SUBMIT             = "rest_submit"
     PLACEMENT_POST_HOOK     = "placement_post_hook"
-    STEALTH_LIFECYCLE_HOOK  = "stealth_lifecycle_hook"
     STEALTH_LIFECYCLE_OUTBOX = "stealth_lifecycle_outbox"
     ORDER_ENGINE_OPEN       = "order_engine_open_handler"
     ORDER_ENGINE_TERMINAL   = "order_engine_terminal_handler"
@@ -742,7 +741,7 @@ class StealthLifecycleEvent(str, Enum):
 
     Provides a complete play-by-play audit trail of every stealth order from
     creation through final execution or failure. Stored in order_event_stream
-    via StealthLifecycleHookRegistry â†’ OrderEventStreamPublisher.
+    through the canonical state mutation and durable lifecycle outbox.
 
     State machine flow:
         CREATED
@@ -757,11 +756,10 @@ class StealthLifecycleEvent(str, Enum):
                                   â””â”€â–º CANCELLED     (cancelled at any stage)        [terminal]
 
     Integration:
-        Dispatched from StealthOrderManager at each transition point. Hooks are
-        called OUTSIDE any internal locks where possible. Subscribers receive a
-        context dict with product_id, side, product_type, size, limit_price, reason,
-        failure_reason (if applicable), placed_order_id (if applicable).
-        See integration/stealth_lifecycle_hooks.py.
+        Produced by StealthOrderManager as immutable evidence and committed in
+        the same database transaction as canonical state. The owned dispatcher
+        later projects the outbox row to audit tables without controlling trade
+        execution.
     """
     CREATED            = "CREATED"             # create_stealth_order() persisted
     CONDITION_WATCHING = "CONDITION_WATCHING"  # condition first partially met â†’ PENDING

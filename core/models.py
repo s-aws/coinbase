@@ -32,8 +32,43 @@ from core.enums import (
 )
 
 
-STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION = 2
-SUPPORTED_STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSIONS = frozenset({1, 2})
+STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION = 3
+SUPPORTED_STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSIONS = frozenset({1, 2, 3})
+STEALTH_LIFECYCLE_STATE_CONTEXT_KEYS = frozenset({
+    "product_id",
+    "side",
+    "status",
+    "size",
+    "total_size",
+    "revealed_size",
+    "remaining_size",
+    "executed_size",
+    "limit_price",
+    "reveal_condition",
+    "condition_first_met_at",
+    "condition_confirmed_at",
+    "market_price",
+    "market_bid",
+    "market_ask",
+    "market_spread",
+    "market_volume_1m",
+    "market_source",
+})
+
+
+def stealth_placement_lifecycle_event_id(
+    attempt_id: str,
+    event: StealthLifecycleEvent,
+) -> str:
+    """Derive one stable lifecycle occurrence identity from an attempt."""
+
+    if not isinstance(event, StealthLifecycleEvent):
+        raise TypeError("event must be a StealthLifecycleEvent")
+    try:
+        attempt_namespace = uuid.UUID(str(attempt_id))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError("attempt_id must be a canonical UUID") from exc
+    return str(uuid.uuid5(attempt_namespace, event.value))
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,10 +224,10 @@ class HotpointDecayCandidate:
 class StealthLifecycleTransition:
     """Immutable versioned evidence for one logical stealth transition.
 
-    Stage 9.2D can deliver this envelope, but runtime producers do not construct
-    or persist it until the separately approved atomic cutover. Internal
-    identity is always expressed with ``client_order_id``; Coinbase's
-    ``order_id`` is optional corroborating exchange evidence only.
+    Runtime producers commit this envelope atomically with canonical state;
+    the owned dispatcher later projects it to audit surfaces. Internal identity
+    is always expressed with ``client_order_id``; Coinbase's ``order_id`` is
+    optional corroborating exchange evidence only.
     """
 
     event_id: str
@@ -294,8 +329,22 @@ class StealthLifecycleTransition:
             and self.contract_version < 2
         ):
             raise ValueError(
-                "Stealth lifecycle ERROR requires contract version 2"
+                "Stealth lifecycle ERROR requires contract version 2 or later"
             )
+        if self.contract_version >= 3:
+            missing_context = (
+                STEALTH_LIFECYCLE_STATE_CONTEXT_KEYS - self.context.keys()
+            )
+            if missing_context:
+                raise ValueError(
+                    "Stealth lifecycle contract version 3 requires complete "
+                    "event-time context: "
+                    + ", ".join(sorted(missing_context))
+                )
+            if self.context.get("status") != self.status_to.value:
+                raise ValueError(
+                    "Stealth lifecycle context status must match status_to"
+                )
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,6 +399,81 @@ class StealthLifecycleRequeueResult:
     delivery_status: StealthLifecycleDeliveryStatus
     changed: bool
     client_order_id: Optional[str] = None
+
+
+@dataclass(frozen=True, slots=True)
+class StealthOrderStateSnapshot:
+    """Complete canonical stealth state committed with lifecycle evidence."""
+
+    client_order_id: str
+    status: StealthOrderStatus
+    revealed_size: Decimal
+    remaining_size: Decimal
+    executed_size: Decimal
+    visibility_score: Decimal
+    revealed_orders: Tuple[Mapping[str, Any], ...]
+    last_placement_at: Optional[datetime]
+    limit_price: Decimal
+    reveal_condition: Mapping[str, Any]
+    reveal_pricing_policy: str
+    anchor_repricing_policy: Mapping[str, Any]
+    anchor_repricing_state: Mapping[str, Any]
+    condition_first_met_at: Optional[datetime]
+    condition_confirmed_at: Optional[datetime]
+    failure_reason: Optional[str]
+
+    def __post_init__(self) -> None:
+        client_order_id = str(self.client_order_id).strip()
+        if not client_order_id or len(client_order_id) > 64:
+            raise ValueError("client_order_id must be a non-empty internal ID")
+        object.__setattr__(self, "client_order_id", client_order_id)
+        if not isinstance(self.status, StealthOrderStatus):
+            raise TypeError("status must be a StealthOrderStatus")
+        for field_name, value in (
+            ("revealed_size", self.revealed_size),
+            ("remaining_size", self.remaining_size),
+            ("executed_size", self.executed_size),
+            ("visibility_score", self.visibility_score),
+            ("limit_price", self.limit_price),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"{field_name} must be a finite Decimal")
+        if self.limit_price <= 0:
+            raise ValueError("limit_price must be positive")
+        if min(
+            self.revealed_size,
+            self.remaining_size,
+            self.executed_size,
+            self.visibility_score,
+        ) < 0:
+            raise ValueError("stealth state quantities cannot be negative")
+        object.__setattr__(
+            self,
+            "revealed_orders",
+            tuple(
+                MappingProxyType(copy.deepcopy(dict(event)))
+                for event in self.revealed_orders
+            ),
+        )
+        for field_name, value in (
+            ("reveal_condition", self.reveal_condition),
+            ("anchor_repricing_policy", self.anchor_repricing_policy),
+            ("anchor_repricing_state", self.anchor_repricing_state),
+        ):
+            if not isinstance(value, Mapping):
+                raise TypeError(f"{field_name} must be a mapping")
+            object.__setattr__(
+                self,
+                field_name,
+                MappingProxyType(copy.deepcopy(dict(value))),
+            )
+        if not isinstance(self.reveal_pricing_policy, str):
+            raise TypeError("reveal_pricing_policy must be a string")
+        if self.failure_reason is not None:
+            if not isinstance(self.failure_reason, str):
+                raise TypeError("failure_reason must be None or a string")
+            if len(self.failure_reason) > 512:
+                raise ValueError("failure_reason cannot exceed 512 characters")
 
 
 @dataclass(frozen=True, slots=True)

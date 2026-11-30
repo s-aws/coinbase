@@ -29,6 +29,7 @@ def _record(*, attempt_count: int = 1) -> StealthLifecycleOutboxRecord:
         status_from=StealthOrderStatus.PENDING,
         status_to=StealthOrderStatus.TRIGGERED,
         occurred_at=now,
+        contract_version=2,
     )
     return StealthLifecycleOutboxRecord(
         outbox_id=1,

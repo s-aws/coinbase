@@ -243,7 +243,7 @@ This guard exists to prevent accidental writes to production-like local DB insta
 - Schema or persistence change: add regression coverage around migration/compatibility and lock safety.
 - Stealth lifecycle change: add regression coverage for exchange-facing side effects, active placement state, mutation claims, bridge/dashboard wiring, and zero-fill/terminal-state guards.
 
-For the Stage 9.2B/9.2D lifecycle-outbox boundary, unit coverage freezes the
+For the Stage 9.2B/9.2D lifecycle-outbox foundation, unit coverage freezes the
 versioned immutable enum-backed envelope, UTC normalization, context
 detachment, cursor-owned serialization, absence of a public auto-commit append
 path, owned-worker lifecycle, projection-failure isolation, startup storage
@@ -252,8 +252,13 @@ schema, unique identity, no foreign key, ordered lane claims, lease/retry/
 quarantine state, atomic idempotent projections and acknowledgement, exact
 requeue, and the global pending-evidence cleanup guard. Operator, startup, and
 deployment regressions freeze health/recovery schema, startup order, and the
-zero-quarantine deployment barrier. Runtime producer and hook-cutover semantics
-remain out of scope until Stage 9.2C.
+zero-quarantine deployment barrier. Stage 9.2C coverage additionally freezes
+atomic canonical-state/outbox rollback, ordered fill-before-terminal batches,
+placement-block reason deduplication, pre-REST attempted evidence, accepted and
+failed placement finalization, terminal-child creation, cancellation/rearm,
+restart `PENDING` reset versus `TRIGGERED` preservation, invalid-price
+containment, version-3 event-time projection, and removal of the synchronous
+lifecycle producer path.
 
 ## Stealth Lifecycle Test Checklist
 

@@ -38,6 +38,7 @@ from core.enums import (
 )
 from core.exceptions import DatabaseConnectionError, OrderPersistenceError, DatabaseTransactionError
 from core.models import (
+    SUPPORTED_STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSIONS,
     STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION,
     AuthoritativeExecutionSummary,
     AuthoritativeFill,
@@ -55,9 +56,11 @@ from core.models import (
     StealthLifecycleOutboxRecord,
     StealthLifecycleRequeueResult,
     StealthLifecycleTransition,
+    StealthOrderStateSnapshot,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
+    stealth_placement_lifecycle_event_id,
 )
 from calculation.formatter import safe_bid_ask_spread
 
@@ -348,6 +351,12 @@ def create_stealth_lifecycle_outbox_table(
     cascade away undelivered transition evidence.
     """
 
+    lifecycle_contract_versions = ", ".join(
+        str(version)
+        for version in sorted(
+            SUPPORTED_STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSIONS
+        )
+    )
     create_table_query = f"""
     CREATE TABLE IF NOT EXISTS stealth_lifecycle_outbox (
         outbox_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -397,9 +406,7 @@ def create_stealth_lifecycle_outbox_table(
         delivery_updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         enqueued_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         CONSTRAINT ck_stealth_lifecycle_contract_version CHECK (
-            contract_version IN (
-                1, {STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION}
-            )
+            contract_version IN ({lifecycle_contract_versions})
         ),
         CONSTRAINT ck_stealth_lifecycle_event CHECK (
             lifecycle_event IN (
@@ -493,7 +500,7 @@ def create_stealth_lifecycle_outbox_table(
         cursor.execute(
             "ALTER TABLE stealth_lifecycle_outbox ADD CONSTRAINT "
             "ck_stealth_lifecycle_contract_version CHECK "
-            f"(contract_version IN (1, {STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION}))"
+            f"(contract_version IN ({lifecycle_contract_versions}))"
         )
         cursor.execute(
             "ALTER TABLE stealth_lifecycle_outbox DROP CONSTRAINT IF EXISTS "
@@ -794,6 +801,20 @@ _STEALTH_LIFECYCLE_SNAPSHOT_EVENTS = frozenset(
 )
 
 
+def _stealth_lifecycle_projection_value(
+    transition: StealthLifecycleTransition,
+    key: str,
+    legacy_fallback: Any,
+) -> Any:
+    """Read v3 event-time evidence without consulting later canonical state."""
+
+    if transition.contract_version >= 3:
+        return transition.context[key]
+    if key in transition.context:
+        return transition.context[key]
+    return legacy_fallback
+
+
 def _project_stealth_lifecycle_snapshot(
     cursor: Any,
     record: StealthLifecycleOutboxRecord,
@@ -805,15 +826,31 @@ def _project_stealth_lifecycle_snapshot(
     if transition.event not in _STEALTH_LIFECYCLE_SNAPSHOT_EVENTS:
         return
     context = dict(transition.context)
-    market_price = context.get("market_price")
-    if market_price is None:
+    market_price = _stealth_lifecycle_projection_value(
+        transition,
+        "market_price",
+        None,
+    )
+    if market_price is None and transition.contract_version < 3:
         reveal_condition = context.get("reveal_condition")
         if isinstance(reveal_condition, Mapping):
             market_price = reveal_condition.get("current_price")
-    market_bid = context.get("market_bid")
-    market_ask = context.get("market_ask")
-    market_spread = context.get("market_spread")
-    if market_spread is None:
+    market_bid = _stealth_lifecycle_projection_value(
+        transition,
+        "market_bid",
+        None,
+    )
+    market_ask = _stealth_lifecycle_projection_value(
+        transition,
+        "market_ask",
+        None,
+    )
+    market_spread = _stealth_lifecycle_projection_value(
+        transition,
+        "market_spread",
+        None,
+    )
+    if market_spread is None and transition.contract_version < 3:
         market_spread = safe_bid_ask_spread(market_bid, market_ask)
     condition_met = transition.event in {
         StealthLifecycleEvent.CONDITION_MET,
@@ -838,11 +875,27 @@ def _project_stealth_lifecycle_snapshot(
             transition.event_id,
             record.outbox_id,
             transition.status_to.value,
-            context.get("revealed_size", context.get("size", canonical_row[4])),
-            context.get("remaining_size", canonical_row[5]),
-            context.get("executed_size", canonical_row[6]),
+            _stealth_lifecycle_projection_value(
+                transition,
+                "revealed_size",
+                context.get("size", canonical_row[4]),
+            ),
+            _stealth_lifecycle_projection_value(
+                transition,
+                "remaining_size",
+                canonical_row[5],
+            ),
+            _stealth_lifecycle_projection_value(
+                transition,
+                "executed_size",
+                canonical_row[6],
+            ),
             condition_met,
-            context.get("condition_first_met_at", canonical_row[8]),
+            _stealth_lifecycle_projection_value(
+                transition,
+                "condition_first_met_at",
+                canonical_row[8],
+            ),
             market_price,
             market_bid,
             market_ask,
@@ -959,7 +1012,11 @@ def deliver_stealth_lifecycle_outbox(
             (
                 transition.event_id,
                 transition.occurred_at,
-                context.get("product_id", canonical_row[2]),
+                _stealth_lifecycle_projection_value(
+                    transition,
+                    "product_id",
+                    canonical_row[2],
+                ),
                 transition.client_order_id,
                 transition.exchange_order_id,
                 transition.root_client_order_id,
@@ -971,11 +1028,31 @@ def deliver_stealth_lifecycle_outbox(
                     else None
                 ),
                 transition.status_to.value,
-                context.get("side", canonical_row[3]),
-                context.get("limit_price", canonical_row[7]),
-                context.get("size", canonical_row[9]),
-                context.get("executed_size", canonical_row[6]),
-                context.get("remaining_size", canonical_row[5]),
+                _stealth_lifecycle_projection_value(
+                    transition,
+                    "side",
+                    canonical_row[3],
+                ),
+                _stealth_lifecycle_projection_value(
+                    transition,
+                    "limit_price",
+                    canonical_row[7],
+                ),
+                _stealth_lifecycle_projection_value(
+                    transition,
+                    "size",
+                    canonical_row[9],
+                ),
+                _stealth_lifecycle_projection_value(
+                    transition,
+                    "executed_size",
+                    canonical_row[6],
+                ),
+                _stealth_lifecycle_projection_value(
+                    transition,
+                    "remaining_size",
+                    canonical_row[5],
+                ),
                 context.get("fee"),
                 context.get("fee_currency"),
                 transition.event.value,
@@ -1014,11 +1091,31 @@ def deliver_stealth_lifecycle_outbox(
                 ),
                 transition.status_to.value,
                 transition.occurred_at,
-                context.get("product_id", canonical_row[2]),
-                context.get("side", canonical_row[3]),
-                context.get("size"),
-                context.get("total_size", canonical_row[9]),
-                context.get("limit_price", canonical_row[7]),
+                _stealth_lifecycle_projection_value(
+                    transition,
+                    "product_id",
+                    canonical_row[2],
+                ),
+                _stealth_lifecycle_projection_value(
+                    transition,
+                    "side",
+                    canonical_row[3],
+                ),
+                _stealth_lifecycle_projection_value(
+                    transition,
+                    "size",
+                    None,
+                ),
+                _stealth_lifecycle_projection_value(
+                    transition,
+                    "total_size",
+                    canonical_row[9],
+                ),
+                _stealth_lifecycle_projection_value(
+                    transition,
+                    "limit_price",
+                    canonical_row[7],
+                ),
                 context.get("reason"),
                 _optional_canonical_uuid(context.get("parent_order_id")),
                 _optional_canonical_uuid(
@@ -1501,6 +1598,328 @@ def update_stealth_order(
     return True
 
 
+def _write_stealth_order_state_with_cursor(
+    cursor: Any,
+    state: StealthOrderStateSnapshot,
+) -> None:
+    """Write one complete canonical state through an already-owned cursor."""
+
+    if not isinstance(state, StealthOrderStateSnapshot):
+        raise TypeError("state must be a StealthOrderStateSnapshot")
+    cursor.execute(
+        """
+        UPDATE stealth_orders
+           SET status = %s,
+               revealed_size = %s,
+               remaining_size = %s,
+               executed_size = %s,
+               visibility_score = %s,
+               revealed_orders = %s::jsonb,
+               last_placement_at = %s,
+               limit_price = %s,
+               reveal_condition_json = %s::jsonb,
+               reveal_pricing_policy = %s,
+               anchor_repricing_policy_json = %s::jsonb,
+               anchor_repricing_state_json = %s::jsonb,
+               condition_first_met_at = %s,
+               condition_confirmed_at = %s,
+               failure_reason = %s,
+               updated_at = CURRENT_TIMESTAMP
+         WHERE stealth_order_id::text = %s
+        """,
+        (
+            state.status.value,
+            state.revealed_size,
+            state.remaining_size,
+            state.executed_size,
+            float(state.visibility_score),
+            json.dumps(
+                list(state.revealed_orders),
+                default=_json_default_for_db,
+            ),
+            state.last_placement_at,
+            state.limit_price,
+            json.dumps(
+                dict(state.reveal_condition),
+                default=_json_default_for_db,
+            ),
+            state.reveal_pricing_policy,
+            json.dumps(
+                dict(state.anchor_repricing_policy),
+                default=_json_default_for_db,
+            ),
+            json.dumps(
+                dict(state.anchor_repricing_state),
+                default=_json_default_for_db,
+            ),
+            state.condition_first_met_at,
+            state.condition_confirmed_at,
+            state.failure_reason,
+            state.client_order_id,
+        ),
+    )
+    if cursor.rowcount != 1:
+        raise DatabaseTransactionError(
+            "Canonical stealth state did not update one row",
+            client_order_id=state.client_order_id,
+        )
+
+
+def _validate_stealth_transition_sequence(
+    *,
+    state: StealthOrderStateSnapshot,
+    expected_status: StealthOrderStatus,
+    root_client_order_id: str,
+    transitions: Sequence[StealthLifecycleTransition],
+) -> None:
+    if not transitions:
+        raise ValueError("At least one lifecycle transition is required")
+    previous_status = expected_status
+    for index, transition in enumerate(transitions):
+        if not isinstance(transition, StealthLifecycleTransition):
+            raise TypeError("transitions must contain lifecycle transitions")
+        if transition.client_order_id != state.client_order_id:
+            raise DatabaseTransactionError(
+                "Lifecycle transition does not own the canonical stealth row",
+                client_order_id=state.client_order_id,
+                event_id=transition.event_id,
+            )
+        if transition.root_client_order_id != root_client_order_id:
+            raise DatabaseTransactionError(
+                "Lifecycle transition violates flat-root ownership",
+                client_order_id=state.client_order_id,
+                event_id=transition.event_id,
+            )
+        if transition.status_from is None:
+            if index != 0 or transition.event is not StealthLifecycleEvent.CREATED:
+                raise DatabaseTransactionError(
+                    "Only the first CREATED transition may omit status_from",
+                    client_order_id=state.client_order_id,
+                    event_id=transition.event_id,
+                )
+        elif transition.status_from is not previous_status:
+            raise DatabaseTransactionError(
+                "Lifecycle transition status chain conflicts with canonical state",
+                client_order_id=state.client_order_id,
+                event_id=transition.event_id,
+            )
+        previous_status = transition.status_to
+    if previous_status is not state.status:
+        raise DatabaseTransactionError(
+            "Lifecycle transition final status does not match canonical state",
+            client_order_id=state.client_order_id,
+        )
+
+
+def _lock_stealth_order_state(
+    cursor: Any,
+    state: StealthOrderStateSnapshot,
+    *,
+    expected_status: StealthOrderStatus,
+) -> str:
+    """Lock and validate the canonical lifecycle owner before peer writes."""
+
+    if not isinstance(state, StealthOrderStateSnapshot):
+        raise TypeError("state must be a StealthOrderStateSnapshot")
+    if not isinstance(expected_status, StealthOrderStatus):
+        raise TypeError("expected_status must be a StealthOrderStatus")
+    cursor.execute(
+        """
+        SELECT status, parent_order_id
+          FROM stealth_orders
+         WHERE stealth_order_id::text = %s
+         FOR UPDATE
+        """,
+        (state.client_order_id,),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        raise DatabaseTransactionError(
+            "Canonical stealth row does not exist",
+            client_order_id=state.client_order_id,
+        )
+    persisted_status = StealthOrderStatus(str(row[0]))
+    if persisted_status is not expected_status:
+        raise DatabaseTransactionError(
+            "Canonical stealth status changed before lifecycle commit",
+            client_order_id=state.client_order_id,
+        )
+    return str(row[1] or state.client_order_id)
+
+
+def _commit_stealth_order_state_with_cursor(
+    cursor: Any,
+    state: StealthOrderStateSnapshot,
+    *,
+    expected_status: StealthOrderStatus,
+    transitions: Sequence[StealthLifecycleTransition],
+) -> None:
+    transition_batch = tuple(transitions)
+    root_client_order_id = _lock_stealth_order_state(
+        cursor,
+        state,
+        expected_status=expected_status,
+    )
+    _validate_stealth_transition_sequence(
+        state=state,
+        expected_status=expected_status,
+        root_client_order_id=root_client_order_id,
+        transitions=transition_batch,
+    )
+    _write_stealth_order_state_with_cursor(cursor, state)
+    for transition in transition_batch:
+        _insert_stealth_lifecycle_outbox_with_cursor(cursor, transition)
+
+
+def commit_stealth_order_state(
+    state: StealthOrderStateSnapshot,
+    *,
+    expected_status: StealthOrderStatus,
+    transitions: Sequence[StealthLifecycleTransition],
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    """Commit one canonical mutation and its ordered lifecycle evidence."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    with _stealth_lifecycle_transaction(client) as cursor:
+        _commit_stealth_order_state_with_cursor(
+            cursor,
+            state=state,
+            expected_status=expected_status,
+            transitions=transitions,
+        )
+    return True
+
+
+def commit_stealth_order_execution_state(
+    state: StealthOrderStateSnapshot,
+    *,
+    expected_status: StealthOrderStatus,
+    transitions: Sequence[StealthLifecycleTransition],
+    placement_client_order_id: str,
+    placement_status: OrderStatus,
+    logical_status: OrderStatus,
+    db_client: Optional[PostgresDB] = None,
+) -> Dict[str, Any]:
+    """Commit placement/owner status, logical state, and evidence together."""
+
+    if not isinstance(placement_status, OrderStatus):
+        raise TypeError("placement_status must be an OrderStatus")
+    if not isinstance(logical_status, OrderStatus):
+        raise TypeError("logical_status must be an OrderStatus")
+    client = db_client if db_client is not None else DB_CLIENT
+    with _stealth_lifecycle_transaction(client) as cursor:
+        transition_batch = tuple(transitions)
+        root_client_order_id = _lock_stealth_order_state(
+            cursor,
+            state,
+            expected_status=expected_status,
+        )
+        if transition_batch:
+            _validate_stealth_transition_sequence(
+                state=state,
+                expected_status=expected_status,
+                root_client_order_id=root_client_order_id,
+                transitions=transition_batch,
+            )
+        result = update_order_parent_execution_statuses(
+            placement_client_order_id,
+            placement_status.value,
+            logical_status=logical_status.value,
+            expected_execution_owner_client_order_id=state.client_order_id,
+            db_client=client,
+            _cursor=cursor,
+        )
+        if not result.get("placement_updated"):
+            raise DatabaseTransactionError(
+                "Placement parent status did not update",
+                client_order_id=placement_client_order_id,
+                stealth_order_id=state.client_order_id,
+            )
+        if not (
+            result.get("execution_owner_valid")
+            and result.get("execution_owner_updated")
+        ):
+            raise DatabaseTransactionError(
+                "Logical execution-owner status guard failed",
+                client_order_id=placement_client_order_id,
+                stealth_order_id=state.client_order_id,
+            )
+        _write_stealth_order_state_with_cursor(cursor, state)
+        for transition in transition_batch:
+            _insert_stealth_lifecycle_outbox_with_cursor(
+                cursor,
+                transition,
+            )
+    return result
+
+
+def record_stealth_placement_block(
+    transition: StealthLifecycleTransition,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    """Persist one distinct placement-block reason without polling noise."""
+
+    if transition.event is not StealthLifecycleEvent.PLACEMENT_BLOCKED:
+        raise ValueError("transition must be PLACEMENT_BLOCKED")
+    if transition.failure_reason is None:
+        raise ValueError("PLACEMENT_BLOCKED requires failure_reason")
+    if (
+        transition.status_from is not StealthOrderStatus.TRIGGERED
+        or transition.status_to is not StealthOrderStatus.TRIGGERED
+    ):
+        raise ValueError("PLACEMENT_BLOCKED must retain TRIGGERED state")
+
+    client = db_client if db_client is not None else DB_CLIENT
+    with _stealth_lifecycle_transaction(client) as cursor:
+        cursor.execute(
+            """
+            SELECT status, parent_order_id, failure_reason
+              FROM stealth_orders
+             WHERE stealth_order_id::text = %s
+             FOR UPDATE
+            """,
+            (transition.client_order_id,),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            raise DatabaseTransactionError(
+                "Placement block has no canonical stealth row",
+                client_order_id=transition.client_order_id,
+            )
+        status = StealthOrderStatus(str(row[0]))
+        root_client_order_id = str(row[1] or transition.client_order_id)
+        if status is not StealthOrderStatus.TRIGGERED:
+            raise DatabaseTransactionError(
+                "Placement block requires canonical TRIGGERED state",
+                client_order_id=transition.client_order_id,
+            )
+        if transition.root_client_order_id != root_client_order_id:
+            raise DatabaseTransactionError(
+                "Placement block violates flat-root ownership",
+                client_order_id=transition.client_order_id,
+            )
+        if row[2] == transition.failure_reason:
+            return False
+        cursor.execute(
+            """
+            UPDATE stealth_orders
+               SET failure_reason = %s,
+                   updated_at = CURRENT_TIMESTAMP
+             WHERE stealth_order_id::text = %s
+            """,
+            (transition.failure_reason, transition.client_order_id),
+        )
+        if cursor.rowcount != 1:
+            raise DatabaseTransactionError(
+                "Placement block did not update canonical failure state",
+                client_order_id=transition.client_order_id,
+            )
+        _insert_stealth_lifecycle_outbox_with_cursor(cursor, transition)
+    return True
+
+
 def update_stealth_order_target_movement(stealth_order_id: str, target_movement: Optional[float], target_movement_type: str = "P") -> bool:
     """DEPRECATED: writes to ``stealth_orders.target_movement`` were silently
     ignored by the engine, which reads ``target_movement`` exclusively from
@@ -1754,91 +2173,6 @@ def create_stealth_order_snapshots_table(
             "stealth_order_snapshots (outbox_id) WHERE outbox_id IS NOT NULL"
         )
         print("stealth_order_snapshots table done.")
-
-
-def insert_stealth_order_snapshot(
-    stealth_order_id: str,
-    lifecycle_event: str,
-    context: Optional[Dict[str, Any]] = None,
-    *,
-    db_client: Optional[PostgresDB] = None,
-) -> Optional[int]:
-    """Insert an event-scoped stealth snapshot for audit replay.
-
-    Snapshots are intentionally written only at lifecycle milestones through the
-    existing lifecycle hook path to avoid adding parallel trigger paths.
-    """
-    context = dict(context or {})
-    try:
-        status = context.get("status")
-        if not status:
-            status_map = {
-                "CREATED": "HIDDEN",
-                "CONDITION_WATCHING": "PENDING",
-                "CONDITION_RESET": "HIDDEN",
-                "CONDITION_MET": "TRIGGERED",
-                "REVEAL_SUCCEEDED": "REVEALED",
-                "FILL_RECEIVED": "REVEALED",
-                "EXECUTED": "EXECUTED",
-                "CANCELLED": "CANCELLED",
-            }
-            status = status_map.get(lifecycle_event)
-
-        market_price = context.get("market_price")
-        market_bid = context.get("market_bid")
-        market_ask = context.get("market_ask")
-        market_spread = context.get("market_spread")
-        if market_spread is None:
-            market_spread = safe_bid_ask_spread(market_bid, market_ask)
-
-        if market_price is None:
-            reveal_condition = context.get("reveal_condition") or {}
-            if isinstance(reveal_condition, dict):
-                market_price = reveal_condition.get("current_price")
-
-        condition_met = lifecycle_event in {"CONDITION_MET", "REVEAL_SUCCEEDED", "FILL_RECEIVED", "EXECUTED"}
-
-        query = """
-        INSERT INTO stealth_order_snapshots (
-            stealth_order_id,
-            status,
-            revealed_size,
-            remaining_size,
-            executed_size,
-            condition_met,
-            condition_first_met_at,
-            market_price,
-            market_bid,
-            market_ask,
-            market_spread,
-            market_volume_1m
-        )
-        VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING id
-        """
-        params = (
-            stealth_order_id,
-            status,
-            context.get("size"),
-            context.get("remaining_size"),
-            context.get("executed_size"),
-            condition_met,
-            context.get("condition_first_met_at"),
-            market_price,
-            market_bid,
-            market_ask,
-            market_spread,
-            context.get("market_volume_1m"),
-        )
-        client = db_client if db_client is not None else DB_CLIENT
-        rows = client.execute_query(query, params)
-        return rows[0]["id"] if rows else None
-    except Exception as exc:
-        logger.warning(
-            f"insert_stealth_order_snapshot failed for {stealth_order_id}: "
-            f"{type(exc).__name__}: {exc}"
-        )
-        return None
 
 
 def create_stealth_order_reveal_history_table(
@@ -2680,6 +3014,7 @@ def update_order_parent_execution_statuses(
     logical_status: Optional[str] = None,
     expected_execution_owner_client_order_id: Optional[str] = None,
     db_client: Optional[PostgresDB] = None,
+    _cursor: Any = None,
 ) -> Dict[str, Any]:
     """Atomically persist placement truth and guarded execution ownership.
 
@@ -2826,16 +3161,23 @@ def update_order_parent_execution_statuses(
         ) AS execution_owner_updated
     FROM decision
     """
-    client = db_client if db_client is not None else DB_CLIENT
-    rows = client.execute_query(
-        query,
-        (
-            placement_client_order_id,
-            placement_status,
-            effective_logical_status,
-            expected_owner_id,
-        ),
+    params = (
+        placement_client_order_id,
+        placement_status,
+        effective_logical_status,
+        expected_owner_id,
     )
+    if _cursor is None:
+        client = db_client if db_client is not None else DB_CLIENT
+        rows = client.execute_query(query, params)
+    else:
+        _cursor.execute(query, params)
+        row = _cursor.fetchone()
+        if row is None:
+            rows = []
+        else:
+            columns = [description[0] for description in _cursor.description]
+            rows = [dict(zip(columns, row))]
     if not rows:
         logger.error(
             "No order_parent placement found for guarded status update: %s",
@@ -3156,6 +3498,7 @@ def record_terminal_follow_up_decision(
 def commit_terminal_follow_up_creation(
     origin: TerminalFollowUpOrigin,
     child: TerminalFollowUpChildIntent,
+    transition: StealthLifecycleTransition,
     *,
     db_client: Optional[PostgresDB] = None,
 ) -> TerminalFollowUpCommitResult:
@@ -3165,6 +3508,15 @@ def commit_terminal_follow_up_creation(
         raise ValueError("Managed terminal creation requires a source stealth ID")
     if child.parent_order_id != origin.root_client_order_id:
         raise ValueError("Terminal child must link directly to the source root")
+    if transition.event is not StealthLifecycleEvent.CREATED:
+        raise ValueError("Terminal child lifecycle transition must be CREATED")
+    if (
+        transition.client_order_id != child.child_client_order_id
+        or transition.root_client_order_id != origin.root_client_order_id
+        or transition.status_from is not None
+        or transition.status_to is not StealthOrderStatus.HIDDEN
+    ):
+        raise ValueError("Terminal child lifecycle identity or status is invalid")
 
     client = db_client if db_client is not None else DB_CLIENT
     validation_error: Optional[str] = None
@@ -3380,6 +3732,10 @@ def commit_terminal_follow_up_creation(
                     cursor.execute("ROLLBACK")
                     validation_error = "child order_parent insert returned no row"
                 else:
+                    _insert_stealth_lifecycle_outbox_with_cursor(
+                        cursor,
+                        transition,
+                    )
                     committed_replacement_count = None
                     if origin.follow_up_kind is FollowUpKind.CANCELLED:
                         cursor.execute(
@@ -5065,180 +5421,6 @@ def get_fills_since(
     return client.execute_query(query, (instrument, since_timestamp))
 
 
-def update_stealth_order_lifecycle_event(
-    stealth_order_id: str,
-    lifecycle_event: str,
-    failure_reason: Optional[str] = None,
-    *,
-    db_client: Optional[PostgresDB] = None,
-) -> bool:
-    """Persist the most recent StealthLifecycleEvent for a stealth order.
-
-    Called by StealthOrderManager (via the stealth lifecycle hook dispatcher)
-    after transitions to retain the latest diagnostic lifecycle marker. The
-    current hook path is fail-soft and therefore best effort; canonical order
-    state does not depend on this projection.
-
-    Args:
-        stealth_order_id: UUID of the stealth order.
-        lifecycle_event:  StealthLifecycleEvent value string (e.g. 'REVEAL_FAILED').
-        failure_reason:   Human-readable failure reason for PLACEMENT_BLOCKED /
-                          REVEAL_FAILED events.  Pass None to leave existing value.
-
-    Returns:
-        True if the row was updated, False otherwise.
-
-    Example:
-        >>> update_stealth_order_lifecycle_event(
-        ...     stealth_order_id="550e8400-...",
-        ...     lifecycle_event="REVEAL_FAILED",
-        ...     failure_reason="Connection timeout to Coinbase REST API",
-        ... )
-        True
-    """
-    try:
-        if failure_reason is not None:
-            query = """
-            UPDATE stealth_orders
-            SET    last_lifecycle_event = %s,
-                   failure_reason       = %s,
-                   updated_at           = CURRENT_TIMESTAMP
-            WHERE  stealth_order_id = %s
-            """
-            params = (lifecycle_event, failure_reason, stealth_order_id)
-        else:
-            query = """
-            UPDATE stealth_orders
-            SET    last_lifecycle_event = %s,
-                   updated_at           = CURRENT_TIMESTAMP
-            WHERE  stealth_order_id = %s
-            """
-            params = (lifecycle_event, stealth_order_id)
-
-        client = db_client if db_client is not None else DB_CLIENT
-        rows = client.execute_update(query, params)
-        return rows > 0
-    except Exception as exc:
-        logger.error(
-            f"update_stealth_order_lifecycle_event failed for {stealth_order_id}: "
-            f"{type(exc).__name__}: {exc}"
-        )
-        return False
-
-
-def insert_stealth_order_lifecycle_event(
-    stealth_order_id: str,
-    lifecycle_event: str,
-    context: Optional[Dict[str, Any]] = None,
-    *,
-    db_client: Optional[PostgresDB] = None,
-) -> Optional[int]:
-    """Insert one immutable lifecycle transition row for a stealth order.
-
-    The previous lifecycle event is read from the current stealth_orders row so the
-    audit history preserves transition direction without relying on in-memory state.
-    """
-    context = dict(context or {})
-
-    status_map = {
-        StealthLifecycleEvent.CREATED.value: StealthOrderStatus.HIDDEN.value,
-        StealthLifecycleEvent.CONDITION_WATCHING.value: StealthOrderStatus.PENDING.value,
-        StealthLifecycleEvent.CONDITION_RESET.value: StealthOrderStatus.HIDDEN.value,
-        StealthLifecycleEvent.CONDITION_MET.value: StealthOrderStatus.TRIGGERED.value,
-        StealthLifecycleEvent.REVEAL_ATTEMPTED.value: StealthOrderStatus.TRIGGERED.value,
-        StealthLifecycleEvent.PLACEMENT_BLOCKED.value: StealthOrderStatus.TRIGGERED.value,
-        StealthLifecycleEvent.REVEAL_FAILED.value: StealthOrderStatus.ERROR.value,
-        StealthLifecycleEvent.REVEAL_SUCCEEDED.value: StealthOrderStatus.REVEALED.value,
-        StealthLifecycleEvent.FILL_RECEIVED.value: StealthOrderStatus.REVEALED.value,
-        StealthLifecycleEvent.EXECUTED.value: StealthOrderStatus.EXECUTED.value,
-        StealthLifecycleEvent.CANCELLED.value: StealthOrderStatus.CANCELLED.value,
-    }
-
-    try:
-        client = db_client if db_client is not None else DB_CLIENT
-        existing_rows = client.execute_query(
-            """
-            SELECT last_lifecycle_event
-            FROM stealth_orders
-            WHERE stealth_order_id = %s
-            """,
-            (stealth_order_id,),
-        )
-        previous_event = existing_rows[0].get("last_lifecycle_event") if existing_rows else None
-        status_from = status_map.get(previous_event) if previous_event else None
-        canonical_placement_events = {
-            StealthLifecycleEvent.PLACEMENT_BLOCKED.value,
-            StealthLifecycleEvent.REVEAL_FAILED.value,
-            StealthLifecycleEvent.REVEAL_SUCCEEDED.value,
-        }
-        if lifecycle_event in canonical_placement_events:
-            # The event defines whether evaluation may continue: a pre-REST
-            # block stays TRIGGERED, while an attempted REST placement that
-            # failed exchange acceptance becomes terminal ERROR. A stale
-            # context snapshot must not override either decision.
-            status_to = status_map[lifecycle_event]
-        else:
-            status_to = context.get("status") or status_map.get(lifecycle_event)
-
-        query = """
-        INSERT INTO stealth_order_lifecycle_history (
-            stealth_order_id,
-            lifecycle_event,
-            previous_lifecycle_event,
-            status_from,
-            status_to,
-            event_time,
-            product_id,
-            side,
-            size,
-            total_size,
-            limit_price,
-            reason,
-            parent_order_id,
-            placed_order_id,
-            exchange_order_id,
-            failure_reason,
-            context_json
-        )
-        VALUES (
-            %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb
-        )
-        RETURNING id
-        """
-
-        params = (
-            stealth_order_id,
-            lifecycle_event,
-            previous_event,
-            status_from,
-            status_to,
-            context.get("timestamp"),
-            context.get("product_id"),
-            context.get("side"),
-            context.get("size"),
-            context.get("total_size"),
-            context.get("limit_price"),
-            context.get("reason"),
-            context.get("parent_order_id"),
-            context.get("placed_order_id"),
-            context.get("exchange_order_id"),
-            context.get("failure_reason"),
-            json.dumps(context, default=str),
-        )
-
-        with client.get_cursor() as cursor:
-            cursor.execute(query, params)
-            result = cursor.fetchone()
-            return result[0] if result else None
-    except Exception as exc:
-        logger.error(
-            f"insert_stealth_order_lifecycle_event failed for {stealth_order_id}: "
-            f"{type(exc).__name__}: {exc}"
-        )
-        return None
-
-
 def update_stealth_audit_exchange_order_id(
     stealth_order_id: str,
     placed_order_id: str,
@@ -5531,6 +5713,7 @@ def _validate_placement_attempt_replay(
 
 def prepare_stealth_placement_attempt(
     intent: StealthPlacementAttemptIntent,
+    transition: StealthLifecycleTransition,
     *,
     db_client: Optional[PostgresDB] = None,
 ) -> StealthPlacementAdmission:
@@ -5597,12 +5780,26 @@ def prepare_stealth_placement_attempt(
             client_order_id=placement_client_order_id,
         )
     context = _normalized_placement_context(intent.context)
+    if transition.event is not StealthLifecycleEvent.REVEAL_ATTEMPTED:
+        raise ValueError("Placement admission transition must be REVEAL_ATTEMPTED")
+    if (
+        transition.event_id
+        != stealth_placement_lifecycle_event_id(
+            str(intent.attempt_id),
+            StealthLifecycleEvent.REVEAL_ATTEMPTED,
+        )
+        or transition.client_order_id != stealth_order_id
+        or transition.root_client_order_id != root_client_order_id
+        or transition.placement_client_order_id != placement_client_order_id
+        or transition.exchange_order_id is not None
+    ):
+        raise ValueError("Placement admission lifecycle identity is invalid")
 
     client = db_client if db_client is not None else DB_CLIENT
     with _stealth_placement_transaction(client) as cursor:
         cursor.execute(
             """
-            SELECT product_id, side, parent_order_id
+            SELECT product_id, side, parent_order_id, status
               FROM stealth_orders
              WHERE stealth_order_id = %s
              FOR UPDATE
@@ -5624,6 +5821,17 @@ def prepare_stealth_placement_attempt(
         ):
             raise DatabaseTransactionError(
                 "Stealth placement logical identity conflicts with durable state",
+                client_order_id=placement_client_order_id,
+                stealth_order_id=stealth_order_id,
+            )
+        current_status = StealthOrderStatus(str(stealth_row[3]))
+        if (
+            transition.status_from is not current_status
+            or transition.status_to is not current_status
+            or transition.context.get("status") != current_status.value
+        ):
+            raise DatabaseTransactionError(
+                "Placement admission lifecycle status conflicts with durable state",
                 client_order_id=placement_client_order_id,
                 stealth_order_id=stealth_order_id,
             )
@@ -5749,6 +5957,7 @@ def prepare_stealth_placement_attempt(
                 "Stealth placement attempt insert could not be read back",
                 client_order_id=placement_client_order_id,
             )
+        _insert_stealth_lifecycle_outbox_with_cursor(cursor, transition)
     return StealthPlacementAdmission(attempt=prepared)
 
 
@@ -5828,7 +6037,7 @@ def _write_accepted_stealth_state(
 def _recovery_accepted_state(
     cursor,
     attempt: StealthPlacementAttempt,
-) -> StealthAcceptedPlacementState:
+) -> tuple[StealthAcceptedPlacementState, StealthOrderStatus]:
     cursor.execute(
         """
         SELECT status, total_size, revealed_size, remaining_size,
@@ -5847,6 +6056,7 @@ def _recovery_accepted_state(
             client_order_id=attempt.placement_client_order_id,
             stealth_order_id=attempt.stealth_order_id,
         )
+    status_from = StealthOrderStatus(str(row[0]))
     total_size = Decimal(row[1])
     revealed_size = Decimal(row[2] or 0)
     remaining_size = Decimal(row[3] or 0)
@@ -5953,16 +6163,82 @@ def _recovery_accepted_state(
         "active_exchange_price": float(attempt.limit_price),
         "current_logical_limit_price": float(attempt.limit_price),
     })
-    return StealthAcceptedPlacementState(
-        status=status,
-        revealed_size=revealed_size,
-        remaining_size=remaining_size,
-        visibility_score=visibility_score,
-        revealed_orders=tuple(dict(event) for event in revealed_orders),
-        limit_price=logical_limit_price,
-        anchor_repricing_state=normalized_anchor_state,
-        last_placement_at=now,
+    return (
+        StealthAcceptedPlacementState(
+            status=status,
+            revealed_size=revealed_size,
+            remaining_size=remaining_size,
+            visibility_score=visibility_score,
+            revealed_orders=tuple(dict(event) for event in revealed_orders),
+            limit_price=logical_limit_price,
+            anchor_repricing_state=normalized_anchor_state,
+            last_placement_at=now,
+        ),
+        status_from,
     )
+
+
+def _locked_stealth_lifecycle_context(
+    cursor: Any,
+    *,
+    stealth_order_id: str,
+    size: Decimal,
+    occurrence_context: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Read the committed event-time state while retaining the producer lock."""
+
+    cursor.execute(
+        """
+        SELECT product_id, side, status, total_size, revealed_size,
+               remaining_size, executed_size, limit_price,
+               reveal_condition_json, condition_first_met_at,
+               condition_confirmed_at, reason, parent_order_id,
+               jsonb_array_length(COALESCE(revealed_orders, '[]'::jsonb))
+          FROM stealth_orders
+         WHERE stealth_order_id::text = %s
+         FOR UPDATE
+        """,
+        (stealth_order_id,),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        raise DatabaseTransactionError(
+            "Lifecycle context has no canonical stealth row",
+            stealth_order_id=stealth_order_id,
+        )
+    reveal_condition = row[8] or {}
+    if isinstance(reveal_condition, str):
+        reveal_condition = json.loads(reveal_condition)
+    evidence = dict(occurrence_context)
+    market_bid = evidence.get("market_bid")
+    market_ask = evidence.get("market_ask")
+    return {
+        **evidence,
+        "product_id": str(row[0]),
+        "side": str(row[1]),
+        "status": str(row[2]),
+        "size": float(size),
+        "total_size": float(row[3] or 0),
+        "revealed_size": float(row[4] or 0),
+        "remaining_size": float(row[5] or 0),
+        "executed_size": float(row[6] or 0),
+        "limit_price": float(row[7]),
+        "reveal_condition": dict(reveal_condition),
+        "condition_first_met_at": row[9],
+        "condition_confirmed_at": row[10],
+        "reason": row[11] or "",
+        "parent_order_id": str(row[12]) if row[12] is not None else None,
+        "revealed_count": int(row[13] or 0),
+        "market_price": evidence.get("market_price"),
+        "market_bid": market_bid,
+        "market_ask": market_ask,
+        "market_spread": evidence.get(
+            "market_spread",
+            safe_bid_ask_spread(market_bid, market_ask),
+        ),
+        "market_volume_1m": evidence.get("market_volume_1m"),
+        "market_source": evidence.get("market_source"),
+    }
 
 
 _IMMUTABLE_PLACEMENT_ATTEMPT_STATUSES = frozenset({
@@ -5979,6 +6255,8 @@ def _commit_stealth_placement_status(
     exchange_order_id: Optional[str],
     failure_reason: Optional[str],
     accepted_state: Optional[StealthAcceptedPlacementState],
+    failed_state: Optional[StealthOrderStateSnapshot],
+    transition: Optional[StealthLifecycleTransition],
     allow_recovery: bool,
     db_client: Optional[PostgresDB],
 ) -> StealthPlacementFinalization:
@@ -6052,6 +6330,7 @@ def _commit_stealth_placement_status(
 
         if desired_status is StealthPlacementAttemptStatus.ACCEPTED:
             state = accepted_state
+            status_from: StealthOrderStatus
             if state is None:
                 if not allow_recovery:
                     raise DatabaseTransactionError(
@@ -6081,7 +6360,28 @@ def _commit_stealth_placement_status(
                     finalized_at=attempt.finalized_at,
                     quarantined_at=attempt.quarantined_at,
                 )
-                state = _recovery_accepted_state(cursor, recovery_attempt)
+                state, status_from = _recovery_accepted_state(
+                    cursor,
+                    recovery_attempt,
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT status
+                      FROM stealth_orders
+                     WHERE stealth_order_id::text = %s
+                     FOR UPDATE
+                    """,
+                    (attempt.stealth_order_id,),
+                )
+                status_row = cursor.fetchone()
+                if status_row is None:
+                    raise DatabaseTransactionError(
+                        "Accepted placement has no canonical stealth row",
+                        client_order_id=placement_client_order_id,
+                        stealth_order_id=attempt.stealth_order_id,
+                    )
+                status_from = StealthOrderStatus(str(status_row[0]))
             validation_error = _record_accepted_execution_with_cursor(
                 cursor,
                 client_order_id=attempt.placement_client_order_id,
@@ -6113,6 +6413,67 @@ def _commit_stealth_placement_status(
                     placement_client_order_id,
                 ),
             )
+            accepted_transition = transition
+            if accepted_transition is None:
+                if not allow_recovery:
+                    raise DatabaseTransactionError(
+                        "Live accepted placement omitted lifecycle evidence",
+                        client_order_id=placement_client_order_id,
+                    )
+                recovery_context = _locked_stealth_lifecycle_context(
+                    cursor,
+                    stealth_order_id=attempt.stealth_order_id,
+                    size=attempt.size,
+                    occurrence_context={
+                        **dict(attempt.context),
+                        "placement_outcome": OrderPlacementOutcome.ACCEPTED.value,
+                        "recovered_from_order_history": True,
+                    },
+                )
+                accepted_transition = StealthLifecycleTransition(
+                    event_id=stealth_placement_lifecycle_event_id(
+                        attempt.attempt_id,
+                        StealthLifecycleEvent.REVEAL_SUCCEEDED,
+                    ),
+                    client_order_id=attempt.stealth_order_id,
+                    root_client_order_id=attempt.root_client_order_id,
+                    placement_client_order_id=(
+                        attempt.placement_client_order_id
+                    ),
+                    exchange_order_id=normalized_exchange_order_id,
+                    event=StealthLifecycleEvent.REVEAL_SUCCEEDED,
+                    status_from=status_from,
+                    status_to=state.status,
+                    occurred_at=datetime.now(timezone.utc),
+                    context=recovery_context,
+                )
+            expected_event_id = stealth_placement_lifecycle_event_id(
+                attempt.attempt_id,
+                StealthLifecycleEvent.REVEAL_SUCCEEDED,
+            )
+            if (
+                accepted_transition.event
+                is not StealthLifecycleEvent.REVEAL_SUCCEEDED
+                or accepted_transition.event_id != expected_event_id
+                or accepted_transition.client_order_id
+                != attempt.stealth_order_id
+                or accepted_transition.root_client_order_id
+                != attempt.root_client_order_id
+                or accepted_transition.placement_client_order_id
+                != attempt.placement_client_order_id
+                or accepted_transition.exchange_order_id
+                != normalized_exchange_order_id
+                or accepted_transition.status_from is not status_from
+                or accepted_transition.status_to is not state.status
+            ):
+                raise DatabaseTransactionError(
+                    "Accepted placement lifecycle evidence conflicts with state",
+                    client_order_id=placement_client_order_id,
+                )
+            _insert_stealth_lifecycle_outbox_with_cursor(
+                cursor,
+                accepted_transition,
+            )
         else:
             cursor.execute(
                 "UPDATE order_parent SET status = %s WHERE client_order_id = %s",
@@ -6122,6 +6483,59 @@ def _commit_stealth_placement_status(
                 raise DatabaseTransactionError(
                     "Stealth placement outcome has no placement parent row",
                     client_order_id=placement_client_order_id,
+                )
+            if (failed_state is None) != (transition is None):
+                raise ValueError(
+                    "Terminal placement failure state and transition must be paired"
+                )
+            if failed_state is not None and transition is not None:
+                cursor.execute(
+                    """
+                    SELECT status, parent_order_id
+                      FROM stealth_orders
+                     WHERE stealth_order_id::text = %s
+                     FOR UPDATE
+                    """,
+                    (attempt.stealth_order_id,),
+                )
+                stealth_row = cursor.fetchone()
+                if stealth_row is None:
+                    raise DatabaseTransactionError(
+                        "Terminal placement failure has no canonical stealth row",
+                        client_order_id=placement_client_order_id,
+                    )
+                expected_status = StealthOrderStatus(str(stealth_row[0]))
+                root_client_order_id = str(
+                    stealth_row[1] or attempt.stealth_order_id
+                )
+                expected_event_id = stealth_placement_lifecycle_event_id(
+                    attempt.attempt_id,
+                    StealthLifecycleEvent.REVEAL_FAILED,
+                )
+                if (
+                    failed_state.client_order_id != attempt.stealth_order_id
+                    or failed_state.status is not StealthOrderStatus.ERROR
+                    or transition.event is not StealthLifecycleEvent.REVEAL_FAILED
+                    or transition.event_id != expected_event_id
+                    or transition.placement_client_order_id
+                    != attempt.placement_client_order_id
+                    or transition.exchange_order_id
+                    != normalized_exchange_order_id
+                ):
+                    raise DatabaseTransactionError(
+                        "Terminal placement failure lifecycle evidence is invalid",
+                        client_order_id=placement_client_order_id,
+                    )
+                _validate_stealth_transition_sequence(
+                    state=failed_state,
+                    expected_status=expected_status,
+                    root_client_order_id=root_client_order_id,
+                    transitions=(transition,),
+                )
+                _write_stealth_order_state_with_cursor(cursor, failed_state)
+                _insert_stealth_lifecycle_outbox_with_cursor(
+                    cursor,
+                    transition,
                 )
 
         cursor.execute(
@@ -6165,6 +6579,8 @@ def finalize_stealth_placement_attempt(
     exchange_order_id: Optional[str],
     failure_reason: Optional[str],
     accepted_state: Optional[StealthAcceptedPlacementState] = None,
+    failed_state: Optional[StealthOrderStateSnapshot] = None,
+    transition: Optional[StealthLifecycleTransition] = None,
     db_client: Optional[PostgresDB] = None,
 ) -> StealthPlacementFinalization:
     """Persist one classified REST outcome without permitting resubmission."""
@@ -6182,6 +6598,8 @@ def finalize_stealth_placement_attempt(
         exchange_order_id=exchange_order_id,
         failure_reason=failure_reason,
         accepted_state=accepted_state,
+        failed_state=failed_state,
+        transition=transition,
         allow_recovery=False,
         db_client=db_client,
     )
@@ -6201,6 +6619,8 @@ def abort_stealth_placement_attempt(
         exchange_order_id=None,
         failure_reason=failure_reason,
         accepted_state=None,
+        failed_state=None,
+        transition=None,
         allow_recovery=False,
         db_client=db_client,
     )
@@ -6296,6 +6716,8 @@ def recover_accepted_stealth_placement_attempt(
         exchange_order_id=exchange_order_id,
         failure_reason=None,
         accepted_state=None,
+        failed_state=None,
+        transition=None,
         allow_recovery=True,
         db_client=db_client,
     )

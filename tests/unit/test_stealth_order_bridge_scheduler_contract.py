@@ -3959,8 +3959,7 @@ def test_due_time_persistence_failure_never_reveals_and_rebuilds_wake(
         log_callback=Mock(),
     )
     manager._validate_local_price_read_only = Mock(return_value=True)
-    manager._update_stealth_order = Mock(return_value=False)
-    manager._dispatch_lifecycle_event = Mock()
+    persistence.commit_stealth_order_state = Mock(return_value=False)
     manager.reveal_order_slice = Mock(return_value="must-not-be-placed")
     manager.in_memory_orders[stealth_order_id] = {
         **_time_delay_order(
@@ -4030,7 +4029,7 @@ def test_due_time_persistence_failure_never_reveals_and_rebuilds_wake(
         assert order["condition_confirmed_at"] is None
         assert controller.pause_requests == 1
         manager.reveal_order_slice.assert_not_called()
-        manager._dispatch_lifecycle_event.assert_not_called()
+        assert persistence.lifecycle_transitions == []
         assert scheduler.current_generation(
             stealth_order_id,
             StealthWakePurpose.TIME_DELAY,
@@ -4058,7 +4057,6 @@ def test_real_manager_continuous_hold_rebuilds_and_reveals_on_next_tick(
     )
     manager._validate_local_price_read_only = Mock(return_value=True)
     manager._update_stealth_order = Mock(return_value=True)
-    manager._dispatch_lifecycle_event = Mock()
     manager.reveal_order_slice = Mock(return_value="revealed-client-order")
     manager.in_memory_orders[stealth_order_id] = {
         "stealth_order_id": stealth_order_id,

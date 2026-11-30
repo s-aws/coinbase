@@ -42,7 +42,7 @@ AUDIT_SECTIONS = (
     "provisional_observations",
     "terminal_follow_up_decisions",
     "moves",
-    "best_effort_audit_projections",
+    "lifecycle_audit_projections",
     "market_context",
     "findings",
 )
@@ -962,7 +962,7 @@ def _load_moves(
     return {"order_moves": parent_moves, "stealth_order_moves": stealth_moves}
 
 
-def _load_best_effort_projections(
+def _load_lifecycle_audit_projections(
     cursor: Any,
     root_client_order_id: str,
     lineage_ids: Sequence[str],
@@ -1353,7 +1353,7 @@ def _collect_audit(
         lineage_ids,
     )
     moves = _load_moves(cursor, lineage_ids, stealth_ids)
-    projections = _load_best_effort_projections(
+    projections = _load_lifecycle_audit_projections(
         cursor,
         root_client_order_id,
         lineage_ids,
@@ -1415,8 +1415,16 @@ def _collect_audit(
             "evidence_class": "durable_move_audit",
             **moves,
         },
-        "best_effort_audit_projections": {
-            "evidence_class": "best_effort_non_authoritative_projection",
+        "lifecycle_audit_projections": {
+            "evidence_class": (
+                "mixed_durability_non_authoritative_projection"
+            ),
+            "durability": {
+                "lifecycle_history": "durable_outbox_projection",
+                "snapshots": "durable_outbox_projection",
+                "reveal_history": "secondary_best_effort_projection",
+                "event_stream": "mixed_source_projection",
+            },
             **projections,
         },
         "market_context": {
@@ -1471,7 +1479,7 @@ def _emit_human(payload: Mapping[str, Any], stream: TextIO) -> None:
         "provisional_observations",
         "terminal_follow_up_decisions",
         "moves",
-        "best_effort_audit_projections",
+        "lifecycle_audit_projections",
         "market_context",
         "findings",
     )

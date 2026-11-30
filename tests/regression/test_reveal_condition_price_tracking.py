@@ -64,7 +64,6 @@ def _manager(condition=None, status=StealthOrderStatus.HIDDEN):
     manager._stealth_parent_persistence = persistence
     manager.log_callback = Mock()
     manager._update_stealth_order = Mock(return_value=True)
-    manager._dispatch_lifecycle_event = Mock()
     manager._notify_schedule_invalidated = Mock()
     condition = deepcopy(condition if condition is not None else _price(110.0))
     order = {
@@ -100,14 +99,13 @@ def _values(condition):
 def test_manual_threshold_edit_invalidates_before_persistence_and_rebases_reprices():
     manager, order = _manager(status=StealthOrderStatus.PENDING)
     order["anchor_repricing_state_json"][OFFSETS] = {"price_threshold": 10.0}
-    persisted = []
-    manager._update_stealth_order.side_effect = lambda row: persisted.append(deepcopy(row)) or True
 
     assert manager.update_price_condition(SID, price_threshold=130.0)
 
-    assert len(persisted) == 1
-    assert OFFSETS not in persisted[0]["anchor_repricing_state_json"]
-    assert persisted[0]["reveal_condition_json"]["price_threshold"] == 130.0
+    committed = manager._stealth_order_persistence.committed_stealth_states
+    assert len(committed) == 1
+    assert OFFSETS not in committed[0].anchor_repricing_state
+    assert committed[0].reveal_condition["price_threshold"] == 130.0
     assert order["status"] == StealthOrderStatus.HIDDEN.value
     assert _reprice(manager, order, 200.0)
     assert order["reveal_condition_json"]["price_threshold"] == 230.0
@@ -153,10 +151,17 @@ def test_failed_edit_restores_condition_anchor_state_and_lifecycle(monkeypatch, 
     before = deepcopy(order)
     controller = Mock()
     monkeypatch.setattr(manager_module, "get_runtime_controller", lambda: controller)
-    manager._update_stealth_order = Mock(
-        side_effect=RuntimeError("database unavailable") if raises else None,
-        return_value=False,
-    )
+    persistence_error = RuntimeError("database unavailable")
+    if status is StealthOrderStatus.PENDING:
+        manager._stealth_order_persistence.commit_stealth_order_state = Mock(
+            side_effect=persistence_error if raises else None,
+            return_value=False,
+        )
+    else:
+        manager._update_stealth_order = Mock(
+            side_effect=persistence_error if raises else None,
+            return_value=False,
+        )
 
     with pytest.raises(RuntimeError if raises else StealthOrderPersistenceError):
         manager.update_price_condition(SID, price_threshold=130.0, hold_duration_seconds=5)
@@ -165,7 +170,7 @@ def test_failed_edit_restores_condition_anchor_state_and_lifecycle(monkeypatch, 
     assert order.get("anchor_repricing_state_json") is original_anchor_state
     assert controller.request_pause.called
     manager._notify_schedule_invalidated.assert_not_called()
-    manager._dispatch_lifecycle_event.assert_not_called()
+    assert manager._stealth_order_persistence.lifecycle_transitions == []
 
 
 def test_nested_composite_prices_move_independently_and_nonprice_fields_stay_unchanged():
@@ -339,8 +344,9 @@ def test_revealed_composite_offsets_change_only_after_matching_cancel_ack(monkey
         "conditions.1.conditions.1.price_level": 90.0,
         "conditions.1.conditions.2.price_level": 140.0,
     }
-    assert len(persisted) == 2
-    assert persisted[-1]["reveal_condition_json"] == order["reveal_condition_json"]
+    assert len(persisted) == 1
+    committed = manager._stealth_order_persistence.committed_stealth_states
+    assert dict(committed[-1].reveal_condition) == order["reveal_condition_json"]
     assert "pending_rearm" not in order["anchor_repricing_state_json"]
     rest_client.place_limit_order.assert_not_called()
     controller.request_pause.assert_not_called()

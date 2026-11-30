@@ -81,9 +81,16 @@ class TestStealthOrderCreation:
     def test_created_lifecycle_precedes_scheduler_publication(self):
         manager = _manager()
         sequence = []
-        manager._dispatch_lifecycle_event = (
-            lambda **kwargs: sequence.append(kwargs["event"])
-        )
+        persistence = manager._stealth_order_persistence
+        commit_state = persistence.commit_stealth_order_state
+
+        def record_commit(*args, **kwargs):
+            sequence.extend(
+                transition.event for transition in kwargs["transitions"]
+            )
+            return commit_state(*args, **kwargs)
+
+        persistence.commit_stealth_order_state = record_commit
         manager.set_schedule_invalidation_callback(
             lambda _stealth_order_id: sequence.append("scheduled")
         )
@@ -179,7 +186,6 @@ class TestRevealConditions:
             "source": "synthetic_follow_up_seed",
         }
         manager._update_stealth_order = lambda order: None
-        manager._dispatch_lifecycle_event = lambda *args, **kwargs: None
 
         condition_met, reason = manager.evaluate_conditions(stealth_order_id)
 
@@ -217,7 +223,6 @@ class TestRevealConditions:
             "source": "ticker",
         }
         manager._update_stealth_order = lambda order: True
-        manager._dispatch_lifecycle_event = lambda *args, **kwargs: None
 
         condition_met, _ = manager.evaluate_conditions(stealth_order_id)
 
@@ -511,7 +516,7 @@ class TestOrderSizing:
 
 
 class TestExecutionLifecycleAuditing:
-    """Test lifecycle dispatches emitted from execution updates."""
+    """Test durable lifecycle evidence emitted from execution updates."""
 
     def test_update_execution_dispatches_fill_received_then_executed(self):
         manager = _manager()
@@ -530,27 +535,22 @@ class TestExecutionLifecycleAuditing:
             "reason": "normal_placement",
         }
 
-        persisted_statuses = []
-        dispatched_events = []
-
-        manager._update_stealth_order = lambda order: persisted_statuses.append(order["status"])
-        manager._dispatch_lifecycle_event = lambda stealth_order_id, event, order_data, extra=None: dispatched_events.append(
-            (event, dict(extra or {}))
-        )
-
         manager.update_execution(
             stealth_order_id=stealth_order_id,
             executed_size=1.0,
             order_status=StealthOrderStatus.EXECUTED.value,
         )
 
-        assert persisted_statuses == [StealthOrderStatus.EXECUTED.value]
-        assert [event for event, _ in dispatched_events] == [
+        transitions = manager._stealth_order_persistence.lifecycle_transitions
+        assert manager.in_memory_orders[stealth_order_id]["status"] == (
+            StealthOrderStatus.EXECUTED.value
+        )
+        assert [transition.event for transition in transitions] == [
             StealthLifecycleEvent.FILL_RECEIVED,
             StealthLifecycleEvent.EXECUTED,
         ]
-        assert dispatched_events[0][1]["placed_order_id"] == stealth_order_id
-        assert dispatched_events[1][1]["placed_order_id"] == stealth_order_id
+        assert transitions[0].placement_client_order_id == stealth_order_id
+        assert transitions[1].placement_client_order_id == stealth_order_id
 
     def test_update_execution_dispatches_cancelled_for_cancel_path(self):
         manager = _manager()
@@ -569,20 +569,17 @@ class TestExecutionLifecycleAuditing:
             "reason": "normal_placement",
         }
 
-        dispatched_events = []
-        manager._update_stealth_order = lambda order: None
-        manager._dispatch_lifecycle_event = lambda stealth_order_id, event, order_data, extra=None: dispatched_events.append(
-            (event, dict(extra or {}))
-        )
-
         manager.update_execution(
             stealth_order_id=stealth_order_id,
             executed_size=0.0,
             order_status=StealthOrderStatus.CANCELLED.value,
         )
 
-        assert [event for event, _ in dispatched_events] == [StealthLifecycleEvent.CANCELLED]
-        assert dispatched_events[0][1]["placed_order_id"] == stealth_order_id
+        transitions = manager._stealth_order_persistence.lifecycle_transitions
+        assert [transition.event for transition in transitions] == [
+            StealthLifecycleEvent.CANCELLED
+        ]
+        assert transitions[0].placement_client_order_id == stealth_order_id
 
 
 class TestRevealAuditExchangeOrderId:
@@ -609,7 +606,7 @@ class TestRevealAuditExchangeOrderId:
             "condition_confirmed_at": None,
         }
 
-        captured = {"reveal_event": None, "dispatch": None}
+        captured = {"reveal_event": None}
 
         manager.rest_client = SimpleNamespace(
             place_limit_order=lambda **kwargs: {
@@ -627,9 +624,6 @@ class TestRevealAuditExchangeOrderId:
         )
         manager._update_stealth_order = lambda order: None
         manager._record_reveal_event = lambda order, reveal_event: captured.__setitem__("reveal_event", reveal_event)
-        manager._dispatch_lifecycle_event = lambda stealth_order_id, event, order_data, extra=None: captured.__setitem__(
-            "dispatch", (event, dict(extra or {}))
-        )
         manager._get_current_market_data = lambda product_id: {
             "price": 50100.0,
             "bid": 50099.5,
@@ -648,8 +642,9 @@ class TestRevealAuditExchangeOrderId:
         assert captured["reveal_event"]["market_spread"] == 1.0
         assert captured["reveal_event"]["market_volume_1m"] == 88.2
         assert captured["reveal_event"]["market_source"] == "ticker"
-        assert captured["dispatch"][0] == StealthLifecycleEvent.REVEAL_SUCCEEDED
-        assert captured["dispatch"][1]["exchange_order_id"] == "exchange-oid-123"
+        transitions = manager._stealth_order_persistence.lifecycle_transitions
+        assert transitions[-1].event is StealthLifecycleEvent.REVEAL_SUCCEEDED
+        assert transitions[-1].exchange_order_id == "exchange-oid-123"
 
     def test_sync_exchange_order_id_for_placed_order_backfills_reveal_event(self):
         db_calls = []
@@ -693,19 +688,10 @@ class TestRevealAuditExchangeOrderId:
 
 
 class TestLifecycleContextMarketFields:
-    """Ensure lifecycle dispatch context includes current market fields."""
+    """Ensure durable lifecycle context freezes current market fields."""
 
-    def test_dispatch_lifecycle_event_includes_market_fields(self):
+    def test_lifecycle_context_includes_market_fields(self):
         manager = _manager()
-        captured = {}
-
-        class FakeRegistry:
-            def call_on_transition(self, stealth_order_id, event, context):
-                captured["stealth_order_id"] = stealth_order_id
-                captured["event"] = event
-                captured["context"] = context
-
-        manager.stealth_lifecycle_hooks = FakeRegistry()
 
         manager._market_cache["BIP-20DEC30-CDE"] = {
             "product_id": "BIP-20DEC30-CDE",
@@ -732,18 +718,17 @@ class TestLifecycleContextMarketFields:
             "revealed_orders": [],
         }
 
-        manager._dispatch_lifecycle_event(
-            stealth_order_id=order_data["stealth_order_id"],
-            event=StealthLifecycleEvent.CONDITION_MET,
-            order_data=order_data,
+        context = manager._lifecycle_context(
+            order_data,
+            status=StealthOrderStatus.TRIGGERED,
         )
 
-        assert captured["context"]["market_price"] == 77830.0
-        assert captured["context"]["market_bid"] == 77829.0
-        assert captured["context"]["market_ask"] == 77831.0
-        assert captured["context"]["market_spread"] == 2.0
-        assert captured["context"]["market_volume_1m"] == 123.45
-        assert captured["context"]["market_source"] == "ticker"
+        assert context["market_price"] == 77830.0
+        assert context["market_bid"] == 77829.0
+        assert context["market_ask"] == 77831.0
+        assert context["market_spread"] == 2.0
+        assert context["market_volume_1m"] == 123.45
+        assert context["market_source"] == "ticker"
 
 
 class TestRevealHistoryMarketPersistence:

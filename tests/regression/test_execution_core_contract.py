@@ -36,7 +36,6 @@ from core.execution_core import (
 )
 from core.execution_ports import (
     NO_OP_ORDER_PLACEMENT_HOOKS,
-    NO_OP_STEALTH_LIFECYCLE_HOOKS,
     NO_OP_WEBSOCKET_HOOKS,
 )
 from core.models import StealthMoveResult
@@ -320,7 +319,6 @@ def test_main_composes_one_execution_core_from_existing_owners(
     websocket_hooks = object()
     fill_event_hooks = object()
     placement_hooks = object()
-    stealth_lifecycle_hooks = object()
     projection_sink = object()
     operator_transport = Mock(name="operator_transport")
     operator_projection = Mock(name="operator_projection")
@@ -470,11 +468,6 @@ def test_main_composes_one_execution_core_from_existing_owners(
     )
     monkeypatch.setattr(
         main,
-        "get_global_stealth_lifecycle_hook_registry",
-        Mock(return_value=stealth_lifecycle_hooks),
-    )
-    monkeypatch.setattr(
-        main,
         "DashboardExecutionProjectionSink",
         projection_sink_factory,
     )
@@ -564,7 +557,6 @@ def test_main_composes_one_execution_core_from_existing_owners(
         stealth_placement_persistence=execution_persistence,
         terminal_follow_up_persistence=execution_persistence,
         order_placement_hooks=placement_hooks,
-        stealth_lifecycle_hooks=stealth_lifecycle_hooks,
         rest_client=rest_client,
         product_metadata_reader=orderbook.get_product_metadata,
     )
@@ -599,7 +591,6 @@ def test_main_composes_one_execution_core_from_existing_owners(
         "websocket_hooks": websocket_hooks,
         "fill_event_hooks": fill_event_hooks,
         "order_placement_hooks": placement_hooks,
-        "stealth_lifecycle_hooks": stealth_lifecycle_hooks,
         "projection_sink": projection_sink,
         "rest_client": rest_client,
     }
@@ -751,11 +742,9 @@ def test_event_stream_fill_subscriber_keeps_default_hook_order(
             websocket_hooks,
             fill_event_hooks,
             order_placement_hooks,
-            stealth_lifecycle_hooks,
         ):
             assert websocket_hooks is NO_OP_WEBSOCKET_HOOKS
             assert order_placement_hooks is NO_OP_ORDER_PLACEMENT_HOOKS
-            assert stealth_lifecycle_hooks is NO_OP_STEALTH_LIFECYCLE_HOOKS
             fill_event_hooks.register_post_fill(
                 lambda _fill, _trade_id: callback_order.append("audit")
             )
@@ -771,7 +760,6 @@ def test_event_stream_fill_subscriber_keeps_default_hook_order(
     engine.websocket_hooks = NO_OP_WEBSOCKET_HOOKS
     engine.fill_event_hooks = FillEventHookRegistry()
     engine.order_placement_hooks = NO_OP_ORDER_PLACEMENT_HOOKS
-    engine.stealth_lifecycle_hooks = NO_OP_STEALTH_LIFECYCLE_HOOKS
     engine.log_message = lambda _level, message: (
         callback_order.append("default")
         if "Fill hook recorded" in message

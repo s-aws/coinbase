@@ -27,7 +27,9 @@ from core.exceptions import DatabaseTransactionError
 from core.models import (
     StealthAcceptedPlacementState,
     StealthLifecycleTransition,
+    StealthOrderStateSnapshot,
     StealthPlacementAttemptIntent,
+    stealth_placement_lifecycle_event_id,
 )
 from database.database import PostgresDB
 from database.execution_persistence import DatabaseOrderPersistenceAdapter
@@ -503,6 +505,131 @@ def _placement_intent(
     )
 
 
+def _placement_transition(
+    intent: StealthPlacementAttemptIntent,
+    *,
+    event: StealthLifecycleEvent = StealthLifecycleEvent.REVEAL_ATTEMPTED,
+    status_to: StealthOrderStatus = StealthOrderStatus.TRIGGERED,
+    exchange_order_id: str | None = None,
+) -> StealthLifecycleTransition:
+    context = {
+        "product_id": intent.product_id,
+        "side": intent.side.value,
+        "status": status_to.value,
+        "size": intent.size,
+        "total_size": Decimal("1"),
+        "revealed_size": (
+            Decimal("1")
+            if status_to is StealthOrderStatus.REVEALED
+            else Decimal("0")
+        ),
+        "remaining_size": (
+            Decimal("0")
+            if status_to is StealthOrderStatus.REVEALED
+            else Decimal("1")
+        ),
+        "executed_size": Decimal("0"),
+        "limit_price": intent.limit_price,
+        "reveal_condition": {},
+        "condition_first_met_at": None,
+        "condition_confirmed_at": None,
+        "market_price": None,
+        "market_bid": None,
+        "market_ask": None,
+        "market_spread": None,
+        "market_volume_1m": None,
+        "market_source": "regression",
+    }
+    return StealthLifecycleTransition(
+        event_id=stealth_placement_lifecycle_event_id(
+            intent.attempt_id,
+            event,
+        ),
+        client_order_id=intent.stealth_order_id,
+        root_client_order_id=intent.root_client_order_id,
+        placement_client_order_id=intent.placement_client_order_id,
+        exchange_order_id=exchange_order_id,
+        event=event,
+        status_from=StealthOrderStatus.TRIGGERED,
+        status_to=status_to,
+        occurred_at=datetime.now(timezone.utc),
+        context=context,
+    )
+
+
+def _canonical_state(
+    stealth_order_id: str,
+    status: StealthOrderStatus,
+    *,
+    revealed_size: Decimal = Decimal("0"),
+    remaining_size: Decimal = Decimal("1"),
+    executed_size: Decimal = Decimal("0"),
+    failure_reason: str | None = None,
+) -> StealthOrderStateSnapshot:
+    return StealthOrderStateSnapshot(
+        client_order_id=stealth_order_id,
+        status=status,
+        revealed_size=revealed_size,
+        remaining_size=remaining_size,
+        executed_size=executed_size,
+        visibility_score=Decimal("0"),
+        revealed_orders=(),
+        last_placement_at=None,
+        limit_price=Decimal("90000"),
+        reveal_condition={},
+        reveal_pricing_policy="configured_limit",
+        anchor_repricing_policy={},
+        anchor_repricing_state={},
+        condition_first_met_at=None,
+        condition_confirmed_at=None,
+        failure_reason=failure_reason,
+    )
+
+
+def _state_transition(
+    stealth_order_id: str,
+    *,
+    event: StealthLifecycleEvent,
+    status_from: StealthOrderStatus,
+    status_to: StealthOrderStatus,
+    event_id: str | None = None,
+    failure_reason: str | None = None,
+    context_overrides: dict | None = None,
+) -> StealthLifecycleTransition:
+    context = {
+        "product_id": "BTC-USDC",
+        "side": "BUY",
+        "status": status_to.value,
+        "size": Decimal("0"),
+        "total_size": Decimal("1"),
+        "revealed_size": Decimal("0"),
+        "remaining_size": Decimal("1"),
+        "executed_size": Decimal("0"),
+        "limit_price": Decimal("90000"),
+        "reveal_condition": {},
+        "condition_first_met_at": None,
+        "condition_confirmed_at": None,
+        "market_price": None,
+        "market_bid": None,
+        "market_ask": None,
+        "market_spread": None,
+        "market_volume_1m": None,
+        "market_source": "regression",
+    }
+    context.update(context_overrides or {})
+    return StealthLifecycleTransition(
+        event_id=event_id or str(uuid.uuid4()),
+        client_order_id=stealth_order_id,
+        root_client_order_id=stealth_order_id,
+        event=event,
+        status_from=status_from,
+        status_to=status_to,
+        occurred_at=datetime.now(timezone.utc),
+        failure_reason=failure_reason,
+        context=context,
+    )
+
+
 def test_placement_admission_and_acceptance_are_atomic(
     fresh_runtime_schema,
     monkeypatch,
@@ -523,8 +650,15 @@ def test_placement_admission_and_acceptance_are_atomic(
             attempt_id=attempt_id,
         )
 
-        admitted = persistence.prepare_stealth_placement_attempt(intent)
-        replayed = persistence.prepare_stealth_placement_attempt(intent)
+        attempted = _placement_transition(intent)
+        admitted = persistence.prepare_stealth_placement_attempt(
+            intent,
+            attempted,
+        )
+        replayed = persistence.prepare_stealth_placement_attempt(
+            intent,
+            attempted,
+        )
 
         assert admitted.replayed is False
         assert replayed.replayed is True
@@ -572,6 +706,12 @@ def test_placement_admission_and_acceptance_are_atomic(
                 },
                 last_placement_at=datetime.utcnow(),
             ),
+            transition=_placement_transition(
+                intent,
+                event=StealthLifecycleEvent.REVEAL_SUCCEEDED,
+                status_to=StealthOrderStatus.REVEALED,
+                exchange_order_id="exchange-order-atomic",
+            ),
         )
 
         assert finalized.attempt.status is (
@@ -616,12 +756,14 @@ def test_prepared_placement_can_recover_accepted_state_atomically(
     try:
         _seed_stealth_placement_root(db, stealth_order_id)
         persistence = DatabaseOrderPersistenceAdapter(db)
+        intent = _placement_intent(
+            stealth_order_id=stealth_order_id,
+            placement_client_order_id=placement_client_order_id,
+            attempt_id=str(uuid.uuid4()),
+        )
         persistence.prepare_stealth_placement_attempt(
-            _placement_intent(
-                stealth_order_id=stealth_order_id,
-                placement_client_order_id=placement_client_order_id,
-                attempt_id=str(uuid.uuid4()),
-            )
+            intent,
+            _placement_transition(intent),
         )
 
         recovered = (
@@ -687,14 +829,22 @@ def test_conflicting_placement_replay_rolls_back_domain_transaction(
             placement_client_order_id=placement_client_order_id,
             attempt_id=str(uuid.uuid4()),
         )
-        persistence.prepare_stealth_placement_attempt(intent)
+        persistence.prepare_stealth_placement_attempt(
+            intent,
+            _placement_transition(intent),
+        )
 
         with pytest.raises(
             DatabaseTransactionError,
             match="replay conflicts with durable intent",
         ):
+            conflicting_intent = replace(
+                intent,
+                limit_price=Decimal("90000.01"),
+            )
             persistence.prepare_stealth_placement_attempt(
-                replace(intent, limit_price=Decimal("90000.01"))
+                conflicting_intent,
+                _placement_transition(conflicting_intent),
             )
 
         assert db._conn is not None
@@ -725,15 +875,20 @@ def test_failed_journal_insert_rolls_back_parent_and_guarded_cleanup_retains_jou
             placement_client_order_id=first_placement_id,
             attempt_id=shared_attempt_id,
         )
-        persistence.prepare_stealth_placement_attempt(first)
+        persistence.prepare_stealth_placement_attempt(
+            first,
+            _placement_transition(first),
+        )
 
         with pytest.raises(Exception):
+            second = _placement_intent(
+                stealth_order_id=stealth_order_id,
+                placement_client_order_id=second_placement_id,
+                attempt_id=shared_attempt_id,
+            )
             persistence.prepare_stealth_placement_attempt(
-                _placement_intent(
-                    stealth_order_id=stealth_order_id,
-                    placement_client_order_id=second_placement_id,
-                    attempt_id=shared_attempt_id,
-                )
+                second,
+                _placement_transition(second),
             )
         assert db.execute_query(
             "SELECT client_order_id FROM order_parent WHERE client_order_id = %s",
@@ -749,6 +904,20 @@ def test_failed_journal_insert_rolls_back_parent_and_guarded_cleanup_retains_jou
             "WHERE stealth_order_id = %s",
             (stealth_order_id,),
         )
+        delivery_now = datetime.now(timezone.utc)
+        pending = persistence.claim_stealth_lifecycle_outbox(
+            lease_owner="cleanup-regression",
+            now=delivery_now,
+            limit=10,
+            lease_seconds=30,
+        )
+        for record in pending:
+            assert persistence.deliver_stealth_lifecycle_outbox(
+                outbox_id=record.outbox_id,
+                event_id=record.transition.event_id,
+                lease_owner="cleanup-regression",
+                now=delivery_now,
+            )
         result = clear_all_stealth_orders(db_client=db)
 
         assert result["success"] is True
@@ -760,6 +929,188 @@ def test_failed_journal_insert_rolls_back_parent_and_guarded_cleanup_retains_jou
             (first_placement_id,),
         )
         assert retained == [{"status": "ABORTED"}]
+    finally:
+        db.disconnect()
+
+
+def test_canonical_state_and_lifecycle_batch_commit_in_order(
+    fresh_runtime_schema,
+    monkeypatch,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    initialize_database_schema()
+    stealth_order_id = str(uuid.uuid4())
+    try:
+        _seed_stealth_placement_root(db, stealth_order_id)
+        db.execute_update(
+            """
+            UPDATE stealth_orders
+               SET status = 'REVEALED', revealed_size = 1,
+                   remaining_size = 0
+             WHERE stealth_order_id = %s
+            """,
+            (stealth_order_id,),
+        )
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        fill_transition = _state_transition(
+            stealth_order_id,
+            event=StealthLifecycleEvent.FILL_RECEIVED,
+            status_from=StealthOrderStatus.REVEALED,
+            status_to=StealthOrderStatus.REVEALED,
+            context_overrides={
+                "size": Decimal("1"),
+                "revealed_size": Decimal("1"),
+                "remaining_size": Decimal("0"),
+                "executed_size": Decimal("1"),
+            },
+        )
+        terminal_transition = _state_transition(
+            stealth_order_id,
+            event=StealthLifecycleEvent.EXECUTED,
+            status_from=StealthOrderStatus.REVEALED,
+            status_to=StealthOrderStatus.EXECUTED,
+            context_overrides={
+                "size": Decimal("0"),
+                "revealed_size": Decimal("0"),
+                "remaining_size": Decimal("0"),
+                "executed_size": Decimal("1"),
+            },
+        )
+
+        assert persistence.commit_stealth_order_state(
+            _canonical_state(
+                stealth_order_id,
+                StealthOrderStatus.EXECUTED,
+                revealed_size=Decimal("0"),
+                remaining_size=Decimal("0"),
+                executed_size=Decimal("1"),
+            ),
+            expected_status=StealthOrderStatus.REVEALED,
+            transitions=(fill_transition, terminal_transition),
+        ) is True
+
+        assert db.execute_query(
+            "SELECT status, executed_size FROM stealth_orders "
+            "WHERE stealth_order_id = %s",
+            (stealth_order_id,),
+        ) == [{"status": "EXECUTED", "executed_size": Decimal("1")}]
+        assert db.execute_query(
+            """
+            SELECT lifecycle_event
+              FROM stealth_lifecycle_outbox
+             WHERE client_order_id = %s
+             ORDER BY outbox_id
+            """,
+            (stealth_order_id,),
+        ) == [
+            {"lifecycle_event": StealthLifecycleEvent.FILL_RECEIVED.value},
+            {"lifecycle_event": StealthLifecycleEvent.EXECUTED.value},
+        ]
+    finally:
+        db.disconnect()
+
+
+def test_lifecycle_insert_failure_rolls_back_canonical_state(
+    fresh_runtime_schema,
+    monkeypatch,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    initialize_database_schema()
+    stealth_order_id = str(uuid.uuid4())
+    duplicate_event_id = str(uuid.uuid4())
+    transition = _state_transition(
+        stealth_order_id,
+        event=StealthLifecycleEvent.CANCELLED,
+        status_from=StealthOrderStatus.TRIGGERED,
+        status_to=StealthOrderStatus.CANCELLED,
+        event_id=duplicate_event_id,
+    )
+    try:
+        _seed_stealth_placement_root(db, stealth_order_id)
+        with db.get_cursor() as cursor:
+            _insert_stealth_lifecycle_outbox_with_cursor(
+                cursor,
+                transition,
+            )
+        persistence = DatabaseOrderPersistenceAdapter(db)
+
+        with pytest.raises(Exception):
+            persistence.commit_stealth_order_state(
+                _canonical_state(
+                    stealth_order_id,
+                    StealthOrderStatus.CANCELLED,
+                ),
+                expected_status=StealthOrderStatus.TRIGGERED,
+                transitions=(transition,),
+            )
+
+        assert db.execute_query(
+            "SELECT status FROM stealth_orders WHERE stealth_order_id = %s",
+            (stealth_order_id,),
+        ) == [{"status": StealthOrderStatus.TRIGGERED.value}]
+        assert db.execute_query(
+            "SELECT COUNT(*) AS count FROM stealth_lifecycle_outbox "
+            "WHERE event_id = %s::uuid",
+            (duplicate_event_id,),
+        ) == [{"count": 1}]
+    finally:
+        db.disconnect()
+
+
+def test_placement_block_deduplicates_by_canonical_failure_reason(
+    fresh_runtime_schema,
+    monkeypatch,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    initialize_database_schema()
+    stealth_order_id = str(uuid.uuid4())
+    try:
+        _seed_stealth_placement_root(db, stealth_order_id)
+        persistence = DatabaseOrderPersistenceAdapter(db)
+
+        def blocked(reason: str) -> StealthLifecycleTransition:
+            return _state_transition(
+                stealth_order_id,
+                event=StealthLifecycleEvent.PLACEMENT_BLOCKED,
+                status_from=StealthOrderStatus.TRIGGERED,
+                status_to=StealthOrderStatus.TRIGGERED,
+                failure_reason=reason,
+                context_overrides={"failure_reason": reason},
+            )
+
+        assert persistence.record_stealth_placement_block(
+            blocked("fee floor")
+        ) is True
+        assert persistence.record_stealth_placement_block(
+            blocked("fee floor")
+        ) is False
+        assert persistence.record_stealth_placement_block(
+            blocked("price increment")
+        ) is True
+
+        assert db.execute_query(
+            "SELECT failure_reason FROM stealth_orders "
+            "WHERE stealth_order_id = %s",
+            (stealth_order_id,),
+        ) == [{"failure_reason": "price increment"}]
+        assert db.execute_query(
+            """
+            SELECT failure_reason
+              FROM stealth_lifecycle_outbox
+             WHERE client_order_id = %s
+             ORDER BY outbox_id
+            """,
+            (stealth_order_id,),
+        ) == [
+            {"failure_reason": "fee floor"},
+            {"failure_reason": "price increment"},
+        ]
     finally:
         db.disconnect()
 
@@ -783,6 +1134,7 @@ def test_lifecycle_outbox_delivery_is_idempotent_and_guards_cleanup(
         status_to=StealthOrderStatus.CANCELLED,
         occurred_at=datetime.now(timezone.utc),
         context={"source": "regression"},
+        contract_version=2,
     )
     try:
         _seed_stealth_placement_root(db, stealth_order_id)
@@ -900,6 +1252,137 @@ def test_lifecycle_outbox_delivery_is_idempotent_and_guards_cleanup(
         db.disconnect()
 
 
+def test_v3_delivery_uses_event_time_context_not_later_canonical_state(
+    fresh_runtime_schema,
+    monkeypatch,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    initialize_database_schema()
+    stealth_order_id = str(uuid.uuid4())
+    event_id = str(uuid.uuid4())
+    event_time = datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc)
+    condition_time = datetime(2026, 11, 30, 14, 59, tzinfo=timezone.utc)
+    transition = _state_transition(
+        stealth_order_id,
+        event=StealthLifecycleEvent.CONDITION_MET,
+        status_from=StealthOrderStatus.PENDING,
+        status_to=StealthOrderStatus.TRIGGERED,
+        event_id=event_id,
+        context_overrides={
+            "product_id": "EVENT-USDC",
+            "side": "SELL",
+            "size": Decimal("0.25"),
+            "total_size": Decimal("2"),
+            "revealed_size": Decimal("0.25"),
+            "remaining_size": Decimal("1.75"),
+            "executed_size": Decimal("0.5"),
+            "limit_price": Decimal("123.45"),
+            "reveal_condition": {
+                "type": "price_threshold",
+                "price_threshold": Decimal("124"),
+            },
+            "condition_first_met_at": condition_time,
+            "condition_confirmed_at": event_time,
+            "market_price": Decimal("123.50"),
+            "market_bid": Decimal("123.40"),
+            "market_ask": Decimal("123.60"),
+            "market_spread": Decimal("0.20"),
+            "market_volume_1m": Decimal("42"),
+            "market_source": "event-snapshot",
+        },
+    )
+    try:
+        _seed_stealth_placement_root(db, stealth_order_id)
+        with db.get_cursor() as cursor:
+            _insert_stealth_lifecycle_outbox_with_cursor(
+                cursor,
+                transition,
+            )
+        db.execute_update(
+            """
+            UPDATE stealth_orders
+               SET product_id = 'LATER-USDC', side = 'BUY',
+                   total_size = 99, revealed_size = 88,
+                   remaining_size = 77, executed_size = 66,
+                   limit_price = 999,
+                   condition_first_met_at = %s
+             WHERE stealth_order_id = %s
+            """,
+            (event_time + timedelta(days=1), stealth_order_id),
+        )
+
+        persistence = DatabaseOrderPersistenceAdapter(db)
+        delivery_now = datetime.now(timezone.utc)
+        claimed = persistence.claim_stealth_lifecycle_outbox(
+            lease_owner="event-time-worker",
+            now=delivery_now,
+            limit=1,
+            lease_seconds=30,
+        )
+        assert [record.transition.event_id for record in claimed] == [event_id]
+        assert persistence.deliver_stealth_lifecycle_outbox(
+            outbox_id=claimed[0].outbox_id,
+            event_id=event_id,
+            lease_owner="event-time-worker",
+            now=delivery_now,
+        ) is True
+
+        assert db.execute_query(
+            """
+            SELECT product_id, side, price, size,
+                   cumulative_filled_size, leaves_size
+              FROM order_event_stream
+             WHERE event_id = %s::uuid
+            """,
+            (event_id,),
+        ) == [{
+            "product_id": "EVENT-USDC",
+            "side": "SELL",
+            "price": Decimal("123.45"),
+            "size": Decimal("0.25"),
+            "cumulative_filled_size": Decimal("0.5"),
+            "leaves_size": Decimal("1.75"),
+        }]
+        assert db.execute_query(
+            """
+            SELECT product_id, side, size, total_size, limit_price
+              FROM stealth_order_lifecycle_history
+             WHERE event_id = %s::uuid
+            """,
+            (event_id,),
+        ) == [{
+            "product_id": "EVENT-USDC",
+            "side": "SELL",
+            "size": Decimal("0.25"),
+            "total_size": Decimal("2"),
+            "limit_price": Decimal("123.45"),
+        }]
+        assert db.execute_query(
+            """
+            SELECT revealed_size, remaining_size, executed_size,
+                   condition_first_met_at, market_price,
+                   market_bid, market_ask, market_spread, market_volume_1m
+              FROM stealth_order_snapshots
+             WHERE event_id = %s::uuid
+            """,
+            (event_id,),
+        ) == [{
+            "revealed_size": Decimal("0.25"),
+            "remaining_size": Decimal("1.75"),
+            "executed_size": Decimal("0.5"),
+            "condition_first_met_at": condition_time.replace(tzinfo=None),
+            "market_price": Decimal("123.50"),
+            "market_bid": Decimal("123.40"),
+            "market_ask": Decimal("123.60"),
+            "market_spread": Decimal("0.20"),
+            "market_volume_1m": Decimal("42"),
+        }]
+    finally:
+        db.disconnect()
+
+
 def test_lifecycle_delivery_preserves_lane_order_and_exact_requeue(
     fresh_runtime_schema,
     monkeypatch,
@@ -923,6 +1406,7 @@ def test_lifecycle_delivery_preserves_lane_order_and_exact_requeue(
                 status_from=StealthOrderStatus.HIDDEN,
                 status_to=StealthOrderStatus.PENDING,
                 occurred_at=now,
+                contract_version=2,
             ),
             StealthLifecycleTransition(
                 event_id=second_event_id,
@@ -932,6 +1416,7 @@ def test_lifecycle_delivery_preserves_lane_order_and_exact_requeue(
                 status_from=StealthOrderStatus.PENDING,
                 status_to=StealthOrderStatus.TRIGGERED,
                 occurred_at=now + timedelta(milliseconds=1),
+                contract_version=2,
             ),
         )
         with db.get_cursor() as cursor:

@@ -13,6 +13,10 @@
 > separately approved durable
 > follow-up-origination checkpoint is specified in
 > `TERMINAL_FOLLOW_UP_ORIGINATION.md`.
+> Historical Stage 5.3/5.4B.2 descriptions of the synchronous stealth
+> lifecycle hook are superseded by the implemented Stage 9.2C atomic producer
+> cutover in `DURABLE_STEALTH_LIFECYCLE.md`; the remaining WebSocket, fill, and
+> placement hook contracts are unchanged.
 
 ## Problem
 
@@ -184,8 +188,9 @@ stage. All methods follow these rules:
 - Command results preserve a caller-supplied or generated `client_order_id` even
   when exchange placement fails or is indeterminate. Exchange `order_id` remains
   confined to exchange-facing operations and evidence.
-- Existing fail-closed lifecycle behavior and best-effort stealth audit delivery
-  remain unchanged. Durable audit delivery belongs to checklist item 9.
+- Stage 5 retained the then-existing fail-closed lifecycle behavior and
+  best-effort stealth audit delivery. Checklist item 9 later replaced only the
+  lifecycle producer/projection path with atomic outbox delivery.
 
 ## Scope
 

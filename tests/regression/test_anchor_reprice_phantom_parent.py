@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from core.enums import EngineState, StealthOrderStatus
+from core.enums import EngineState, StealthLifecycleEvent, StealthOrderStatus
 from core.runtime_controller import RuntimeController
 from core.stealth_order_manager import StealthOrderManager
 from tests.stealth_persistence_fakes import inert_stealth_persistence
@@ -80,7 +80,6 @@ def _manager_for(order: dict) -> StealthOrderManager:
     manager._placed_order_index["placement-1"] = order
     manager._quantize_reprice_price = lambda _product, _side, price, **_kwargs: price
     manager._record_reveal_event = MagicMock(return_value=True)
-    manager._dispatch_lifecycle_event = MagicMock()
     return manager
 
 
@@ -266,7 +265,7 @@ def test_cancel_ack_restores_hidden_inventory_and_is_idempotent(monkeypatch):
         "next_reprice_at": "2026-09-13T12:01:00",
     }
     manager = _manager_for(order)
-    manager._update_stealth_order = MagicMock(return_value=True)
+    persistence = manager._stealth_order_persistence
     update_parent_status = MagicMock(
         return_value=_parent_projection_result()
     )
@@ -310,7 +309,10 @@ def test_cancel_ack_restores_hidden_inventory_and_is_idempotent(monkeypatch):
     assert order["remaining_size"] == 25.0
     assert order["revealed_size"] == 0.0
     assert order["visibility_score"] == 0.0
-    assert manager._update_stealth_order.call_count == 1
+    assert len(persistence.committed_stealth_states) == 1
+    assert persistence.lifecycle_transitions[-1].event is (
+        StealthLifecycleEvent.CONDITION_RESET
+    )
 
 
 @pytest.mark.regression
@@ -325,7 +327,7 @@ def test_cancel_ack_retains_rearm_if_parent_projection_is_incomplete(
         "reprice_reason": "reference_price_updated_slide_step",
     }
     manager = _manager_for(order)
-    manager._update_stealth_order = MagicMock(return_value=True)
+    persistence = manager._stealth_order_persistence
     update_parent_status = MagicMock(
         return_value=_parent_projection_result(owner_updated=False)
     )
@@ -349,7 +351,8 @@ def test_cancel_ack_retains_rearm_if_parent_projection_is_incomplete(
     assert result is StealthOrderStatus.REVEALED
     assert order["status"] == StealthOrderStatus.REVEALED.value
     assert "pending_rearm" in order["anchor_repricing_state_json"]
-    manager._update_stealth_order.assert_not_called()
+    assert persistence.committed_stealth_states == []
+    assert persistence.lifecycle_transitions == []
     assert controller.state is EngineState.PAUSED
 
 
@@ -405,7 +408,7 @@ def test_fill_observed_on_cancel_ack_wins_over_rearm():
         "reprice_reason": "reference_price_updated_slide_step",
     }
     manager = _manager_for(order)
-    manager._update_stealth_order = MagicMock(return_value=True)
+    persistence = manager._stealth_order_persistence
 
     result = manager.consume_anchor_rearm_cancellation(
         "placement-1",
@@ -569,7 +572,7 @@ def test_late_fill_evidence_after_rearm_persists_fail_closed_terminal_state(
         "reprice_reason": "reference_price_updated_slide_step",
     }
     manager = _manager_for(order)
-    manager._update_stealth_order = MagicMock(return_value=True)
+    persistence = manager._stealth_order_persistence
     controller = RuntimeController()
     assert controller.complete_startup() is True
     monkeypatch.setattr(
@@ -593,7 +596,12 @@ def test_late_fill_evidence_after_rearm_persists_fail_closed_terminal_state(
     assert order["status"] == StealthOrderStatus.CANCELLED.value
     assert order["failure_reason"]
     assert order["revealed_orders"][0]["late_fill_contained"] is True
-    assert manager._update_stealth_order.call_count == 2
+    assert len(persistence.committed_stealth_states) == 2
+    assert [transition.event for transition in persistence.lifecycle_transitions] == [
+        StealthLifecycleEvent.CONDITION_RESET,
+        StealthLifecycleEvent.FILL_RECEIVED,
+        StealthLifecycleEvent.CANCELLED,
+    ]
     assert controller.state is EngineState.PAUSED
 
 
@@ -715,17 +723,22 @@ def test_operator_cancel_persists_rearm_supersession_before_rest(monkeypatch):
     }
     manager = _manager_for(order)
     operations = []
+    persistence = manager._stealth_order_persistence
+    atomic_commit = persistence.commit_stealth_order_state
 
-    def persist(current):
+    def persist(state, *, expected_status, transitions):
         operations.append(
             (
                 "persist",
-                current["status"],
-                "pending_rearm"
-                in current["anchor_repricing_state_json"],
+                state.status.value,
+                "pending_rearm" in state.anchor_repricing_state,
             )
         )
-        return True
+        return atomic_commit(
+            state,
+            expected_status=expected_status,
+            transitions=transitions,
+        )
 
     rest_client = MagicMock()
     rest_client.cancel_orders.side_effect = lambda **_kwargs: operations.append(
@@ -748,7 +761,7 @@ def test_operator_cancel_persists_rearm_supersession_before_rest(monkeypatch):
         ))
         return _parent_projection_result()
 
-    manager._update_stealth_order = MagicMock(side_effect=persist)
+    persistence.commit_stealth_order_state = MagicMock(side_effect=persist)
     manager.rest_client = rest_client
     monkeypatch.setattr(
         manager._stealth_parent_persistence,
@@ -777,7 +790,6 @@ def test_operator_cancel_persists_rearm_supersession_before_rest(monkeypatch):
             "stealth-1",
             "CANCELLED",
         ),
-        ("persist", StealthOrderStatus.CANCELLED.value, False),
     ]
     event = order["revealed_orders"][0]
     assert event["rearm_cancel_consumed"] is True
@@ -786,7 +798,7 @@ def test_operator_cancel_persists_rearm_supersession_before_rest(monkeypatch):
         "placement-1",
         exchange_order_id="exchange-1",
     ) is StealthOrderStatus.CANCELLED
-    assert manager._update_stealth_order.call_count == 2
+    assert len(persistence.committed_stealth_states) == 2
 
 
 @pytest.mark.regression
@@ -889,7 +901,8 @@ def test_operator_cancel_does_not_call_rest_if_supersession_write_fails(
         "desired_limit_price": 77110.0,
     }
     manager = _manager_for(order)
-    manager._update_stealth_order = MagicMock(return_value=False)
+    persistence = manager._stealth_order_persistence
+    persistence.commit_stealth_order_state = MagicMock(return_value=False)
     rest_client = MagicMock()
     manager.rest_client = rest_client
     controller = RuntimeController()
@@ -925,7 +938,7 @@ def test_delayed_old_fill_keeps_new_placement_identity_and_fill_monotonic(
     state["active_exchange_order_id"] = "exchange-2"
     manager = _manager_for(order)
     manager._placed_order_index["placement-2"] = order
-    manager._update_stealth_order = MagicMock(return_value=True)
+    persistence = manager._stealth_order_persistence
     rest_client = MagicMock()
     rest_client.cancel_orders.return_value = [
         {"success": True, "order_id": "exchange-2"}
@@ -987,7 +1000,13 @@ def test_execution_persistence_failure_restores_pending_rearm(monkeypatch):
         ),
     }
     manager = _manager_for(order)
-    manager._update_stealth_order = MagicMock(return_value=False)
+    persistence = manager._stealth_order_persistence
+    persistence.commit_stealth_order_execution_state = MagicMock(
+        return_value={
+            "placement_updated": True,
+            "execution_owner_updated": False,
+        }
+    )
     controller = RuntimeController()
     assert controller.complete_startup() is True
     monkeypatch.setattr(
@@ -1003,8 +1022,8 @@ def test_execution_persistence_failure_restores_pending_rearm(monkeypatch):
     ) is False
 
     assert order == previous_order
-    manager._update_stealth_order.assert_called_once()
-    manager._dispatch_lifecycle_event.assert_not_called()
+    persistence.commit_stealth_order_execution_state.assert_called_once()
+    assert persistence.lifecycle_transitions == []
     assert controller.state is EngineState.PAUSED
 
 
@@ -1026,7 +1045,7 @@ def test_stale_fill_with_unprovable_active_identity_persists_error(
     state["active_exchange_order_id"] = "exchange-2"
     manager = _manager_for(order)
     manager._placed_order_index["placement-2"] = order
-    manager._update_stealth_order = MagicMock(return_value=True)
+    persistence = manager._stealth_order_persistence
     rest_client = MagicMock()
     manager.rest_client = rest_client
     controller = RuntimeController()
@@ -1049,6 +1068,10 @@ def test_stale_fill_with_unprovable_active_identity_persists_error(
     assert state["active_placement_client_order_id"] == "placement-2"
     assert state["active_exchange_order_id"] == "exchange-2"
     assert "pending_rearm" not in state
-    manager._update_stealth_order.assert_called_once()
+    assert len(persistence.committed_stealth_states) == 1
+    assert [transition.event for transition in persistence.lifecycle_transitions] == [
+        StealthLifecycleEvent.FILL_RECEIVED,
+        StealthLifecycleEvent.ERROR,
+    ]
     rest_client.cancel_orders.assert_not_called()
     assert controller.state is EngineState.PAUSED

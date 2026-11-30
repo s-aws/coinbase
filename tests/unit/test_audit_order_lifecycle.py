@@ -329,9 +329,16 @@ def test_run_audit_uses_one_read_only_snapshot_and_labels_evidence() -> None:
     assert payload["provisional_observations"]["evidence_class"] == (
         "provisional_cumulative_observation"
     )
-    assert payload["best_effort_audit_projections"]["evidence_class"] == (
-        "best_effort_non_authoritative_projection"
+    projections = payload["lifecycle_audit_projections"]
+    assert projections["evidence_class"] == (
+        "mixed_durability_non_authoritative_projection"
     )
+    assert projections["durability"] == {
+        "lifecycle_history": "durable_outbox_projection",
+        "snapshots": "durable_outbox_projection",
+        "reveal_history": "secondary_best_effort_projection",
+        "event_stream": "mixed_source_projection",
+    }
 
 
 def test_nested_parent_rows_are_reported_but_not_adopted() -> None:

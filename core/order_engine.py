@@ -123,11 +123,9 @@ from core.execution_ports import (
     NO_OP_EXECUTION_PROJECTION_SINK,
     NO_OP_FILL_EVENT_HOOKS,
     NO_OP_ORDER_PLACEMENT_HOOKS,
-    NO_OP_STEALTH_LIFECYCLE_HOOKS,
     NO_OP_WEBSOCKET_HOOKS,
     OrderEventStreamPersistence,
     OrderPlacementHooks,
-    StealthLifecycleHooks,
     TerminalFollowUpPersistence,
     WebSocketClientBuilder,
     WebSocketConnectionRunner,
@@ -243,7 +241,6 @@ class OrderEngine:
         websocket_hooks: Optional[WebSocketHooks] = None,
         fill_event_hooks: Optional[FillEventHooks] = None,
         order_placement_hooks: Optional[OrderPlacementHooks] = None,
-        stealth_lifecycle_hooks: Optional[StealthLifecycleHooks] = None,
         projection_sink: Optional[ExecutionProjectionSink] = None,
         rest_client: Optional[OrderEngineRestClient] = None,
         futures_positions_reader: Optional[Callable[[], Dict[str, dict]]] = None,
@@ -274,7 +271,6 @@ class OrderEngine:
             websocket_hooks: Ordered WebSocket normalization/status hooks.
             fill_event_hooks: Ordered fill-ledger hooks.
             order_placement_hooks: Ordered exchange-submission hooks.
-            stealth_lifecycle_hooks: Best-effort lifecycle audit hooks.
             projection_sink: Bounded runtime/operator projection adapter.
         """
         self.orderbook = orderbook
@@ -327,11 +323,6 @@ class OrderEngine:
             order_placement_hooks
             if order_placement_hooks is not None
             else NO_OP_ORDER_PLACEMENT_HOOKS
-        )
-        self.stealth_lifecycle_hooks = (
-            stealth_lifecycle_hooks
-            if stealth_lifecycle_hooks is not None
-            else NO_OP_STEALTH_LIFECYCLE_HOOKS
         )
         self.projection_sink = (
             projection_sink
@@ -519,7 +510,6 @@ class OrderEngine:
                 websocket_hooks=self.websocket_hooks,
                 fill_event_hooks=self.fill_event_hooks,
                 order_placement_hooks=self.order_placement_hooks,
-                stealth_lifecycle_hooks=self.stealth_lifecycle_hooks,
             )
             if self.event_stream_publisher.enabled:
                 self.log_message("info", "[EVENT-STREAM] Hook integration enabled")

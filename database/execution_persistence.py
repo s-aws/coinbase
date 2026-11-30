@@ -14,8 +14,10 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from core.enums import (
     OrderPlacementOutcome,
+    OrderStatus,
     OrderSide,
     StealthLifecycleDeliveryStatus,
+    StealthOrderStatus,
     TerminalFollowUpDecision,
 )
 from core.exceptions import DatabaseTransactionError
@@ -36,6 +38,8 @@ from core.models import (
     StealthPlacementFinalization,
     StealthLifecycleOutboxRecord,
     StealthLifecycleRequeueResult,
+    StealthLifecycleTransition,
+    StealthOrderStateSnapshot,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -284,10 +288,12 @@ class DatabaseOrderPersistenceAdapter:
         self,
         origin: TerminalFollowUpOrigin,
         child: TerminalFollowUpChildIntent,
+        transition: StealthLifecycleTransition,
     ) -> TerminalFollowUpCommitResult:
         return order_db.commit_terminal_follow_up_creation(
             origin,
             child,
+            transition,
             db_client=self._db_client,
         )
 
@@ -457,6 +463,49 @@ class DatabaseOrderPersistenceAdapter:
             condition_confirmed_at=condition_confirmed_at,
             write_failure_reason=write_failure_reason,
             failure_reason=failure_reason,
+            db_client=self._db_client,
+        )
+
+    def commit_stealth_order_state(
+        self,
+        state: StealthOrderStateSnapshot,
+        *,
+        expected_status: StealthOrderStatus,
+        transitions: Sequence[StealthLifecycleTransition],
+    ) -> bool:
+        return order_db.commit_stealth_order_state(
+            state,
+            expected_status=expected_status,
+            transitions=transitions,
+            db_client=self._db_client,
+        )
+
+    def record_stealth_placement_block(
+        self,
+        transition: StealthLifecycleTransition,
+    ) -> bool:
+        return order_db.record_stealth_placement_block(
+            transition,
+            db_client=self._db_client,
+        )
+
+    def commit_stealth_order_execution_state(
+        self,
+        state: StealthOrderStateSnapshot,
+        *,
+        expected_status: StealthOrderStatus,
+        transitions: Sequence[StealthLifecycleTransition],
+        placement_client_order_id: str,
+        placement_status: OrderStatus,
+        logical_status: OrderStatus,
+    ) -> Mapping[str, Any]:
+        return order_db.commit_stealth_order_execution_state(
+            state,
+            expected_status=expected_status,
+            transitions=transitions,
+            placement_client_order_id=placement_client_order_id,
+            placement_status=placement_status,
+            logical_status=logical_status,
             db_client=self._db_client,
         )
 
@@ -768,48 +817,6 @@ class DatabaseOrderPersistenceAdapter:
             db_client=self._db_client,
         )
 
-    def append_stealth_lifecycle_event(
-        self,
-        *,
-        stealth_order_id: str,
-        lifecycle_event: str,
-        context: Dict[str, Any],
-    ) -> Optional[int]:
-        return order_db.insert_stealth_order_lifecycle_event(
-            stealth_order_id=stealth_order_id,
-            lifecycle_event=lifecycle_event,
-            context=context,
-            db_client=self._db_client,
-        )
-
-    def append_stealth_snapshot(
-        self,
-        *,
-        stealth_order_id: str,
-        lifecycle_event: str,
-        context: Dict[str, Any],
-    ) -> Optional[int]:
-        return order_db.insert_stealth_order_snapshot(
-            stealth_order_id=stealth_order_id,
-            lifecycle_event=lifecycle_event,
-            context=context,
-            db_client=self._db_client,
-        )
-
-    def update_stealth_lifecycle_marker(
-        self,
-        *,
-        stealth_order_id: str,
-        lifecycle_event: str,
-        failure_reason: Optional[str],
-    ) -> bool:
-        return order_db.update_stealth_order_lifecycle_event(
-            stealth_order_id=stealth_order_id,
-            lifecycle_event=lifecycle_event,
-            failure_reason=failure_reason,
-            db_client=self._db_client,
-        )
-
     def ensure_fill_ledger(self) -> None:
         order_db.create_fill_ledger_table(db_client=self._db_client)
 
@@ -836,9 +843,11 @@ class DatabaseOrderPersistenceAdapter:
     def prepare_stealth_placement_attempt(
         self,
         intent: StealthPlacementAttemptIntent,
+        transition: StealthLifecycleTransition,
     ) -> StealthPlacementAdmission:
         return order_db.prepare_stealth_placement_attempt(
             intent,
+            transition,
             db_client=self._db_client,
         )
 
@@ -850,6 +859,8 @@ class DatabaseOrderPersistenceAdapter:
         exchange_order_id: Optional[str],
         failure_reason: Optional[str],
         accepted_state: Optional[StealthAcceptedPlacementState] = None,
+        failed_state: Optional[StealthOrderStateSnapshot] = None,
+        transition: Optional[StealthLifecycleTransition] = None,
     ) -> StealthPlacementFinalization:
         return order_db.finalize_stealth_placement_attempt(
             placement_client_order_id=placement_client_order_id,
@@ -857,6 +868,8 @@ class DatabaseOrderPersistenceAdapter:
             exchange_order_id=exchange_order_id,
             failure_reason=failure_reason,
             accepted_state=accepted_state,
+            failed_state=failed_state,
+            transition=transition,
             db_client=self._db_client,
         )
 

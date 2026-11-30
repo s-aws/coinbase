@@ -1,11 +1,8 @@
-﻿"""Focused tests for OrderEventStreamPublisher stealth lifecycle auditing."""
-
-from datetime import datetime
+﻿"""Focused tests for OrderEventStreamPublisher order-event auditing."""
 
 import pytest
 
 from business.order_event_stream import OrderEventStreamPublisher
-from core.enums import StealthLifecycleEvent
 
 
 class FakeEventStreamPersistence:
@@ -15,9 +12,6 @@ class FakeEventStreamPersistence:
         self.created_reveal_history_table = False
         self.created_snapshots_table = False
         self.inserted_events = []
-        self.inserted_lifecycle_events = []
-        self.inserted_snapshots = []
-        self.updated_lifecycle_markers = []
 
     def ensure_event_stream_storage(self):
         self.created_event_stream_table = True
@@ -28,18 +22,6 @@ class FakeEventStreamPersistence:
     def append_order_event(self, **kwargs):
         self.inserted_events.append(kwargs)
         return 1
-
-    def append_stealth_lifecycle_event(self, **kwargs):
-        self.inserted_lifecycle_events.append(kwargs)
-        return 42
-
-    def append_stealth_snapshot(self, **kwargs):
-        self.inserted_snapshots.append(kwargs)
-        return 77
-
-    def update_stealth_lifecycle_marker(self, **kwargs):
-        self.updated_lifecycle_markers.append(kwargs)
-        return True
 
 
 def test_initialize_table_creates_lifecycle_history_table():
@@ -88,117 +70,6 @@ def test_publish_event_preserves_duplicate_and_error_as_false():
         payload={"client_order_id": "cid-error"},
         idempotency_key="error-key",
     ) is False
-
-
-def test_lifecycle_audit_writes_remain_independent_and_fail_soft():
-    class FailingAuditPersistence(FakeEventStreamPersistence):
-        def __init__(self):
-            super().__init__()
-            self.attempts = []
-
-        def append_order_event(self, **kwargs):
-            self.attempts.append("event")
-            raise RuntimeError("event failed")
-
-        def append_stealth_lifecycle_event(self, **kwargs):
-            self.attempts.append("history")
-            raise RuntimeError("history failed")
-
-        def append_stealth_snapshot(self, **kwargs):
-            self.attempts.append("snapshot")
-            raise RuntimeError("snapshot failed")
-
-        def update_stealth_lifecycle_marker(self, **kwargs):
-            self.attempts.append("marker")
-            raise RuntimeError("marker failed")
-
-    persistence = FailingAuditPersistence()
-    publisher = OrderEventStreamPublisher(persistence)
-
-    publisher._stealth_lifecycle_hook(
-        "550e8400-e29b-41d4-a716-446655440000",
-        StealthLifecycleEvent.CONDITION_MET,
-        {"status": "TRIGGERED", "timestamp": datetime(2026, 11, 28, 12, 0)},
-    )
-
-    assert persistence.attempts == ["event", "history", "snapshot", "marker"]
-
-
-def test_stealth_lifecycle_hook_writes_history_and_updates_latest():
-    persistence = FakeEventStreamPersistence()
-    publisher = OrderEventStreamPublisher(persistence)
-
-    context = {
-        "product_id": "BTC-USDC",
-        "side": "BUY",
-        "size": 0.5,
-        "total_size": 1.0,
-        "limit_price": 50000.0,
-        "reason": "normal_placement",
-        "status": "TRIGGERED",
-        "reveal_condition_type": "price",
-        "reveal_condition": {"type": "price", "direction": "below", "price_threshold": 50000.0},
-        "timestamp": datetime(2026, 4, 25, 6, 30, 0),
-        "placed_order_id": "oid-123",
-        "exchange_order_id": "exchange-oid-123",
-        "failure_reason": None,
-    }
-
-    publisher._stealth_lifecycle_hook(
-        "550e8400-e29b-41d4-a716-446655440000",
-        StealthLifecycleEvent.CONDITION_MET,
-        context,
-    )
-
-    assert len(persistence.inserted_events) == 1
-    assert persistence.inserted_events[0]["event_type"] == "stealth_condition_met"
-    assert persistence.inserted_events[0]["raw_payload_json"]["lifecycle_event"] == "CONDITION_MET"
-
-    history = persistence.inserted_lifecycle_events[0]
-    assert history["stealth_order_id"] == "550e8400-e29b-41d4-a716-446655440000"
-    assert history["lifecycle_event"] == "CONDITION_MET"
-    assert history["context"]["status"] == "TRIGGERED"
-    assert history["context"]["exchange_order_id"] == "exchange-oid-123"
-
-    snapshot = persistence.inserted_snapshots[0]
-    assert snapshot["lifecycle_event"] == "CONDITION_MET"
-    assert snapshot["context"]["status"] == "TRIGGERED"
-
-    latest = persistence.updated_lifecycle_markers[0]
-    assert latest["lifecycle_event"] == "CONDITION_MET"
-    assert latest["failure_reason"] is None
-
-
-def test_stealth_lifecycle_hook_skips_snapshot_for_created():
-    persistence = FakeEventStreamPersistence()
-    publisher = OrderEventStreamPublisher(persistence)
-
-    publisher._stealth_lifecycle_hook(
-        "550e8400-e29b-41d4-a716-446655440000",
-        StealthLifecycleEvent.CREATED,
-        {"status": "HIDDEN", "timestamp": datetime(2026, 4, 25, 6, 30, 0)},
-    )
-
-    assert persistence.inserted_snapshots == []
-
-
-def test_condition_reset_writes_a_state_snapshot():
-    persistence = FakeEventStreamPersistence()
-    publisher = OrderEventStreamPublisher(persistence)
-
-    publisher._stealth_lifecycle_hook(
-        "550e8400-e29b-41d4-a716-446655440000",
-        StealthLifecycleEvent.CONDITION_RESET,
-        {
-            "status": "HIDDEN",
-            "timestamp": datetime(2026, 8, 27, 12, 0, 0),
-        },
-    )
-
-    assert len(persistence.inserted_snapshots) == 1
-    snapshot = persistence.inserted_snapshots[0]
-    assert snapshot["lifecycle_event"] == "CONDITION_RESET"
-    assert snapshot["context"]["status"] == "HIDDEN"
 
 
 def test_publish_event_enriches_payload_with_fee_manager_audit():

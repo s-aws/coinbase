@@ -72,8 +72,7 @@ Bootstraps:
 - one instance-owned operator projection store and one instance-owned operator
   WebSocket transport; execution and market-data owners receive only the narrow
   dashboard execution projection sink
-- the shared private-WebSocket, fill, placement, and stealth-lifecycle hook
-  registries
+- the shared private-WebSocket, fill, and placement hook registries
 - initial non-admitting runtime state and default-on startup-pause latch
 - stealth bridge
 - order engine
@@ -201,7 +200,7 @@ Responsibilities:
   workers until stealth bridge shutdown precedes full engine cleanup
 
 The engine requires a private WebSocket client builder and mechanical
-connection runner and receives fill, placement, and stealth-lifecycle hook
+connection runner and receives WebSocket, fill, and placement hook
 capabilities explicitly. It owns private generation/reconnect/backoff but
 receives a fresh client for each reconnect and stores no exchange credentials.
 A deliberately isolated constructor gets stateless hook/projection no-ops; the
@@ -266,8 +265,9 @@ Responsibilities:
 - root-strategy resolution and normalized child-intent construction for the
   atomic terminal-follow-up persistence owner
 - move-revealed cancel-and-replace flow
-- lifecycle hook dispatch through an injected best-effort capability and audit
-  writes owned by the existing subscriber
+- caller-owned atomic canonical-state and immutable lifecycle-outbox commits
+  for creation, condition, hydration, placement, execution, cancellation,
+  rearm, containment, and terminal-child transitions
 - authoritative condition state transitions, including continuous price/spread
   hold reset and every condition type's `PENDING`/`TRIGGERED` commitment, with
   rollback/pause before lifecycle publication if a transition cannot be
@@ -440,10 +440,11 @@ lifecycle truth.
   two stable terminal passes, and delivers effects only after commit.
 - `business/fill_ledger.py`: read-only authoritative fill-ledger repository for
   lot/accounting consumers. It consumes `FillLedgerReader` and contains no SQL.
-- `business/order_event_stream.py`: synchronous best-effort audit publisher. It
-  consumes `OrderEventStreamPersistence`, contains no database import, and
-  preserves independent event, lifecycle-history, snapshot, and latest-marker
-  writes through existing hooks.
+- `business/order_event_stream.py`: synchronous best-effort publisher for the
+  retained WebSocket-status, exact-fill, and placement extension hooks. It
+  consumes `OrderEventStreamPersistence`, contains no database import, and is
+  not a stealth lifecycle producer; durable lifecycle event-stream rows arrive
+  through the outbox delivery transaction.
 - `business/stealth_lifecycle_delivery.py`: owned in-process outbox dispatcher.
   It probes storage at startup, leases ordered batches, delegates atomic
   projection/acknowledgement, isolates retry or quarantine to one logical
@@ -670,10 +671,11 @@ delivery running with available storage, and zero quarantined lifecycle rows.
 - `integration/websocket_hooks.py`
 - `integration/fill_event_hooks.py`
 - `integration/order_placement_hooks.py`
-- `integration/stealth_lifecycle_hooks.py`: synchronous, fail-soft delivery to
-  the best-effort stealth lifecycle audit subscriber. It is not an order store
-  or a general execution-interception framework. Stage 9.2D does not change or
-  bypass this producer path; Stage 9.2C must cut all producers over atomically.
+
+Stealth lifecycle auditing is no longer an integration hook. Manager-owned
+producers call narrow persistence capabilities that atomically mutate canonical
+state and enqueue immutable evidence; the owned lifecycle dispatcher projects
+that evidence after commit.
 
 `main.py` is the only production lookup point for these process-global
 registries. It injects their narrow capabilities into the manager and engine;
@@ -699,4 +701,4 @@ execution modules do not resolve the singletons themselves.
 
 ---
 
-Last reconciled with checkout: 2026-11-28
+Last reconciled with checkout: 2026-11-30

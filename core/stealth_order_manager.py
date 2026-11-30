@@ -106,12 +106,10 @@ from core.exceptions import (
 )
 from core.execution_ports import (
     NO_OP_ORDER_PLACEMENT_HOOKS,
-    NO_OP_STEALTH_LIFECYCLE_HOOKS,
     OrderPlacementHooks,
     StealthOrderPersistence,
     StealthParentPersistence,
     StealthPlacementPersistence,
-    StealthLifecycleHooks,
     TerminalFollowUpPersistence,
 )
 from business.stealth_condition_evaluator import get_evaluator
@@ -121,10 +119,13 @@ from core.models import (
     RepricingPolicy,
     RepricingState,
     StealthAcceptedPlacementState,
+    StealthLifecycleTransition,
+    StealthOrderStateSnapshot,
     StealthPlacementAttemptIntent,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
+    stealth_placement_lifecycle_event_id,
 )
 from core.runtime_controller import INFLIGHT_REST_PLACE, get_runtime_controller
 from logging_service import get_logger
@@ -276,7 +277,6 @@ class StealthOrderManager:
         terminal_follow_up_persistence: TerminalFollowUpPersistence,
         log_callback=None,
         order_placement_hooks: Optional[OrderPlacementHooks] = None,
-        stealth_lifecycle_hooks: Optional[StealthLifecycleHooks] = None,
         profit_validator=None,
         rest_client: Optional[StealthRestClient] = None,
         product_metadata_reader: Optional[
@@ -293,7 +293,6 @@ class StealthOrderManager:
             terminal_follow_up_persistence: Atomic terminal-child persistence.
             log_callback: Optional logging callback (log_type, message). Defaults to proper logging_service.
             order_placement_hooks: Ordered pre/post submission hooks.
-            stealth_lifecycle_hooks: Best-effort lifecycle audit hooks.
             profit_validator: Optional ProfitValidator for reveal-time profitability revalidation.
         """
         self._stealth_order_persistence = stealth_order_persistence
@@ -340,12 +339,6 @@ class StealthOrderManager:
             if order_placement_hooks is not None
             else NO_OP_ORDER_PLACEMENT_HOOKS
         )
-        self.stealth_lifecycle_hooks = (
-            stealth_lifecycle_hooks
-            if stealth_lifecycle_hooks is not None
-            else NO_OP_STEALTH_LIFECYCLE_HOOKS
-        )
-
         # Mutation claim ledger.  Serialises in-flight mutations against
         # a single stealth order so the manual "move REVEALED" path and
         # the ticker-driven anchor reprice loop cannot both cancel /
@@ -1589,10 +1582,30 @@ class StealthOrderManager:
     ) -> bool:
         """Commit admission before REST; a replay is potentially already sent."""
 
+        current_status = StealthOrderStatus(str(order["status"]))
+        transition = self._build_lifecycle_transition(
+            order=order,
+            event=StealthLifecycleEvent.REVEAL_ATTEMPTED,
+            status_from=current_status,
+            status_to=current_status,
+            event_id=stealth_placement_lifecycle_event_id(
+                intent.attempt_id,
+                StealthLifecycleEvent.REVEAL_ATTEMPTED,
+            ),
+            placement_client_order_id=intent.placement_client_order_id,
+            extra={
+                **dict(intent.context),
+                "size": float(intent.size),
+                "submitted_limit_price": float(intent.limit_price),
+                "placement_attempt_kind": intent.kind.value,
+                "placement_attempt_id": intent.attempt_id,
+                "post_only": intent.post_only,
+            },
+        )
         try:
             admission = (
                 self._stealth_placement_persistence
-                .prepare_stealth_placement_attempt(intent)
+                .prepare_stealth_placement_attempt(intent, transition)
             )
         except Exception as error:
             get_runtime_controller().request_pause()
@@ -1683,6 +1696,8 @@ class StealthOrderManager:
         exchange_order_id: Optional[str],
         failure_reason: Optional[str],
         accepted_state: Optional[StealthAcceptedPlacementState] = None,
+        failed_state: Optional[StealthOrderStateSnapshot] = None,
+        transition: Optional[StealthLifecycleTransition] = None,
     ) -> bool:
         return self._retry_placement_journal_write(
             order,
@@ -1696,6 +1711,8 @@ class StealthOrderManager:
                     exchange_order_id=exchange_order_id,
                     failure_reason=failure_reason,
                     accepted_state=accepted_state,
+                    failed_state=failed_state,
+                    transition=transition,
                 )
             ),
         )
@@ -1724,6 +1741,7 @@ class StealthOrderManager:
         self,
         order: Dict[str, Any],
         *,
+        attempt_id: str,
         placement_client_order_id: Optional[str],
         exchange_order_id: Optional[str],
         submitted_price: float,
@@ -1742,6 +1760,12 @@ class StealthOrderManager:
         pointer.
         """
         stealth_order_id = str(order["stealth_order_id"])
+        if not placement_client_order_id:
+            raise StealthOrderPersistenceError(
+                "Terminal placement failure requires client_order_id evidence"
+            )
+        previous_order = deepcopy(order)
+        previous_status = StealthOrderStatus(str(order["status"]))
         bounded_reason = str(failure_reason or "placement was not accepted")[:512]
         market_data = market_data or {}
         market_bid = market_data.get("bid")
@@ -1782,36 +1806,53 @@ class StealthOrderManager:
             anchor_state["active_exchange_order_id"] = None
             anchor_state["active_exchange_price"] = None
             order["anchor_repricing_state_json"] = anchor_state
-
-        self._mark_placement_parent_failed(
-            placement_client_order_id,
-            stealth_order_id=stealth_order_id,
+        lifecycle_extra = {
+            "failure_reason": bounded_reason,
+            "size": float(attempted_size),
+            "placed_order_id": placement_client_order_id,
+            "exchange_order_id": exchange_order_id,
+            "placement_outcome": outcome.value,
+            **self._lifecycle_market_evidence(
+                market_data,
+                event_time=reveal_event["reveal_time"],
+            ),
+        }
+        if audit_fields:
+            lifecycle_extra.update(audit_fields)
+        transition = self._build_lifecycle_transition(
+            order=order,
+            event=StealthLifecycleEvent.REVEAL_FAILED,
+            status_from=previous_status,
+            status_to=StealthOrderStatus.ERROR,
+            event_id=stealth_placement_lifecycle_event_id(
+                attempt_id,
+                StealthLifecycleEvent.REVEAL_FAILED,
+            ),
+            placement_client_order_id=placement_client_order_id,
+            exchange_order_id=exchange_order_id,
+            extra=lifecycle_extra,
+            occurred_at=reveal_event["reveal_time"],
         )
-        self._run_terminal_failure_persistence_step(
+        persisted = self._finalize_durable_placement_attempt(
             order,
             placement_client_order_id=placement_client_order_id,
             outcome=outcome,
-            stage="stealth_order",
-            operation=lambda: self._update_stealth_order(order),
+            exchange_order_id=exchange_order_id,
+            failure_reason=bounded_reason,
+            failed_state=self._state_snapshot(order),
+            transition=transition,
         )
+        if not persisted:
+            order.clear()
+            order.update(previous_order)
+            get_runtime_controller().request_pause()
+            return reveal_event
         self._run_terminal_failure_persistence_step(
             order,
             placement_client_order_id=placement_client_order_id,
             outcome=outcome,
             stage="reveal_history",
             operation=lambda: self._record_reveal_event(order, reveal_event),
-        )
-        self._dispatch_lifecycle_event(
-            stealth_order_id=stealth_order_id,
-            event=StealthLifecycleEvent.REVEAL_FAILED,
-            order_data=order,
-            extra={
-                "failure_reason": bounded_reason,
-                "size": float(attempted_size),
-                "placed_order_id": placement_client_order_id,
-                "exchange_order_id": exchange_order_id,
-                "placement_outcome": outcome.value,
-            },
         )
         return reveal_event
 
@@ -2755,8 +2796,28 @@ class StealthOrderManager:
                     previous_order = deepcopy(order)
                     order["executed_size"] = reported_filled_size
                     order["updated_at"] = datetime.utcnow()
+                    fill_transition = self._build_lifecycle_transition(
+                        order=order,
+                        event=StealthLifecycleEvent.FILL_RECEIVED,
+                        status_from=current_status,
+                        status_to=current_status,
+                        placement_client_order_id=placement_client_order_id,
+                        exchange_order_id=reveal_exchange_order_id,
+                        extra={
+                            "size": (
+                                reported_filled_size
+                                - persisted_executed_size
+                            ),
+                            "cumulative_executed_size": reported_filled_size,
+                            "late_fill_correction": True,
+                        },
+                    )
                     try:
-                        persisted = self._update_stealth_order(order)
+                        persisted = self._commit_lifecycle_state(
+                            order,
+                            expected_status=current_status,
+                            transitions=(fill_transition,),
+                        )
                     except Exception:
                         persisted = False
                     if not persisted:
@@ -2834,17 +2895,66 @@ class StealthOrderManager:
                 reveal_event["late_fill_number_of_fills"] = (
                     observed_number_of_fills
                 )
-
-                if not self._persist_anchor_rearm_parent_statuses(
-                    order,
-                    placement_client_order_id,
-                    logical_status=OrderStatus.CANCELLED,
-                ):
-                    order.clear()
-                    order.update(previous_order)
-                    return current_status
+                fill_delta = max(
+                    0.0,
+                    safe_float(order.get("executed_size"), default=0.0)
+                    - safe_float(
+                        previous_order.get("executed_size"),
+                        default=0.0,
+                    ),
+                )
+                transition_extra = {
+                    "size": fill_delta,
+                    "cumulative_executed_size": order.get("executed_size"),
+                    "reason": order["failure_reason"],
+                    "failure_reason": order["failure_reason"],
+                    "late_fill_containment": True,
+                }
+                transitions: List[StealthLifecycleTransition] = []
+                if fill_delta > 0:
+                    fill_order = dict(order)
+                    fill_order["status"] = current_status.value
+                    transitions.append(
+                        self._build_lifecycle_transition(
+                            order=fill_order,
+                            event=StealthLifecycleEvent.FILL_RECEIVED,
+                            status_from=current_status,
+                            status_to=current_status,
+                            placement_client_order_id=(
+                                placement_client_order_id
+                            ),
+                            exchange_order_id=reveal_exchange_order_id,
+                            extra=transition_extra,
+                        )
+                    )
+                terminal_event = (
+                    StealthLifecycleEvent.ERROR
+                    if terminal_status is StealthOrderStatus.ERROR
+                    else StealthLifecycleEvent.CANCELLED
+                )
+                if terminal_status is not current_status:
+                    transitions.append(
+                        self._build_lifecycle_transition(
+                            order=order,
+                            event=terminal_event,
+                            status_from=current_status,
+                            status_to=terminal_status,
+                            placement_client_order_id=(
+                                placement_client_order_id
+                            ),
+                            exchange_order_id=reveal_exchange_order_id,
+                            extra=transition_extra,
+                        )
+                    )
                 try:
-                    persisted = self._update_stealth_order(order)
+                    persisted = self._commit_lifecycle_state(
+                        order,
+                        expected_status=current_status,
+                        transitions=transitions,
+                        placement_client_order_id=placement_client_order_id,
+                        placement_status=OrderStatus.CANCELLED,
+                        logical_status=OrderStatus.CANCELLED,
+                    )
                 except Exception:
                     persisted = False
                 if not persisted:
@@ -2874,17 +2984,6 @@ class StealthOrderManager:
                     },
                 )
                 self._notify_schedule_invalidated(order["stealth_order_id"])
-                if not newer_placement_is_live:
-                    self._dispatch_lifecycle_event(
-                        stealth_order_id=order["stealth_order_id"],
-                        event=StealthLifecycleEvent.CANCELLED,
-                        order_data=order,
-                        extra={
-                            "size": reported_filled_size,
-                            "placed_order_id": placement_client_order_id,
-                            "reason": order["failure_reason"],
-                        },
-                    )
                 if containment_cancel_ready:
                     self._request_pending_anchor_rearm_cancel(order, state)
                 return terminal_status
@@ -3075,17 +3174,58 @@ class StealthOrderManager:
                 if is_operator_cancel:
                     reveal_event["operator_cancel_supersession"] = True
                     reveal_event["operator_cancel_consumed"] = True
-            parent_statuses_persisted = self._persist_anchor_rearm_parent_statuses(
-                order,
-                placement_client_order_id,
-                logical_status=OrderStatus.CANCELLED,
+            fill_delta = max(
+                0.0,
+                safe_float(order.get("executed_size"), default=0.0)
+                - safe_float(
+                    previous_order.get("executed_size"),
+                    default=0.0,
+                ),
             )
-            if not parent_statuses_persisted:
-                order.clear()
-                order.update(previous_order)
-                return current_status
+            transition_extra = {
+                "size": fill_delta,
+                "cumulative_executed_size": order.get("executed_size"),
+                "placed_order_id": placement_client_order_id,
+                "exchange_order_id": expected_exchange_order_id,
+                "reason": order["failure_reason"],
+                "failure_reason": order["failure_reason"],
+            }
+            transitions: List[StealthLifecycleTransition] = []
+            if fill_delta > 0:
+                fill_order = dict(order)
+                fill_order["status"] = current_status.value
+                transitions.append(
+                    self._build_lifecycle_transition(
+                        order=fill_order,
+                        event=StealthLifecycleEvent.FILL_RECEIVED,
+                        status_from=current_status,
+                        status_to=current_status,
+                        placement_client_order_id=placement_client_order_id,
+                        exchange_order_id=expected_exchange_order_id,
+                        extra=transition_extra,
+                    )
+                )
+            if current_status is not StealthOrderStatus.CANCELLED:
+                transitions.append(
+                    self._build_lifecycle_transition(
+                        order=order,
+                        event=StealthLifecycleEvent.CANCELLED,
+                        status_from=current_status,
+                        status_to=StealthOrderStatus.CANCELLED,
+                        placement_client_order_id=placement_client_order_id,
+                        exchange_order_id=expected_exchange_order_id,
+                        extra=transition_extra,
+                    )
+                )
             try:
-                persisted = self._update_stealth_order(order)
+                persisted = self._commit_lifecycle_state(
+                    order,
+                    expected_status=current_status,
+                    transitions=transitions,
+                    placement_client_order_id=placement_client_order_id,
+                    placement_status=OrderStatus.CANCELLED,
+                    logical_status=OrderStatus.CANCELLED,
+                )
             except Exception as persistence_error:
                 persisted = False
                 self.log_callback(
@@ -3105,16 +3245,6 @@ class StealthOrderManager:
             get_runtime_controller().request_pause()
             if reveal_event is not None:
                 self._record_reveal_event(order, reveal_event)
-            self._dispatch_lifecycle_event(
-                stealth_order_id=order["stealth_order_id"],
-                event=StealthLifecycleEvent.CANCELLED,
-                order_data=order,
-                extra={
-                    "size": cancel_fill_size,
-                    "placed_order_id": placement_client_order_id,
-                    "reason": order["failure_reason"],
-                },
-            )
             self._notify_schedule_invalidated(order["stealth_order_id"])
             return StealthOrderStatus.CANCELLED
 
@@ -3144,13 +3274,6 @@ class StealthOrderManager:
             terminal_cancel_has_fill_evidence = (
                 reported_filled_size > 0 or observed_number_of_fills > 0
             )
-            if not self._persist_anchor_rearm_parent_statuses(
-                order,
-                placement_client_order_id,
-                logical_status=logical_status,
-            ):
-                return current_status
-
             state.pop("pending_rearm", None)
             state["active_placement_client_order_id"] = None
             state["active_exchange_order_id"] = None
@@ -3178,7 +3301,14 @@ class StealthOrderManager:
                         observed_number_of_fills
                     )
             try:
-                persisted = self._update_stealth_order(order)
+                persisted = self._commit_lifecycle_state(
+                    order,
+                    expected_status=current_status,
+                    transitions=(),
+                    placement_client_order_id=placement_client_order_id,
+                    placement_status=OrderStatus.CANCELLED,
+                    logical_status=logical_status,
+                )
             except Exception:
                 persisted = False
             if not persisted:
@@ -3331,19 +3461,33 @@ class StealthOrderManager:
                 state["reprice_history"] = history
             history.append(now.isoformat())
         order["anchor_repricing_state_json"] = state
-
-        parent_statuses_persisted = self._persist_anchor_rearm_parent_statuses(
-            order,
-            placement_client_order_id,
-            logical_status=OrderStatus.PENDING,
+        reset_reason = (
+            "Manual rehide returned revealed placement to hidden"
+            if is_manual_rehide
+            else "Anchor reprice returned revealed placement to hidden"
         )
-        if not parent_statuses_persisted:
-            order.clear()
-            order.update(previous_order)
-            return StealthOrderStatus.REVEALED
+        reset_transition = self._build_lifecycle_transition(
+            order=order,
+            event=StealthLifecycleEvent.CONDITION_RESET,
+            status_from=current_status,
+            status_to=StealthOrderStatus.HIDDEN,
+            placement_client_order_id=placement_client_order_id,
+            occurred_at=now,
+            extra={
+                "reason": reset_reason,
+                "new_limit_price": desired_price,
+            },
+        )
 
         try:
-            persisted = self._update_stealth_order(order)
+            persisted = self._commit_lifecycle_state(
+                order,
+                expected_status=current_status,
+                transitions=(reset_transition,),
+                placement_client_order_id=placement_client_order_id,
+                placement_status=OrderStatus.CANCELLED,
+                logical_status=OrderStatus.PENDING,
+            )
         except Exception as persistence_error:
             persisted = False
             self.log_callback(
@@ -3372,20 +3516,6 @@ class StealthOrderManager:
 
         if reveal_event is not None:
             self._record_reveal_event(order, reveal_event)
-        self._dispatch_lifecycle_event(
-            stealth_order_id=order["stealth_order_id"],
-            event=StealthLifecycleEvent.CONDITION_RESET,
-            order_data=order,
-            extra={
-                "reason": (
-                    "Manual rehide returned revealed placement to hidden"
-                    if is_manual_rehide
-                    else "Anchor reprice returned revealed placement to hidden"
-                ),
-                "placed_order_id": placement_client_order_id,
-                "new_limit_price": desired_price,
-            },
-        )
         self.log_callback(
             "info",
             {
@@ -3867,15 +3997,9 @@ class StealthOrderManager:
                     classification.failure_reason
                     or f"placement outcome {classification.outcome.value}"
                 )
-                self._finalize_durable_placement_attempt(
-                    order,
-                    placement_client_order_id=placement_client_order_id,
-                    outcome=classification.outcome,
-                    exchange_order_id=classification.exchange_order_id,
-                    failure_reason=failure_reason,
-                )
                 self._record_terminal_placement_failure(
                     order,
+                    attempt_id=move_intent.attempt_id,
                     placement_client_order_id=placement_client_order_id,
                     exchange_order_id=classification.exchange_order_id,
                     submitted_price=new_price,
@@ -3996,6 +4120,39 @@ class StealthOrderManager:
                 anchor_repricing_state=fresh_state,
                 last_placement_at=now,
             )
+            accepted_move_order = deepcopy(order)
+            accepted_move_order["anchor_repricing_state_json"] = fresh_state
+            accepted_move_order["revealed_orders"] = accepted_move_events
+            accepted_move_order["limit_price"] = new_price
+            accepted_move_order["status"] = StealthOrderStatus.REVEALED.value
+            accepted_move_order["failure_reason"] = None
+            accepted_move_order["updated_at"] = now
+            accepted_move_order["last_placement_at"] = now
+            accepted_move_transition = self._build_lifecycle_transition(
+                order=accepted_move_order,
+                event=StealthLifecycleEvent.REVEAL_SUCCEEDED,
+                status_from=StealthOrderStatus(str(order["status"])),
+                status_to=StealthOrderStatus.REVEALED,
+                event_id=stealth_placement_lifecycle_event_id(
+                    move_intent.attempt_id,
+                    StealthLifecycleEvent.REVEAL_SUCCEEDED,
+                ),
+                placement_client_order_id=placement_client_order_id,
+                exchange_order_id=new_exchange_order_id,
+                occurred_at=now,
+                extra={
+                    "size": placement_size,
+                    "move_reason": (
+                        plan.reason.value if plan.reason is not None else None
+                    ),
+                    "move_notes": plan.notes,
+                    "previous_exchange_order_id": plan.old_exchange_order_id,
+                    "previous_submitted_price": plan.old_submitted_price,
+                    "market_bid": plan.market_bid,
+                    "market_ask": plan.market_ask,
+                    "market_source": plan.reveal_plan.market_source,
+                },
+            )
             identity_persisted = self._finalize_durable_placement_attempt(
                 order,
                 placement_client_order_id=placement_client_order_id,
@@ -4003,6 +4160,7 @@ class StealthOrderManager:
                 exchange_order_id=new_exchange_order_id,
                 failure_reason=None,
                 accepted_state=accepted_move_state,
+                transition=accepted_move_transition,
             )
             if not identity_persisted:
                 get_runtime_controller().request_pause()
@@ -4035,16 +4193,6 @@ class StealthOrderManager:
                     ),
                     reveal_event=move_reveal_event,
                 )
-
-            self._run_accepted_local_finalization_step(
-                order,
-                placement_client_order_id=placement_client_order_id,
-                exchange_order_id=new_exchange_order_id,
-                stage="move.persist_stealth_order",
-                operation=lambda: self._update_stealth_order(order),
-                incomplete_message="stealth order database update did not complete",
-                reveal_event=move_reveal_event,
-            )
 
             self._run_accepted_local_finalization_step(
                 order,
@@ -4975,12 +5123,10 @@ class StealthOrderManager:
                 "post_only": post_only,
                 "validation_stage": validation_stage,
             })
-            self._dispatch_lifecycle_event(
-                stealth_order_id=stealth_order_id,
-                event=StealthLifecycleEvent.PLACEMENT_BLOCKED,
-                order_data=order,
+            self._record_placement_block(
+                order,
+                failure_reason=failure_reason,
                 extra={
-                    "failure_reason": failure_reason,
                     "block_category": "unprofitable_at_reveal",
                     "reveal_price": reveal_price,
                     "post_only": post_only,
@@ -5012,12 +5158,10 @@ class StealthOrderManager:
                 "post_only": post_only,
                 "validation_stage": validation_stage,
             })
-            self._dispatch_lifecycle_event(
-                stealth_order_id=stealth_order_id,
-                event=StealthLifecycleEvent.PLACEMENT_BLOCKED,
-                order_data=order,
+            self._record_placement_block(
+                order,
+                failure_reason=str(error),
                 extra={
-                    "failure_reason": str(error),
                     "block_category": "unprofitable_at_reveal",
                     "fallback_used": error.fallback_used,
                     "suppressed_repeats": suppressed_repeats,
@@ -5028,88 +5172,227 @@ class StealthOrderManager:
             )
             return False
 
-    def _dispatch_lifecycle_event(
+    @classmethod
+    def _aware_utc(cls, value: Optional[Any] = None) -> datetime:
+        parsed = cls._parse_runtime_datetime(value)
+        if parsed is None:
+            return datetime.now(timezone.utc)
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    def _lifecycle_context(
         self,
-        stealth_order_id: str,
+        order: Mapping[str, Any],
+        *,
+        status: StealthOrderStatus,
+        extra: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Freeze complete event-time state for delayed outbox projection."""
+
+        from calculation.resolver import normalize_product_type
+
+        additions = dict(extra or {})
+        current_market = self._get_current_market_data(
+            str(order.get("product_id") or "")
+        )
+        market_bid = additions.get("market_bid", current_market.get("bid"))
+        market_ask = additions.get("market_ask", current_market.get("ask"))
+        market_spread = additions.get("market_spread")
+        if market_spread is None:
+            market_spread = current_market.get("market_spread")
+        if market_spread is None:
+            market_spread = safe_bid_ask_spread(market_bid, market_ask)
+        context: Dict[str, Any] = {
+            "product_id": order.get("product_id", ""),
+            "side": order.get("side", ""),
+            "product_type": normalize_product_type(dict(order)),
+            "status": status.value,
+            "size": float(order.get("revealed_size", 0.0)),
+            "total_size": float(order.get("total_size", 0.0)),
+            "revealed_size": float(order.get("revealed_size", 0.0)),
+            "remaining_size": float(order.get("remaining_size", 0.0)),
+            "executed_size": float(order.get("executed_size", 0.0)),
+            "limit_price": float(order.get("limit_price", 0.0)),
+            "reason": order.get("reason", ""),
+            "parent_order_id": order.get("parent_order_id"),
+            "reveal_condition_type": order.get("reveal_condition_type"),
+            "reveal_condition": deepcopy(
+                order.get("reveal_condition_json") or {}
+            ),
+            "condition_first_met_at": order.get("condition_first_met_at"),
+            "condition_confirmed_at": order.get("condition_confirmed_at"),
+            "revealed_count": len(order.get("revealed_orders") or []),
+            "market_price": additions.get(
+                "market_price",
+                current_market.get("price"),
+            ),
+            "market_bid": market_bid,
+            "market_ask": market_ask,
+            "market_spread": market_spread,
+            "market_volume_1m": additions.get(
+                "market_volume_1m",
+                current_market.get("volume_1m"),
+            ),
+            "market_source": additions.get(
+                "market_source",
+                current_market.get("source"),
+            ),
+            "failure_reason": additions.get(
+                "failure_reason",
+                order.get("failure_reason"),
+            ),
+        }
+        context.update(additions)
+        context["status"] = status.value
+        return context
+
+    def _build_lifecycle_transition(
+        self,
+        *,
+        order: Mapping[str, Any],
         event: StealthLifecycleEvent,
-        order_data: Dict[str, Any],
-        extra: Optional[Dict[str, Any]] = None,
-    ) -> None:
-        """Fire one event through the injected lifecycle-hook capability.
+        status_from: Optional[StealthOrderStatus],
+        status_to: StealthOrderStatus,
+        extra: Optional[Mapping[str, Any]] = None,
+        event_id: Optional[str] = None,
+        placement_client_order_id: Optional[str] = None,
+        exchange_order_id: Optional[str] = None,
+        occurred_at: Optional[Any] = None,
+    ) -> StealthLifecycleTransition:
+        additions = dict(extra or {})
+        occurrence_time = self._aware_utc(
+            occurred_at or additions.pop("timestamp", None)
+        )
+        context = self._lifecycle_context(
+            order,
+            status=status_to,
+            extra=additions,
+        )
+        return StealthLifecycleTransition(
+            event_id=event_id or str(uuid.uuid4()),
+            client_order_id=str(order["stealth_order_id"]),
+            root_client_order_id=resolve_stealth_chain_root(dict(order)),
+            placement_client_order_id=(
+                placement_client_order_id
+                or additions.get("placement_client_order_id")
+                or additions.get("placed_order_id")
+            ),
+            exchange_order_id=(
+                exchange_order_id or additions.get("exchange_order_id")
+            ),
+            event=event,
+            status_from=status_from,
+            status_to=status_to,
+            occurred_at=occurrence_time,
+            context=context,
+            failure_reason=additions.get("failure_reason"),
+        )
 
-        Builds the standard context dict from ``order_data`` and optional ``extra``
-        overrides. Exceptions are caught and logged so that a misbehaving
-        subscriber never disrupts the evaluation loop.
+    def _state_snapshot(
+        self,
+        order: Mapping[str, Any],
+    ) -> StealthOrderStateSnapshot:
+        return StealthOrderStateSnapshot(
+            client_order_id=str(order["stealth_order_id"]),
+            status=StealthOrderStatus(str(order["status"])),
+            revealed_size=Decimal(str(order.get("revealed_size", 0))),
+            remaining_size=Decimal(str(order.get("remaining_size", 0))),
+            executed_size=Decimal(str(order.get("executed_size", 0))),
+            visibility_score=Decimal(str(order.get("visibility_score", 0))),
+            revealed_orders=tuple(order.get("revealed_orders") or ()),
+            last_placement_at=order.get("last_placement_at"),
+            limit_price=Decimal(str(order["limit_price"])),
+            reveal_condition=dict(order.get("reveal_condition_json") or {}),
+            reveal_pricing_policy=self._normalize_reveal_pricing_policy(
+                reveal_pricing_policy=order.get("reveal_pricing_policy"),
+                reveal_condition=order.get("reveal_condition_json"),
+            ),
+            anchor_repricing_policy=dict(
+                order.get("anchor_repricing_policy_json") or {}
+            ),
+            anchor_repricing_state=dict(
+                order.get("anchor_repricing_state_json") or {}
+            ),
+            condition_first_met_at=order.get("condition_first_met_at"),
+            condition_confirmed_at=order.get("condition_confirmed_at"),
+            failure_reason=order.get("failure_reason"),
+        )
 
-        Context keys populated:
-            product_id, side, product_type (normalized), size, total_size,
-            limit_price, reason, parent_order_id, timestamp, placed_order_id,
-            failure_reason — all sourced from order_data or extra.
+    def _commit_lifecycle_state(
+        self,
+        order: Mapping[str, Any],
+        *,
+        expected_status: StealthOrderStatus,
+        transitions: Iterable[StealthLifecycleTransition],
+        placement_client_order_id: Optional[str] = None,
+        placement_status: Optional[OrderStatus] = None,
+        logical_status: Optional[OrderStatus] = None,
+    ) -> bool:
+        state = self._state_snapshot(order)
+        transition_batch = tuple(transitions)
+        if placement_client_order_id is None:
+            return self._stealth_order_persistence.commit_stealth_order_state(
+                state,
+                expected_status=expected_status,
+                transitions=transition_batch,
+            )
+        if placement_status is None or logical_status is None:
+            raise ValueError(
+                "Placement and logical statuses are required together"
+            )
+        result = (
+            self._stealth_order_persistence
+            .commit_stealth_order_execution_state(
+                state,
+                expected_status=expected_status,
+                transitions=transition_batch,
+                placement_client_order_id=placement_client_order_id,
+                placement_status=placement_status,
+                logical_status=logical_status,
+            )
+        )
+        return bool(
+            result.get("placement_updated")
+            and result.get("execution_owner_updated")
+        )
 
-        Args:
-            stealth_order_id: UUID of the stealth order.
-            event:            The lifecycle event to dispatch.
-            order_data:       The stealth order dict from in_memory_orders.
-            extra:            Optional overrides / additions (e.g. failure_reason, size).
-        """
+    def _record_placement_block(
+        self,
+        order: Dict[str, Any],
+        *,
+        failure_reason: str,
+        extra: Optional[Mapping[str, Any]] = None,
+    ) -> bool:
+        """Commit one distinct pre-REST block and retain canonical dedup state."""
+
+        bounded_reason = str(failure_reason)[:512]
+        additions = {**dict(extra or {}), "failure_reason": bounded_reason}
+        transition = self._build_lifecycle_transition(
+            order=order,
+            event=StealthLifecycleEvent.PLACEMENT_BLOCKED,
+            status_from=StealthOrderStatus.TRIGGERED,
+            status_to=StealthOrderStatus.TRIGGERED,
+            extra=additions,
+        )
         try:
-            from calculation.resolver import normalize_product_type
-            market_data = self._get_current_market_data(order_data.get("product_id", ""))
-            market_bid = market_data.get("bid")
-            market_ask = market_data.get("ask")
-            market_spread = market_data.get("market_spread")
-            if market_spread is None:
-                market_spread = safe_bid_ask_spread(
-                    market_bid,
-                    market_ask,
-                )
-
-            context: Dict[str, Any] = {
-                "product_id": order_data.get("product_id", ""),
-                "side": order_data.get("side", ""),
-                "product_type": normalize_product_type(order_data),
-                "size": float(order_data.get("revealed_size", 0.0)),
-                "total_size": float(order_data.get("total_size", 0.0)),
-                "limit_price": float(order_data.get("limit_price", 0.0)),
-                "reason": order_data.get("reason", ""),
-                "parent_order_id": order_data.get("parent_order_id"),
-                "status": order_data.get("status"),
-                "remaining_size": float(order_data.get("remaining_size", 0.0)),
-                "executed_size": float(order_data.get("executed_size", 0.0)),
-                "reveal_condition_type": order_data.get("reveal_condition_type"),
-                "reveal_condition": order_data.get("reveal_condition_json"),
-                "condition_first_met_at": order_data.get("condition_first_met_at"),
-                "condition_confirmed_at": order_data.get("condition_confirmed_at"),
-                "revealed_count": len(order_data.get("revealed_orders", [])),
-                "market_price": market_data.get("price"),
-                "market_bid": market_bid,
-                "market_ask": market_ask,
-                "market_spread": market_spread,
-                "market_volume_1m": market_data.get("volume_1m"),
-                "market_source": market_data.get("source"),
-                "timestamp": datetime.utcnow(),
-                "placed_order_id": None,
-                "exchange_order_id": None,
-                "failure_reason": None,
-            }
-            if extra:
-                context.update(extra)
-
-            self.stealth_lifecycle_hooks.call_on_transition(
-                stealth_order_id=stealth_order_id,
-                event=event,
-                context=context,
+            changed = self._stealth_order_persistence.record_stealth_placement_block(
+                transition
             )
-        except Exception as exc:
-            # Never let lifecycle hook dispatch crash the caller
-            message = (
-                f"[StealthOrderManager] _dispatch_lifecycle_event failed "
-                f"({event}) for {stealth_order_id}: {exc}"
+        except Exception as error:
+            get_runtime_controller().request_pause()
+            self.log_callback(
+                "error",
+                {
+                    "event": "stealth_placement_block_persistence_failed",
+                    "stealth_order_id": order.get("stealth_order_id"),
+                    "failure_reason": bounded_reason,
+                    "error": str(error),
+                },
             )
-            if getattr(self, "logger", None) is not None:
-                self.logger.warning(message)
-            elif getattr(self, "log_callback", None) is not None:
-                self.log_callback("warning", message)
+            return False
+        order["failure_reason"] = bounded_reason
+        return bool(changed)
 
     @classmethod
     def _lifecycle_market_evidence(
@@ -5425,12 +5708,19 @@ class StealthOrderManager:
                     _terminal_follow_up_decision_context or {}
                 ),
             )
+            created_transition = self._build_lifecycle_transition(
+                order=order_data,
+                event=StealthLifecycleEvent.CREATED,
+                status_from=None,
+                status_to=StealthOrderStatus.HIDDEN,
+            )
             with self._get_creation_lock():
                 commit_result = (
                     self._terminal_follow_up_persistence
                     .commit_terminal_follow_up_creation(
                         _terminal_follow_up_origin,
                         child_intent,
+                        created_transition,
                     )
                 )
                 if (
@@ -5478,11 +5768,6 @@ class StealthOrderManager:
                     f"{product_id} @ {limit_price}, "
                     f"reveal_type={reveal_type}, "
                     f"delay={reveal_delay}s)",
-                )
-                self._dispatch_lifecycle_event(
-                    stealth_order_id=committed_child_id,
-                    event=StealthLifecycleEvent.CREATED,
-                    order_data=order_data,
                 )
                 self._notify_schedule_invalidated(committed_child_id)
             return commit_result
@@ -5536,7 +5821,21 @@ class StealthOrderManager:
 
             order_data["status"] = StealthOrderStatus.HIDDEN.value
             order_data["failure_reason"] = None
-            if not self._update_stealth_order(order_data):
+            created_transition = self._build_lifecycle_transition(
+                order=order_data,
+                event=StealthLifecycleEvent.CREATED,
+                status_from=None,
+                status_to=StealthOrderStatus.HIDDEN,
+            )
+            try:
+                activated = self._commit_lifecycle_state(
+                    order_data,
+                    expected_status=StealthOrderStatus.ERROR,
+                    transitions=(created_transition,),
+                )
+            except Exception:
+                activated = False
+            if not activated:
                 # This parent was proven newly inserted by reject_existing.
                 self._mark_placement_parent_failed(
                     stealth_order_id=stealth_order_id,
@@ -5546,6 +5845,7 @@ class StealthOrderManager:
                     "Stealth order activation persistence failed",
                     client_order_id=stealth_order_id,
                 )
+            order_data["_persisted_limit_price"] = order_data["limit_price"]
 
             # The order becomes locally active only after both durable rows
             # exist and the fail-closed database state has been activated.
@@ -5563,11 +5863,6 @@ class StealthOrderManager:
             f"[LOT-TRACK] Stealth order created: {stealth_order_id} "
             f"({side} {total_size} {product_id} @ {limit_price}, "
             f"reveal_type={reveal_type}, delay={reveal_delay}s)",
-        )
-        self._dispatch_lifecycle_event(
-            stealth_order_id=stealth_order_id,
-            event=StealthLifecycleEvent.CREATED,
-            order_data=order_data,
         )
         self._notify_schedule_invalidated(stealth_order_id)
 
@@ -5615,8 +5910,27 @@ class StealthOrderManager:
         order["condition_first_met_at"] = None
         order["condition_confirmed_at"] = None
         order["status"] = StealthOrderStatus.HIDDEN.value
+        lifecycle_extra = {"reason": reason}
+        if market_data is not None:
+            lifecycle_extra.update(
+                self._lifecycle_market_evidence(
+                    market_data,
+                    event_time=evaluation_time,
+                )
+            )
+        transition = self._build_lifecycle_transition(
+            order=order,
+            event=StealthLifecycleEvent.CONDITION_RESET,
+            status_from=StealthOrderStatus(str(previous_status)),
+            status_to=StealthOrderStatus.HIDDEN,
+            extra=lifecycle_extra,
+        )
         try:
-            persisted = self._update_stealth_order(order)
+            persisted = self._commit_lifecycle_state(
+                order,
+                expected_status=StealthOrderStatus(str(previous_status)),
+                transitions=(transition,),
+            )
         except Exception:
             order["status"] = previous_status
             order["condition_first_met_at"] = previous_first_met_at
@@ -5632,20 +5946,6 @@ class StealthOrderManager:
                 "Failed to persist continuous-condition reset for "
                 f"{stealth_order_id}"
             )
-        lifecycle_extra = {"reason": reason}
-        if market_data is not None:
-            lifecycle_extra.update(
-                self._lifecycle_market_evidence(
-                    market_data,
-                    event_time=evaluation_time,
-                )
-            )
-        self._dispatch_lifecycle_event(
-            stealth_order_id=stealth_order_id,
-            event=StealthLifecycleEvent.CONDITION_RESET,
-            order_data=order,
-            extra=lifecycle_extra,
-        )
         self._notify_schedule_invalidated(stealth_order_id)
         return True
 
@@ -5657,11 +5957,25 @@ class StealthOrderManager:
         previous_first_met_at: Any,
         previous_confirmed_at: Any,
         transition_status: StealthOrderStatus,
+        lifecycle_event: StealthLifecycleEvent,
+        lifecycle_extra: Optional[Mapping[str, Any]] = None,
     ) -> None:
         """Persist one condition transition or restore it fail-closed."""
 
+        expected_status = StealthOrderStatus(str(previous_status))
+        transition = self._build_lifecycle_transition(
+            order=order,
+            event=lifecycle_event,
+            status_from=expected_status,
+            status_to=transition_status,
+            extra=lifecycle_extra,
+        )
         try:
-            persisted = self._update_stealth_order(order)
+            persisted = self._commit_lifecycle_state(
+                order,
+                expected_status=expected_status,
+                transitions=(transition,),
+            )
         except Exception:
             order["status"] = previous_status
             order["condition_first_met_at"] = previous_first_met_at
@@ -5813,12 +6127,10 @@ class StealthOrderManager:
                         previous_first_met_at=previous_condition_state[1],
                         previous_confirmed_at=previous_condition_state[2],
                         transition_status=StealthOrderStatus.PENDING,
-                    )
-                    self._dispatch_lifecycle_event(
-                        stealth_order_id=stealth_order_id,
-                        event=StealthLifecycleEvent.CONDITION_WATCHING,
-                        order_data=order,
-                        extra={
+                        lifecycle_event=(
+                            StealthLifecycleEvent.CONDITION_WATCHING
+                        ),
+                        lifecycle_extra={
                             "reason": truth_result.reason,
                             **self._lifecycle_market_evidence(
                                 market_snapshot,
@@ -5901,20 +6213,15 @@ class StealthOrderManager:
                 previous_first_met_at=previous_condition_state[1],
                 previous_confirmed_at=previous_condition_state[2],
                 transition_status=StealthOrderStatus.TRIGGERED,
-            )
-            # 📊 LOT-TRACKING: Log condition met
-            market_price = market_snapshot.get("price", "unknown")
-            self.log_callback("info", f"[LOT-TRACK] Stealth order condition met: {order['stealth_order_id']} ({order['side']} {order['total_size']} {order['product_id']} @ {order['limit_price']}, market_price={market_price})")
-            # 🔔 LIFECYCLE HOOK: CONDITION_MET
-            self._dispatch_lifecycle_event(
-                stealth_order_id=stealth_order_id,
-                event=StealthLifecycleEvent.CONDITION_MET,
-                order_data=order,
-                extra=self._lifecycle_market_evidence(
+                lifecycle_event=StealthLifecycleEvent.CONDITION_MET,
+                lifecycle_extra=self._lifecycle_market_evidence(
                     market_snapshot,
                     event_time=confirmed_at,
                 ),
             )
+            # 📊 LOT-TRACKING: Log condition met
+            market_price = market_snapshot.get("price", "unknown")
+            self.log_callback("info", f"[LOT-TRACK] Stealth order condition met: {order['stealth_order_id']} ({order['side']} {order['total_size']} {order['product_id']} @ {order['limit_price']}, market_price={market_price})")
             self._notify_schedule_invalidated(stealth_order_id)
         elif not condition_met and order.get("condition_first_met_at") is None:
             # First time condition partially met
@@ -5930,13 +6237,10 @@ class StealthOrderManager:
                     previous_first_met_at=previous_condition_state[1],
                     previous_confirmed_at=previous_condition_state[2],
                     transition_status=StealthOrderStatus.PENDING,
-                )
-                # 🔔 LIFECYCLE HOOK: CONDITION_WATCHING
-                self._dispatch_lifecycle_event(
-                    stealth_order_id=stealth_order_id,
-                    event=StealthLifecycleEvent.CONDITION_WATCHING,
-                    order_data=order,
-                    extra=self._lifecycle_market_evidence(
+                    lifecycle_event=(
+                        StealthLifecycleEvent.CONDITION_WATCHING
+                    ),
+                    lifecycle_extra=self._lifecycle_market_evidence(
                         market_snapshot,
                         event_time=order.get("condition_first_met_at"),
                     ),
@@ -6102,12 +6406,10 @@ class StealthOrderManager:
                     # economics don't clear the fee floor. Subscribers
                     # (dashboard, alerting) can render this prominently
                     # rather than relying on operators tailing logs.
-                    self._dispatch_lifecycle_event(
-                        stealth_order_id=stealth_order_id,
-                        event=StealthLifecycleEvent.PLACEMENT_BLOCKED,
-                        order_data=order,
+                    self._record_placement_block(
+                        order,
+                        failure_reason=str(e),
                         extra={
-                            "failure_reason": str(e),
                             "block_category": "unprofitable_at_reveal",
                             "fallback_used": e.fallback_used,
                             "suppressed_repeats": suppressed_repeats,
@@ -6186,11 +6488,10 @@ class StealthOrderManager:
                 "product_id": order["product_id"],
                 "block_reason": placement_error,
             })
-            self._dispatch_lifecycle_event(
-                stealth_order_id=stealth_order_id,
-                event=StealthLifecycleEvent.PLACEMENT_BLOCKED,
-                order_data=order,
-                extra={"failure_reason": placement_error, "size": slice_size},
+            self._record_placement_block(
+                order,
+                failure_reason=placement_error,
+                extra={"size": slice_size},
             )
             reveal_event = {
                 "reveal_number": len(order["revealed_orders"]) + 1,
@@ -6257,12 +6558,10 @@ class StealthOrderManager:
                 "client_order_id": client_order_id,
                 "failure_reason": failure_reason,
             })
-            self._dispatch_lifecycle_event(
-                stealth_order_id=stealth_order_id,
-                event=StealthLifecycleEvent.PLACEMENT_BLOCKED,
-                order_data=order,
+            self._record_placement_block(
+                order,
+                failure_reason=failure_reason,
                 extra={
-                    "failure_reason": failure_reason,
                     "block_category": "invalid_submission_price",
                     "size": slice_size,
                     "requested_submission_price": order_for_submission.get(
@@ -6315,6 +6614,7 @@ class StealthOrderManager:
         post_only_attempts: List[Dict[str, Any]] = []
         retry_abort_reason = None
         admission_blocked = False
+        journal_finalization_failed = False
 
         try:
             placement_side = OrderSide(str(order["side"]).upper())
@@ -6399,19 +6699,6 @@ class StealthOrderManager:
             if classification.accepted:
                 break
 
-            outcome_finalized = self._finalize_durable_placement_attempt(
-                order,
-                placement_client_order_id=attempt_coid,
-                outcome=classification.outcome,
-                exchange_order_id=classification.exchange_order_id,
-                failure_reason=classification.failure_reason,
-            )
-            if not outcome_finalized:
-                retry_abort_reason = (
-                    "placement outcome could not be persisted; runtime paused"
-                )
-                break
-
             is_retryable_post_only = (
                 retry_post_only
                 and classification.outcome is OrderPlacementOutcome.REJECTED
@@ -6469,6 +6756,20 @@ class StealthOrderManager:
                     )
                     break
 
+            # Only an attempt that is definitely followed by another REST
+            # submission is finalized independently. The final attempt is
+            # committed later with canonical ERROR and REVEAL_FAILED evidence.
+            outcome_finalized = self._finalize_durable_placement_attempt(
+                order,
+                placement_client_order_id=attempt_coid,
+                outcome=classification.outcome,
+                exchange_order_id=classification.exchange_order_id,
+                failure_reason=classification.failure_reason,
+            )
+            if not outcome_finalized:
+                journal_finalization_failed = True
+                break
+
             next_coid = str(uuid.uuid4())
             self.log_callback("info", {
                 "event": "stealth_order_post_only_retry",
@@ -6487,7 +6788,7 @@ class StealthOrderManager:
             attempt_price = next_price
             attempt_coid = next_coid
 
-        if admission_blocked:
+        if admission_blocked or journal_finalization_failed:
             return None
 
         if classification is None or not classification.accepted:
@@ -6513,6 +6814,7 @@ class StealthOrderManager:
                 })
             self._record_terminal_placement_failure(
                 order,
+                attempt_id=attempt_intent.attempt_id,
                 placement_client_order_id=client_order_id,
                 exchange_order_id=(
                     classification.exchange_order_id
@@ -6617,6 +6919,48 @@ class StealthOrderManager:
             anchor_repricing_state=next_anchor_state,
             last_placement_at=accepted_at,
         )
+        accepted_order = deepcopy(order)
+        accepted_order["revealed_orders"] = [
+            *order["revealed_orders"],
+            reveal_event,
+        ]
+        accepted_order["revealed_size"] = next_revealed_size
+        accepted_order["remaining_size"] = max(next_remaining_size, 0)
+        accepted_order["visibility_score"] = next_visibility_score
+        accepted_order["status"] = next_status.value
+        accepted_order["failure_reason"] = None
+        accepted_order["updated_at"] = accepted_at
+        accepted_order["last_placement_at"] = accepted_at
+        accepted_order["anchor_repricing_state_json"] = next_anchor_state
+        accepted_transition = self._build_lifecycle_transition(
+            order=accepted_order,
+            event=StealthLifecycleEvent.REVEAL_SUCCEEDED,
+            status_from=StealthOrderStatus(str(order["status"])),
+            status_to=next_status,
+            event_id=stealth_placement_lifecycle_event_id(
+                attempt_intent.attempt_id,
+                StealthLifecycleEvent.REVEAL_SUCCEEDED,
+            ),
+            placement_client_order_id=placed_order_id,
+            exchange_order_id=exchange_order_id,
+            occurred_at=accepted_at,
+            extra={
+                "size": slice_size,
+                "configured_limit_price": reveal_plan.configured_limit_price,
+                "submitted_limit_price": actual_submitted_price,
+                "reveal_pricing_policy": reveal_plan.reveal_pricing_policy,
+                "reveal_price_source": (
+                    "post_only_retry"
+                    if post_only_retried
+                    else reveal_plan.reveal_price_source
+                ),
+                "post_only_retry_attempts": len(post_only_attempts),
+                **self._lifecycle_market_evidence(
+                    market_data,
+                    event_time=accepted_at,
+                ),
+            },
+        )
         accepted_identity_persisted = self._finalize_durable_placement_attempt(
             order,
             placement_client_order_id=placed_order_id,
@@ -6624,6 +6968,7 @@ class StealthOrderManager:
             exchange_order_id=exchange_order_id,
             failure_reason=None,
             accepted_state=accepted_state,
+            transition=accepted_transition,
         )
         if not accepted_identity_persisted:
             get_runtime_controller().request_pause()
@@ -6708,27 +7053,6 @@ class StealthOrderManager:
             ),
             "post_only_retry_attempts": len(post_only_attempts),
         })
-        self._dispatch_lifecycle_event(
-            stealth_order_id=stealth_order_id,
-            event=StealthLifecycleEvent.REVEAL_SUCCEEDED,
-            order_data=order,
-            extra={
-                "placed_order_id": placed_order_id,
-                "exchange_order_id": exchange_order_id,
-                "size": slice_size,
-            },
-        )
-
-        # Persist updates without changing accepted placement truth.
-        self._run_accepted_local_finalization_step(
-            order,
-            placement_client_order_id=placed_order_id,
-            exchange_order_id=exchange_order_id,
-            stage="reveal.persist_stealth_order",
-            operation=lambda: self._update_stealth_order(order),
-            incomplete_message="stealth order database update did not complete",
-            reveal_event=reveal_event,
-        )
         self._run_accepted_local_finalization_step(
             order,
             placement_client_order_id=placed_order_id,
@@ -6764,6 +7088,11 @@ class StealthOrderManager:
             return False
 
         previous_order = deepcopy(order)
+        previous_status = StealthOrderStatus(str(order["status"]))
+        previous_executed_size = safe_float(
+            order.get("executed_size"),
+            default=0.0,
+        )
         
         revealed_orders = order.get("revealed_orders") or []
         reveal_event = None
@@ -6798,8 +7127,13 @@ class StealthOrderManager:
         )
         incoming_executed_size = safe_float(executed_size, default=0.0)
         order["executed_size"] = max(
-            safe_float(order.get("executed_size"), default=0.0),
+            previous_executed_size,
             incoming_executed_size,
+        )
+        execution_delta = max(
+            0.0,
+            safe_float(order["executed_size"], default=0.0)
+            - previous_executed_size,
         )
         order["updated_at"] = datetime.utcnow()
         anchor_state = self._normalize_anchor_repricing_state(order.get("anchor_repricing_state_json"))
@@ -6838,21 +7172,20 @@ class StealthOrderManager:
             )
 
         pending_rearm = anchor_state.get("pending_rearm")
+        execution_parent_commit: Optional[
+            Tuple[str, OrderStatus, OrderStatus]
+        ] = None
         if (
             order_status == StealthOrderStatus.EXECUTED.value
             and isinstance(pending_rearm, Mapping)
             and placed_order_id
             and pending_rearm.get("placement_client_order_id") == placed_order_id
         ):
-            if not self._persist_anchor_rearm_parent_statuses(
-                order,
+            execution_parent_commit = (
                 str(placed_order_id),
-                logical_status=OrderStatus.FILLED,
-                placement_status=OrderStatus.FILLED,
-            ):
-                order.clear()
-                order.update(previous_order)
-                return False
+                OrderStatus.FILLED,
+                OrderStatus.FILLED,
+            )
             anchor_state.pop("pending_rearm", None)
             if reveal_event is not None:
                 reveal_event["rearm_cancel_consumed"] = True
@@ -6886,8 +7219,72 @@ class StealthOrderManager:
             ),
         )
 
+        final_status = StealthOrderStatus(str(order["status"]))
+        lifecycle_extra = {
+            "size": execution_delta,
+            "cumulative_executed_size": order["executed_size"],
+            "placed_order_id": placed_order_id,
+            "exchange_order_id": exchange_order_id,
+            "failure_reason": order.get("failure_reason"),
+        }
+        transitions: List[StealthLifecycleTransition] = []
+        if execution_delta > 0:
+            fill_order = dict(order)
+            fill_order["status"] = previous_status.value
+            transitions.append(
+                self._build_lifecycle_transition(
+                    order=fill_order,
+                    event=StealthLifecycleEvent.FILL_RECEIVED,
+                    status_from=previous_status,
+                    status_to=previous_status,
+                    placement_client_order_id=placed_order_id,
+                    exchange_order_id=exchange_order_id,
+                    extra=lifecycle_extra,
+                )
+            )
+        if final_status is not previous_status:
+            terminal_event = {
+                StealthOrderStatus.EXECUTED: StealthLifecycleEvent.EXECUTED,
+                StealthOrderStatus.CANCELLED: StealthLifecycleEvent.CANCELLED,
+                StealthOrderStatus.ERROR: StealthLifecycleEvent.ERROR,
+            }.get(final_status)
+            if terminal_event is None:
+                order.clear()
+                order.update(previous_order)
+                get_runtime_controller().request_pause()
+                return False
+            transitions.append(
+                self._build_lifecycle_transition(
+                    order=order,
+                    event=terminal_event,
+                    status_from=previous_status,
+                    status_to=final_status,
+                    placement_client_order_id=placed_order_id,
+                    exchange_order_id=exchange_order_id,
+                    extra=lifecycle_extra,
+                )
+            )
         try:
-            persisted = self._update_stealth_order(order)
+            if execution_parent_commit is not None:
+                parent_id, placement_status, logical_status = (
+                    execution_parent_commit
+                )
+                persisted = self._commit_lifecycle_state(
+                    order,
+                    expected_status=previous_status,
+                    transitions=transitions,
+                    placement_client_order_id=parent_id,
+                    placement_status=placement_status,
+                    logical_status=logical_status,
+                )
+            elif transitions:
+                persisted = self._commit_lifecycle_state(
+                    order,
+                    expected_status=previous_status,
+                    transitions=transitions,
+                )
+            else:
+                persisted = self._update_stealth_order(order)
         except Exception:
             persisted = False
         if persisted is False:
@@ -6910,44 +7307,6 @@ class StealthOrderManager:
             self._notify_schedule_invalidated(stealth_order_id)
             return False
 
-        if order_status == StealthOrderStatus.EXECUTED.value:
-            fill_received_order = dict(order)
-            fill_received_order["status"] = previous_order.get(
-                "status",
-                StealthOrderStatus.REVEALED.value,
-            )
-            self._dispatch_lifecycle_event(
-                stealth_order_id=stealth_order_id,
-                event=StealthLifecycleEvent.FILL_RECEIVED,
-                order_data=fill_received_order,
-                extra={
-                    "size": incoming_executed_size,
-                    "placed_order_id": placed_order_id,
-                    "exchange_order_id": exchange_order_id,
-                    "status": StealthOrderStatus.REVEALED.value,
-                },
-            )
-            self._dispatch_lifecycle_event(
-                stealth_order_id=stealth_order_id,
-                event=StealthLifecycleEvent.EXECUTED,
-                order_data=order,
-                extra={
-                    "size": incoming_executed_size,
-                    "placed_order_id": placed_order_id,
-                    "exchange_order_id": exchange_order_id,
-                },
-            )
-        elif order_status == StealthOrderStatus.CANCELLED.value:
-            self._dispatch_lifecycle_event(
-                stealth_order_id=stealth_order_id,
-                event=StealthLifecycleEvent.CANCELLED,
-                order_data=order,
-                extra={
-                    "size": incoming_executed_size,
-                    "placed_order_id": placed_order_id,
-                    "exchange_order_id": exchange_order_id,
-                },
-            )
         self._notify_schedule_invalidated(stealth_order_id)
         if stale_filled_placement:
             get_runtime_controller().request_pause()
@@ -6988,6 +7347,7 @@ class StealthOrderManager:
         order = self._get_stealth_order(stealth_order_id)
         if not order:
             return False
+        previous_status = StealthOrderStatus(str(order["status"]))
         anchor_state = self._normalize_anchor_repricing_state(
             order.get("anchor_repricing_state_json")
         )
@@ -7061,8 +7421,44 @@ class StealthOrderManager:
         order["notes"] = f"{order.get('notes') or ''}\nCancelled: {reason}"
         if not identity_is_safe:
             order["failure_reason"] = "Automation stopped; live cancellation identity requires reconciliation"
+        transitions: Tuple[StealthLifecycleTransition, ...] = ()
+        if (
+            previous_status is not StealthOrderStatus.CANCELLED
+            and order.get("status") == StealthOrderStatus.CANCELLED.value
+        ):
+            active_placement_id = anchor_state.get(
+                "active_placement_client_order_id"
+            )
+            active_exchange_order_id = anchor_state.get(
+                "active_exchange_order_id"
+            )
+            transitions = (
+                self._build_lifecycle_transition(
+                    order=order,
+                    event=StealthLifecycleEvent.CANCELLED,
+                    status_from=previous_status,
+                    status_to=StealthOrderStatus.CANCELLED,
+                    placement_client_order_id=active_placement_id,
+                    exchange_order_id=active_exchange_order_id,
+                    occurred_at=now,
+                    extra={
+                        "size": 0.0,
+                        "reason": reason,
+                        "operator_cancel": True,
+                        "exchange_withdrawal_pending": has_live_exposure,
+                        "failure_reason": order.get("failure_reason"),
+                    },
+                ),
+            )
         try:
-            cancellation_persisted = self._update_stealth_order(order)
+            if transitions:
+                cancellation_persisted = self._commit_lifecycle_state(
+                    order,
+                    expected_status=previous_status,
+                    transitions=transitions,
+                )
+            else:
+                cancellation_persisted = self._update_stealth_order(order)
         except Exception:
             cancellation_persisted = False
         if not cancellation_persisted:
@@ -7961,17 +8357,63 @@ class StealthOrderManager:
     
     # Database operations
 
+    def _recover_hydrated_condition_state(
+        self,
+        order: Dict[str, Any],
+    ) -> None:
+        """Preserve committed triggers and durably restart interrupted holds."""
+
+        persisted_status = StealthOrderStatus(str(order["status"]))
+        if persisted_status is not StealthOrderStatus.PENDING:
+            return
+        previous_order = deepcopy(order)
+        order["status"] = StealthOrderStatus.HIDDEN.value
+        order["condition_first_met_at"] = None
+        order["condition_confirmed_at"] = None
+        transition = self._build_lifecycle_transition(
+            order=order,
+            event=StealthLifecycleEvent.CONDITION_RESET,
+            status_from=StealthOrderStatus.PENDING,
+            status_to=StealthOrderStatus.HIDDEN,
+            extra={
+                "reason": (
+                    "Restart reset an interrupted continuous-hold interval"
+                ),
+                "restart_recovery": True,
+            },
+        )
+        try:
+            persisted = self._commit_lifecycle_state(
+                order,
+                expected_status=StealthOrderStatus.PENDING,
+                transitions=(transition,),
+            )
+        except Exception as error:
+            order.clear()
+            order.update(previous_order)
+            get_runtime_controller().request_pause()
+            raise StealthOrderPersistenceError(
+                "Interrupted PENDING hold could not be reset during hydration"
+            ) from error
+        if not persisted:
+            order.clear()
+            order.update(previous_order)
+            get_runtime_controller().request_pause()
+            raise StealthOrderPersistenceError(
+                "Interrupted PENDING hold reset did not complete"
+            )
+
     def _validate_local_price_read_only(
         self,
         order: Dict[str, Any],
     ) -> bool:
-        """Validate a stored limit price without repairing persistent state.
+        """Validate a stored limit price without rewriting price intent.
 
-        A restart must not silently rewrite historical/local intent. A known
-        invalid price makes a not-yet-placed order ERROR. Missing metadata
-        cannot prove invalidity, so validation remains pending and placement
-        is deferred. Already-live and historical terminal orders retain their
-        ownership/status and carry a diagnostic instead of being reclassified.
+        A known-invalid placeable order is atomically contained as ERROR with
+        durable lifecycle evidence. Missing metadata cannot prove invalidity,
+        so validation remains pending and placement is deferred. Already-live
+        and historical terminal orders retain their ownership/status and carry
+        a diagnostic instead of being reclassified.
         """
         product_id = str(order.get("product_id") or "")
         metadata = self._get_product_metadata(product_id)
@@ -8014,12 +8456,12 @@ class StealthOrderManager:
             reason = (
                 f"stored limit_price {result.requested_price} is off the "
                 f"{result.increment} tick grid; canonical value would be "
-                f"{result.effective_price}. Database row was not modified."
+                f"{result.effective_price}. Stored price was not rewritten."
             )
         else:
             reason = (
                 f"stored limit_price could not be validated: {result.reason}. "
-                f"Database row was not modified."
+                f"Stored price was not rewritten."
             )
         order.pop("_price_validation_pending", None)
         order["price_validation_error"] = reason[:512]
@@ -8030,8 +8472,40 @@ class StealthOrderManager:
         }
         previous_status = order.get("status")
         if previous_status in placeable_statuses:
+            previous_order = deepcopy(order)
             order["status"] = StealthOrderStatus.ERROR.value
             order["failure_reason"] = reason[:512]
+            transition = self._build_lifecycle_transition(
+                order=order,
+                event=StealthLifecycleEvent.ERROR,
+                status_from=StealthOrderStatus(str(previous_status)),
+                status_to=StealthOrderStatus.ERROR,
+                extra={
+                    "failure_reason": reason[:512],
+                    "error_category": "invalid_persisted_limit_price",
+                    "stored_limit_price": order.get("limit_price"),
+                },
+            )
+            try:
+                persisted = self._commit_lifecycle_state(
+                    order,
+                    expected_status=StealthOrderStatus(str(previous_status)),
+                    transitions=(transition,),
+                )
+            except Exception as persistence_error:
+                order.clear()
+                order.update(previous_order)
+                get_runtime_controller().request_pause()
+                raise StealthOrderPersistenceError(
+                    "Invalid stealth price containment could not be persisted"
+                ) from persistence_error
+            if not persisted:
+                order.clear()
+                order.update(previous_order)
+                get_runtime_controller().request_pause()
+                raise StealthOrderPersistenceError(
+                    "Invalid stealth price containment did not complete"
+                )
         self.log_callback("error", {
             "event": "stealth_order_hydration_price_invalid",
             "stealth_order_id": order.get("stealth_order_id"),
@@ -8041,7 +8515,7 @@ class StealthOrderManager:
             "failure_reason": reason,
             "previous_status": previous_status,
             "status_after_validation": order.get("status"),
-            "database_modified": False,
+            "database_modified": previous_status in placeable_statuses,
         })
         return False
 
@@ -8257,6 +8731,7 @@ class StealthOrderManager:
                     'failure_reason': row.get('failure_reason'),
                     '_persisted_limit_price': float(row['limit_price']),
                 }
+                self._recover_hydrated_condition_state(order_data)
                 self._validate_local_price_read_only(order_data)
                 self._restore_hydrated_placement_index(order_data)
                 return order_data
@@ -8273,15 +8748,18 @@ class StealthOrderManager:
         to ensure UI displays the complete history and current state of stealth orders.
         
         Status handling on restart:
-        - HIDDEN, PENDING, TRIGGERED: Reset to HIDDEN for fresh condition evaluation
+        - HIDDEN: Keep as-is for condition evaluation
+        - PENDING: Durably reset to HIDDEN because hold continuity was interrupted
+        - TRIGGERED: Preserve the committed reveal decision
         - REVEALED: Keep as-is (in-flight orders may complete)
         - EXECUTED: Keep as-is (historical record for UI display)
         - CANCELLED: Keep as-is (historical record for UI display)
         - ERROR: Keep as-is (terminal operator-visible placement failure)
 
         Existing stored prices are validated read-only. An off-grid or
-        otherwise invalid row is loaded as in-memory ERROR and is never
-        rewritten during hydration.
+        otherwise invalid placeable row is durably contained as ERROR; live
+        and historical terminal rows retain their status with a diagnostic.
+        Hydration never rewrites the stored price.
         
         Returns:
             Number of orders loaded
@@ -8308,17 +8786,6 @@ class StealthOrderManager:
                         reveal_condition=reveal_condition_json,
                     )
                     
-                    preserved_statuses = {
-                        StealthOrderStatus.REVEALED.value,
-                        StealthOrderStatus.EXECUTED.value,
-                        StealthOrderStatus.CANCELLED.value,
-                        StealthOrderStatus.ERROR.value,
-                    }
-                    reset_statuses = {
-                        StealthOrderStatus.HIDDEN.value,
-                        StealthOrderStatus.PENDING.value,
-                        StealthOrderStatus.TRIGGERED.value,
-                    }
                     order_data = {
                         'stealth_order_id': stealth_order_id,
                         'product_id': row['product_id'],
@@ -8328,11 +8795,7 @@ class StealthOrderManager:
                         'remaining_size': float(row.get('remaining_size', 0)),
                         'executed_size': float(row.get('executed_size', 0)),
                         'limit_price': float(row['limit_price']),
-                        'status': (
-                            db_status
-                            if db_status in preserved_statuses
-                            else StealthOrderStatus.HIDDEN.value
-                        ),
+                        'status': db_status,
                         'reveal_condition_type': condition_type,
                         'reveal_condition_json': reveal_condition_json,
                         'reveal_pricing_policy': reveal_pricing_policy,
@@ -8350,14 +8813,15 @@ class StealthOrderManager:
                         'updated_at': row.get('updated_at'),
                         'visibility_score': float(row.get('visibility_score', 0.0)),
                         'last_placement_at': row.get('last_placement_at'),
-                        'condition_first_met_at': None if db_status in reset_statuses else condition_first_met,
-                        'condition_confirmed_at': None if db_status in reset_statuses else condition_confirmed,
+                        'condition_first_met_at': condition_first_met,
+                        'condition_confirmed_at': condition_confirmed,
                         'failure_reason': row.get('failure_reason'),
                         '_persisted_limit_price': float(row['limit_price']),
                         'revealed_count': 0,
                         'condition_monitoring_start': None,
                     }
                     
+                    self._recover_hydrated_condition_state(order_data)
                     self._validate_local_price_read_only(order_data)
                     with self._get_orders_cache_lock():
                         self.in_memory_orders[stealth_order_id] = order_data

@@ -7,7 +7,11 @@ from core.enums import (
     StealthOrderStatus,
     TerminalFollowUpDecision,
 )
-from core.models import TerminalFollowUpChildIntent, TerminalFollowUpOrigin
+from core.models import (
+    StealthLifecycleTransition,
+    TerminalFollowUpChildIntent,
+    TerminalFollowUpOrigin,
+)
 from database import order as order_db
 from database.execution_persistence import DatabaseOrderPersistenceAdapter
 
@@ -169,6 +173,7 @@ def test_adapter_routes_terminal_follow_up_operations_to_explicit_client() -> No
         root_client_order_id="11111111-2222-4333-8444-555555555555",
     )
     child = MagicMock(spec=TerminalFollowUpChildIntent)
+    transition = MagicMock(spec=StealthLifecycleTransition)
     existing_result = object()
     final_result = object()
     creation_result = object()
@@ -199,6 +204,7 @@ def test_adapter_routes_terminal_follow_up_operations_to_explicit_client() -> No
         assert adapter.commit_terminal_follow_up_creation(
             origin,
             child,
+            transition,
         ) is creation_result
 
     get_decision.assert_called_once_with(origin, db_client=db_client)
@@ -211,5 +217,6 @@ def test_adapter_routes_terminal_follow_up_operations_to_explicit_client() -> No
     commit_creation.assert_called_once_with(
         origin,
         child,
+        transition,
         db_client=db_client,
     )

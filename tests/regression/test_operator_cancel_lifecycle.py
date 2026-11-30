@@ -7,7 +7,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from core.enums import EngineState, StealthOrderStatus
+from core.enums import (
+    EngineState,
+    StealthLifecycleEvent,
+    StealthOrderStatus,
+)
 from core.runtime_controller import RuntimeController
 from core.stealth_order_manager import StealthOrderManager, resolve_stealth_chain_root
 from tests.regression.test_anchor_reprice_phantom_parent import _manager_for, _revealed_order
@@ -24,7 +28,6 @@ EXCHANGE_ID = "exchange-operator-cancel"
 def _manager_with_order(order):
     manager = _manager_for(order)
     manager._placed_order_index = {PLACEMENT_ID: order}
-    manager._update_stealth_order = MagicMock(return_value=True)
     manager._notify_schedule_invalidated = MagicMock()
     return manager
 
@@ -72,17 +75,27 @@ def _pending_rehide(order):
 def test_operator_cancel_persists_stop_and_recovery_intent_before_rest(cancel_case):
     order, manager, rest_client, _ = cancel_case
     operations = []
+    persistence = manager._stealth_order_persistence
+    atomic_commit = persistence.commit_stealth_order_state
 
-    def persist(current):
-        assert current["status"] == StealthOrderStatus.CANCELLED.value
-        state = current["anchor_repricing_state_json"]
-        datetime.fromisoformat(state["operator_cancel_requested_at"])
-        assert state["pending_rearm"]["return_to_hidden"] is False
-        assert state["pending_rearm"]["placement_client_order_id"] == PLACEMENT_ID
-        assert state["pending_rearm"]["exchange_order_id"] == EXCHANGE_ID
-        assert state["active_exchange_order_id"] == EXCHANGE_ID
+    def persist(state, *, expected_status, transitions):
+        assert expected_status is StealthOrderStatus.REVEALED
+        assert state.status is StealthOrderStatus.CANCELLED
+        anchor_state = state.anchor_repricing_state
+        datetime.fromisoformat(anchor_state["operator_cancel_requested_at"])
+        assert anchor_state["pending_rearm"]["return_to_hidden"] is False
+        assert anchor_state["pending_rearm"]["placement_client_order_id"] == PLACEMENT_ID
+        assert anchor_state["pending_rearm"]["exchange_order_id"] == EXCHANGE_ID
+        assert anchor_state["active_exchange_order_id"] == EXCHANGE_ID
+        assert [transition.event for transition in transitions] == [
+            StealthLifecycleEvent.CANCELLED
+        ]
         operations.append("persist")
-        return True
+        return atomic_commit(
+            state,
+            expected_status=expected_status,
+            transitions=transitions,
+        )
 
     def cancel(order_ids):
         assert operations == ["persist"]
@@ -90,7 +103,7 @@ def test_operator_cancel_persists_stop_and_recovery_intent_before_rest(cancel_ca
         operations.append("cancel")
         return [{"success": True, "order_id": EXCHANGE_ID}]
 
-    manager._update_stealth_order.side_effect = persist
+    persistence.commit_stealth_order_state = MagicMock(side_effect=persist)
     rest_client.cancel_orders.side_effect = cancel
 
     assert manager.cancel_stealth_order(SID) is True
@@ -108,10 +121,15 @@ def test_operator_cancel_persists_stop_and_recovery_intent_before_rest(cancel_ca
 def test_operator_cancel_failed_intent_write_rolls_back_without_rest(cancel_case, persistence_result):
     order, manager, rest_client, controller = cancel_case
     original = deepcopy(order)
+    persistence = manager._stealth_order_persistence
     if isinstance(persistence_result, Exception):
-        manager._update_stealth_order.side_effect = persistence_result
+        persistence.commit_stealth_order_state = MagicMock(
+            side_effect=persistence_result
+        )
     else:
-        manager._update_stealth_order.return_value = persistence_result
+        persistence.commit_stealth_order_state = MagicMock(
+            return_value=persistence_result
+        )
 
     assert manager.cancel_stealth_order(SID) is False
 
@@ -156,7 +174,9 @@ def test_operator_cancel_without_live_placement_is_local_only(cancel_case):
     assert order["status"] == StealthOrderStatus.CANCELLED.value
     assert order["anchor_repricing_state_json"]["operator_cancel_requested_at"]
     assert "pending_rearm" not in order["anchor_repricing_state_json"]
-    manager._update_stealth_order.assert_called_once()
+    persistence = manager._stealth_order_persistence
+    assert len(persistence.committed_stealth_states) == 1
+    assert persistence.lifecycle_transitions[-1].event is StealthLifecycleEvent.CANCELLED
     manager._notify_schedule_invalidated.assert_called_with(SID)
     rest_client.cancel_orders.assert_not_called()
     assert resolve_stealth_chain_root(order) == ROOT_ID
@@ -188,7 +208,9 @@ def test_incomplete_live_identity_stops_automation_without_discarding_exposure(c
     assert order["revealed_orders"][0] == original_event
     assert order["failure_reason"]
     assert controller.state is EngineState.PAUSED
-    manager._update_stealth_order.assert_called_once()
+    persistence = manager._stealth_order_persistence
+    assert len(persistence.committed_stealth_states) == 1
+    assert persistence.lifecycle_transitions[-1].event is StealthLifecycleEvent.CANCELLED
     rest_client.cancel_orders.assert_not_called()
 
 
@@ -200,7 +222,8 @@ def test_repeated_pending_operator_cancel_is_idempotent_and_recovery_owns_retry(
     assert manager.cancel_stealth_order(SID) is True
 
     assert order == stopped
-    manager._update_stealth_order.assert_called_once()
+    persistence = manager._stealth_order_persistence
+    assert len(persistence.committed_stealth_states) == 1
     rest_client.cancel_orders.assert_called_once_with(order_ids=[EXCHANGE_ID])
 
 
@@ -221,7 +244,9 @@ def test_operator_cancel_rejects_one_placement_that_cannot_cover_exposure(cancel
     assert state["active_exchange_order_id"] == EXCHANGE_ID
     assert "pending_rearm" not in state
     assert controller.state is EngineState.PAUSED
-    manager._update_stealth_order.assert_called_once()
+    persistence = manager._stealth_order_persistence
+    assert len(persistence.committed_stealth_states) == 1
+    assert persistence.lifecycle_transitions[-1].event is StealthLifecycleEvent.CANCELLED
     rest_client.cancel_orders.assert_not_called()
 
 
@@ -246,7 +271,8 @@ def test_failed_operator_supersession_preserves_previous_rehide_intent(cancel_ca
     order, manager, rest_client, controller = cancel_case
     _pending_rehide(order)
     original = deepcopy(order)
-    manager._update_stealth_order.return_value = False
+    persistence = manager._stealth_order_persistence
+    persistence.commit_stealth_order_state = MagicMock(return_value=False)
 
     assert manager.cancel_stealth_order(SID) is False
 
@@ -272,11 +298,12 @@ def test_operator_cancel_ack_and_duplicate_are_consumed_without_reentry(cancel_c
     assert state["active_exchange_order_id"] is None
     assert state["operator_cancel_requested_at"]
     assert order["remaining_size"] == order["revealed_size"] == 0.0
-    persisted_calls = manager._update_stealth_order.call_count
+    persistence = manager._stealth_order_persistence
+    persisted_calls = len(persistence.committed_stealth_states)
     assert manager.consume_anchor_rearm_cancellation(
         PLACEMENT_ID, exchange_order_id=EXCHANGE_ID
     ) is StealthOrderStatus.CANCELLED
-    assert manager._update_stealth_order.call_count == persisted_calls
+    assert len(persistence.committed_stealth_states) == persisted_calls
     rest_client.cancel_orders.assert_called_once()
     rest_client.place_limit_order.assert_not_called()
 
@@ -362,6 +389,8 @@ def test_operator_stop_recognizes_durable_and_legacy_intent_shapes():
 def test_unmarked_exchange_cancel_keeps_ordinary_routing(cancel_case):
     order, manager, rest_client, _ = cancel_case
     original = deepcopy(order)
+    persistence = manager._stealth_order_persistence
+    committed_states = len(persistence.committed_stealth_states)
 
     assert manager.is_operator_cancel_requested(order) is False
     assert manager.consume_anchor_rearm_cancellation(
@@ -369,5 +398,5 @@ def test_unmarked_exchange_cancel_keeps_ordinary_routing(cancel_case):
     ) is None
 
     assert order == original
-    manager._update_stealth_order.assert_not_called()
+    assert len(persistence.committed_stealth_states) == committed_states
     rest_client.cancel_orders.assert_not_called()

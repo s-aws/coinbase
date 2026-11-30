@@ -12,7 +12,7 @@ an explicit user request.
 | [test_exceptions.py](test_exceptions.py) | 33 | Comprehensive tests for custom exception system. |
 | [test_lot_tracking_integration.py](test_lot_tracking_integration.py) | 5 | Integration tests for exact-ledger lot-based profit-aware execution. |
 
-## tests/unit (46 files)
+## tests/unit (45 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -24,7 +24,7 @@ an explicit user request.
 | [test_condition_evaluators.py](unit/test_condition_evaluators.py) | 22 | Unit tests for condition evaluators. |
 | [test_cross_venue_aggregator.py](unit/test_cross_venue_aggregator.py) | 14 | Unit tests for market_intel.cross_venue_aggregator. |
 | [test_cancelled_order_move_persistence.py](unit/test_cancelled_order_move_persistence.py) | 4 | Contract tests for cancelled-parent move persistence composition. |
-| [test_database.py](unit/test_database.py) | 21 | Unit tests for database operations and repositories. |
+| [test_database.py](unit/test_database.py) | 18 | Unit tests for database operations and repositories. |
 | [test_fee_regime_adaptation.py](unit/test_fee_regime_adaptation.py) | 7 | Unit tests for adaptive fee and target-movement regime integration. |
 | [test_fee_diagnostic_tools.py](unit/test_fee_diagnostic_tools.py) | 10 | Authenticated read-only fee diagnostic contracts. |
 | [test_fill_ledger_persistence_adapter.py](unit/test_fill_ledger_persistence_adapter.py) | 4 | Contracts for authoritative fill-ledger reads on the concrete persistence adapter. |
@@ -35,13 +35,12 @@ an explicit user request.
 | [test_models.py](unit/test_models.py) | 19 | Unit tests for data models and state management. |
 | [test_order_calculator.py](unit/test_order_calculator.py) | 19 | Unit tests for OrderCalculator business logic. |
 | [test_order_engine_ticker_ingress.py](unit/test_order_engine_ticker_ingress.py) | 9 | Focused contracts for the public component's bounded ticker-ingress lane. |
-| [test_order_event_stream.py](unit/test_order_event_stream.py) | 11 | Focused tests for exact-fill and stealth lifecycle event-stream auditing. |
-| [test_order_event_stream_persistence_adapter.py](unit/test_order_event_stream_persistence_adapter.py) | 4 | Contracts for event-stream operations on the execution persistence adapter. |
+| [test_order_event_stream.py](unit/test_order_event_stream.py) | 7 | Focused tests for exact-fill, placement, and status event-stream auditing. |
+| [test_order_event_stream_persistence_adapter.py](unit/test_order_event_stream_persistence_adapter.py) | 3 | Contracts for event-stream operations on the execution persistence adapter. |
 | [test_order_helpers.py](unit/test_order_helpers.py) | 21 | Test the resolve_order_size and resolve_order_side helper functions. |
 | [test_order_id_and_followup_rules.py](unit/test_order_id_and_followup_rules.py) | 3 | Unit tests for order ID contracts and stealth follow-up invariants. |
-| [test_stealth_lifecycle_hooks.py](unit/test_stealth_lifecycle_hooks.py) | 6 | Contracts for the retained best-effort stealth lifecycle audit registry. |
 | [test_stealth_lifecycle_delivery.py](unit/test_stealth_lifecycle_delivery.py) | 4 | Owned-worker delivery, quarantine isolation, startup probe, and exact-requeue contracts. |
-| [test_stealth_lifecycle_outbox.py](unit/test_stealth_lifecycle_outbox.py) | 7 | Versioned immutable transition-envelope, delivery-record, and cursor-owned outbox contracts. |
+| [test_stealth_lifecycle_outbox.py](unit/test_stealth_lifecycle_outbox.py) | 8 | Versioned immutable transition-envelope, complete event-time context, delivery-record, and cursor-owned outbox contracts. |
 | [test_order_moves.py](unit/test_order_moves.py) | 25 | Tests for the order move mechanism. |
 | [test_orderbook_v2.py](unit/test_orderbook_v2.py) | 56 | Unit tests for the v2 :mod:core.orderbook module. |
 | [test_parent_order_race_condition.py](unit/test_parent_order_race_condition.py) | 3 | Test for duplicate parent order insertion race condition fix. |
@@ -53,10 +52,10 @@ an explicit user request.
 | [test_span_parent_order_persistence_adapter.py](unit/test_span_parent_order_persistence_adapter.py) | 5 | Contracts for deterministic span parent-row persistence access. |
 | [test_stealth_condition_deadline_helpers.py](unit/test_stealth_condition_deadline_helpers.py) | 17 | Deterministic tests for production stealth-condition schedule helpers. |
 | [test_stealth_condition_transition_persistence.py](unit/test_stealth_condition_transition_persistence.py) | 3 | Fail-closed persistence contracts for stealth condition transitions. |
-| [test_stealth_continuous_hold_semantics.py](unit/test_stealth_continuous_hold_semantics.py) | 17 | Behavioral contracts for continuous price/spread reveal holds. |
+| [test_stealth_continuous_hold_semantics.py](unit/test_stealth_continuous_hold_semantics.py) | 18 | Behavioral contracts for continuous price/spread reveal holds. |
 | [test_stealth_event_deadline_scheduler.py](unit/test_stealth_event_deadline_scheduler.py) | 21 | Focused tests for the manager/DB/REST-independent scheduler primitive. |
 | [test_stealth_hydration_completion.py](unit/test_stealth_hydration_completion.py) | 3 | Startup must distinguish an empty stealth table from failed hydration. |
-| [test_stealth_order_bridge_scheduler_contract.py](unit/test_stealth_order_bridge_scheduler_contract.py) | 76 | Focused contract tests for the event-driven stealth-order bridge. |
+| [test_stealth_order_bridge_scheduler_contract.py](unit/test_stealth_order_bridge_scheduler_contract.py) | 79 | Focused contract tests for the event-driven stealth-order bridge. |
 | [test_stealth_order_load_all_statuses.py](unit/test_stealth_order_load_all_statuses.py) | 4 | Test for verifying EXECUTED orders are loaded after engine restart. |
 | [test_stealth_order_manager.py](unit/test_stealth_order_manager.py) | 25 | Unit tests for StealthOrderManager. |
 | [test_stealth_order_persistence_adapter.py](unit/test_stealth_order_persistence_adapter.py) | 5 | Contracts for the stealth manager's typed persistence capabilities. |
@@ -91,10 +90,10 @@ an explicit user request.
 | [test_dashboard_move_revealed_handler.py](regression/test_dashboard_move_revealed_handler.py) | 6 | Regression tests for the move_revealed_stealth_order dashboard |
 | [test_dashboard_rehide.py](regression/test_dashboard_rehide.py) | 6 | Manual Rehide uses the bridge and reports intent, never inferred exchange truth. |
 | [test_dashboard_startup_admission.py](regression/test_dashboard_startup_admission.py) | 9 | Dashboard admission remains fail-closed through runtime startup. |
-| [test_database_schema_bootstrap.py](regression/test_database_schema_bootstrap.py) | 14 | Complete schema provisioning plus guarded fresh-runtime deployment validation. |
+| [test_database_schema_bootstrap.py](regression/test_database_schema_bootstrap.py) | 19 | Complete schema provisioning, atomic lifecycle transactions/projection, and guarded fresh-runtime deployment validation. |
 | [test_db_cursor_thread_safety.py](regression/test_db_cursor_thread_safety.py) | 2 | Regression: PostgresDB.get_cursor() must serialize cursor access across threads. |
 | [test_deployment_automation.py](regression/test_deployment_automation.py) | 6 | Release/deployment composition, exclusions, and stable paused-health contracts. |
-| [test_execution_core_contract.py](regression/test_execution_core_contract.py) | 12 | Contract and composition coverage for the transport-neutral execution boundary. |
+| [test_execution_core_contract.py](regression/test_execution_core_contract.py) | 19 | Contract and composition coverage for the transport-neutral execution boundary. |
 | [test_exception_kwargs_signature.py](regression/test_exception_kwargs_signature.py) | 11 | Regression: every exception class accepts the kwargs that real call sites use. |
 | [test_fee_manager_lifecycle.py](regression/test_fee_manager_lifecycle.py) | 5 | Fee refresh publication remains stop-dominant during engine startup. |
 | [test_fee_multiplier_by_product_type.py](regression/test_fee_multiplier_by_product_type.py) | 6 | Regression: fee schedule and cushion must both be product-type aware. |
@@ -158,7 +157,7 @@ an explicit user request.
 | [test_stealth_order_span.py](regression/test_stealth_order_span.py) | 10 | Canonical planning, resumable bridge coordination, and dashboard span result contracts. |
 | [test_stealth_move_revealed.py](regression/test_stealth_move_revealed.py) | 24 | Regression test pinning the v1 contract for "move REVEALED stealth order". |
 | [test_stealth_order_visibility_ui.py](regression/test_stealth_order_visibility_ui.py) | 5 | Regression contracts for actionable stealth-order visibility and labels. |
-| [test_stealth_placement_truth.py](regression/test_stealth_placement_truth.py) | 31 | Regression coverage for canonical stealth placement truth. |
+| [test_stealth_placement_truth.py](regression/test_stealth_placement_truth.py) | 38 | Regression coverage for canonical stealth placement, lifecycle, and hydration truth. |
 | [test_stealth_placement_recovery.py](regression/test_stealth_placement_recovery.py) | 8 | Stage 9.2A startup placement-attempt recovery contracts. |
 | [test_stealth_price_hold_ui.py](regression/test_stealth_price_hold_ui.py) | 2 | Regression contracts for configurable zero-second price-condition holds. |
 | [test_tranche_iceberg_pacing.py](regression/test_tranche_iceberg_pacing.py) | 9 | Regression: tranche stealth orders must not burst-post slices. |

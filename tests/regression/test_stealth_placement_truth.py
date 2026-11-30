@@ -7,6 +7,7 @@ to consume reveal size or create accepted-placement state.
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -98,8 +99,9 @@ def _manager_for_reveal(product_id: str, response_or_exception, monkeypatch):
     sid, order = _triggered_order(product_id)
     manager.in_memory_orders[sid] = order
     post_calls = []
-    lifecycle = []
-    parent_statuses = []
+    persistence = manager._stealth_order_persistence
+    lifecycle = persistence.lifecycle_transitions
+    parent_statuses = persistence.placement_parent_statuses
 
     manager.order_placement_hooks = SimpleNamespace(
         call_pre_submission_hooks=lambda payload: None,
@@ -118,18 +120,6 @@ def _manager_for_reveal(product_id: str, response_or_exception, monkeypatch):
         0.0,
         "P",
         "test",
-    )
-    manager._dispatch_lifecycle_event = (
-        lambda stealth_order_id, event, order_data, extra=None: lifecycle.append(
-            (event, dict(extra or {}), order_data.get("status"))
-        )
-    )
-    monkeypatch.setattr(
-        manager._stealth_parent_persistence,
-        "update_order_parent_status",
-        lambda client_order_id, status: parent_statuses.append(
-            (client_order_id, status)
-        ),
     )
     monkeypatch.setattr(
         manager._stealth_parent_persistence,
@@ -159,7 +149,6 @@ def test_create_normalizes_before_every_local_write(
         "insert_order_parent",
         lambda **kwargs: parent_rows.append(dict(kwargs)) or 1,
     )
-    manager._dispatch_lifecycle_event = lambda *args, **kwargs: None
     condition = {
         "type": "price",
         "direction": "below",
@@ -250,7 +239,9 @@ def test_creation_activation_failure_marks_new_parent_failed_and_inactive(
     stealth_order_id = "cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa"
     manager = _manager()
     manager._save_stealth_order_to_db = lambda order: True
-    manager._update_stealth_order = lambda order: False
+    manager._stealth_order_persistence.commit_stealth_order_state = (
+        lambda *_args, **_kwargs: False
+    )
     parent_statuses = []
     monkeypatch.setattr(
         manager._stealth_parent_persistence,
@@ -365,7 +356,7 @@ def test_unaccepted_reveal_becomes_error_without_success_side_effects(
     assert sid not in manager._placed_order_index
     assert post_calls == []
     assert parent_statuses[-1] == (sid, OrderStatus.FAILED.value)
-    assert lifecycle[-1][0] is StealthLifecycleEvent.REVEAL_FAILED
+    assert lifecycle[-1].event is StealthLifecycleEvent.REVEAL_FAILED
     assert sid not in manager._get_active_stealth_orders()
     should_reveal, reason = manager.should_trigger_reveal(sid)
     assert should_reveal is False
@@ -401,8 +392,8 @@ def test_explicit_acceptance_consumes_size_and_indexes_order(
     assert manager._placed_order_index[sid] is order
     assert len(post_calls) == 1
     assert parent_statuses == []
-    assert lifecycle[-1][0] is StealthLifecycleEvent.REVEAL_SUCCEEDED
-    assert lifecycle[-1][2] == StealthOrderStatus.REVEALED.value
+    assert lifecycle[-1].event is StealthLifecycleEvent.REVEAL_SUCCEEDED
+    assert lifecycle[-1].status_to is StealthOrderStatus.REVEALED
 
 
 @pytest.mark.regression
@@ -459,7 +450,7 @@ def test_post_only_ladder_uses_one_flat_child_row_per_attempt(
     assert parent_statuses == [(attempt_ids[0], OrderStatus.FAILED.value)]
     assert manager._placed_order_index[attempt_ids[-1]] is order
     assert len(post_calls) == 1
-    assert lifecycle[-1][0] is StealthLifecycleEvent.REVEAL_SUCCEEDED
+    assert lifecycle[-1].event is StealthLifecycleEvent.REVEAL_SUCCEEDED
 
 
 @pytest.mark.regression
@@ -570,9 +561,9 @@ def test_post_only_retry_price_is_revalidated_before_parent_or_rest_write(
     assert order["status"] == StealthOrderStatus.ERROR.value
     assert order["revealed_size"] == 0.0
     assert post_calls == []
-    assert lifecycle[-1][0] is StealthLifecycleEvent.REVEAL_FAILED
+    assert lifecycle[-1].event is StealthLifecycleEvent.REVEAL_FAILED
     assert "post-only retry blocked by profitability" in (
-        lifecycle[-1][1]["failure_reason"]
+        lifecycle[-1].context["failure_reason"]
     )
 
 
@@ -714,8 +705,8 @@ def test_hook_post_only_mutation_is_revalidated_before_local_or_rest_write(
     assert order["revealed_size"] == 0.0
     assert post_calls == []
     assert parent_statuses == []
-    assert lifecycle[-1][0] is StealthLifecycleEvent.PLACEMENT_BLOCKED
-    assert lifecycle[-1][1]["validation_stage"] == "post_hook"
+    assert lifecycle[-1].event is StealthLifecycleEvent.PLACEMENT_BLOCKED
+    assert lifecycle[-1].context["validation_stage"] == "post_hook"
 
 
 @pytest.mark.regression
@@ -792,8 +783,8 @@ def test_invalid_hook_price_is_retriable_pre_rest_block(
     assert order["remaining_size"] == 5.0
     assert post_calls == []
     assert parent_statuses == []
-    assert lifecycle[-1][0] is StealthLifecycleEvent.PLACEMENT_BLOCKED
-    assert lifecycle[-1][1]["block_category"] == "invalid_submission_price"
+    assert lifecycle[-1].event is StealthLifecycleEvent.PLACEMENT_BLOCKED
+    assert lifecycle[-1].context["block_category"] == "invalid_submission_price"
 
 
 @pytest.mark.regression
@@ -869,7 +860,7 @@ def test_post_hook_failure_does_not_downgrade_accepted_order(
     event = order["revealed_orders"][-1]
     assert event["placement_success"] is True
     assert "reveal.post_submission_hook: audit down" in event["placement_error"]
-    assert lifecycle[-1][0] is StealthLifecycleEvent.REVEAL_SUCCEEDED
+    assert lifecycle[-1].event is StealthLifecycleEvent.REVEAL_SUCCEEDED
 
 
 @pytest.mark.regression
@@ -912,7 +903,7 @@ def test_real_post_hook_registry_surfaces_errors_without_stopping_later_hooks(
     assert order["status"] == StealthOrderStatus.REVEALED.value
     assert order["revealed_orders"][-1]["placement_success"] is True
     assert "event publisher down" in order["revealed_orders"][-1]["placement_error"]
-    assert lifecycle[-1][0] is StealthLifecycleEvent.REVEAL_SUCCEEDED
+    assert lifecycle[-1].event is StealthLifecycleEvent.REVEAL_SUCCEEDED
 
 
 @pytest.mark.regression
@@ -936,7 +927,6 @@ def test_local_persistence_failure_does_not_downgrade_or_unindex_acceptance(
     )
     logs = []
     manager.log_callback = lambda level, payload: logs.append((level, payload))
-    manager._update_stealth_order = lambda _order: False
     manager._record_reveal_event = lambda _order, _event: False
 
     result = manager.reveal_order_slice(sid)
@@ -953,8 +943,8 @@ def test_local_persistence_failure_does_not_downgrade_or_unindex_acceptance(
         payload.get("event") == "stealth_order_slice_local_finalization_error"
         for _, payload in logs
         if isinstance(payload, dict)
-    ) == 2
-    assert lifecycle[-1][0] is StealthLifecycleEvent.REVEAL_SUCCEEDED
+    ) == 1
+    assert lifecycle[-1].event is StealthLifecycleEvent.REVEAL_SUCCEEDED
 
 
 class _ReadOnlyDB:
@@ -1196,19 +1186,25 @@ def test_hydration_missing_follow_up_reveal_direction_fails_safe(
 
 
 @pytest.mark.regression
-def test_hydration_flags_off_grid_price_without_database_write(five_tick_product):
-    db = _ReadOnlyDB([_stored_row(five_tick_product)])
-    manager = _manager(
-        persistence=DatabaseOrderPersistenceAdapter(db)
-    )
+def test_hydration_contains_off_grid_price_without_rewriting_it(
+    five_tick_product,
+):
+    persistence = inert_stealth_persistence()
+    persistence.list_stealth_orders = lambda: [
+        _stored_row(five_tick_product)
+    ]
+    manager = _manager(persistence=persistence)
 
     assert manager.load_all_active_orders_from_db() == 1
 
     loaded = manager.in_memory_orders["stored-sid"]
     assert loaded["limit_price"] == 77119.0
     assert loaded["status"] == StealthOrderStatus.ERROR.value
-    assert "Database row was not modified" in loaded["failure_reason"]
-    assert db.updates == []
+    assert "Stored price was not rewritten" in loaded["failure_reason"]
+    assert persistence.committed_stealth_states[-1].limit_price == 77119.0
+    assert persistence.lifecycle_transitions[-1].event is (
+        StealthLifecycleEvent.ERROR
+    )
 
 
 @pytest.mark.regression
@@ -1236,6 +1232,56 @@ def test_hydration_preserves_persisted_error(five_tick_product):
         == "INVALID_PRICE_INCREMENT"
     )
     assert db.updates == []
+
+
+@pytest.mark.regression
+def test_hydration_durably_resets_interrupted_pending_hold(
+    five_tick_product,
+):
+    row = _stored_row(
+        five_tick_product,
+        price=77115.0,
+        status=StealthOrderStatus.PENDING.value,
+    )
+    row["condition_first_met_at"] = datetime.utcnow()
+    persistence = inert_stealth_persistence()
+    persistence.list_stealth_orders = lambda: [row]
+    manager = _manager(persistence=persistence)
+
+    assert manager.load_all_active_orders_from_db() == 1
+
+    loaded = manager.in_memory_orders["stored-sid"]
+    assert loaded["status"] == StealthOrderStatus.HIDDEN.value
+    assert loaded["condition_first_met_at"] is None
+    assert persistence.committed_stealth_states[-1].status is (
+        StealthOrderStatus.HIDDEN
+    )
+    assert persistence.lifecycle_transitions[-1].event is (
+        StealthLifecycleEvent.CONDITION_RESET
+    )
+
+
+@pytest.mark.regression
+def test_hydration_preserves_committed_trigger(
+    five_tick_product,
+):
+    row = _stored_row(
+        five_tick_product,
+        price=77115.0,
+        status=StealthOrderStatus.TRIGGERED.value,
+    )
+    row["condition_confirmed_at"] = datetime.utcnow()
+    persistence = inert_stealth_persistence()
+    persistence.list_stealth_orders = lambda: [row]
+    manager = _manager(persistence=persistence)
+
+    assert manager.load_all_active_orders_from_db() == 1
+
+    loaded = manager.in_memory_orders["stored-sid"]
+    assert loaded["status"] == StealthOrderStatus.TRIGGERED.value
+    assert loaded["condition_confirmed_at"] is not None
+    assert persistence.committed_stealth_states == []
+    assert persistence.lifecycle_transitions == []
 
 
 @pytest.mark.regression

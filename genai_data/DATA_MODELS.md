@@ -257,9 +257,11 @@ deployment.
 Database-backed order rows are the durable authority. Runtime manager caches
 are working execution state, while dashboard state, event-stream rows,
 lifecycle history/snapshots, and latest lifecycle markers are projections.
-Stealth lifecycle production remains synchronous and fail-soft, so those audit
-projections may still be incomplete. Stage 9.2D can durably dispatch an outbox
-row, but no runtime producer writes one until the Stage 9.2C atomic cutover.
+Stealth lifecycle producers commit canonical state and outbox evidence in one
+transaction. Lifecycle event-stream/history/eligible-snapshot projections are
+therefore durable and retryable but remain non-authoritative. Reveal history
+and non-lifecycle event-stream sources retain their separate best-effort or
+source-specific contracts.
 
 ### `order_parent`
 Stores strategy roots, linked logical children, and distinct exchange-placement
@@ -295,9 +297,12 @@ write leaves neither row.
 ### `stealth_placement_attempts`
 
 Non-cascading placement-attempt journal for reveal, post-only retry, and
-move-revealed submissions. A `PREPARED` row and its placement `order_parent`
-are committed atomically before REST. Accepted finalization atomically records
-the Coinbase `order_id`, execution identity, and accepted stealth state.
+move-revealed submissions. A `PREPARED` row, its placement `order_parent`, and
+`REVEAL_ATTEMPTED` outbox occurrence are committed atomically before REST.
+Accepted finalization atomically records the Coinbase `order_id`, execution
+identity, accepted stealth state, and `REVEAL_SUCCEEDED`. Final rejected or
+indeterminate placement evidence commits the attempt/parent failure,
+canonical `ERROR`, and `REVEAL_FAILED` together.
 `PREPARED`, `INDETERMINATE`, and `QUARANTINED` rows are inspected through fully
 paginated Coinbase List Orders history before stealth hydration. Guarded
 stealth cleanup retains this evidence; the full operator reset erases it.
@@ -317,14 +322,17 @@ Coinbase `order_id` evidence, enum-backed lifecycle event, explicit
 `status_from`/`status_to`, UTC occurrence time, bounded failure reason, and a
 JSON object context. An identity-backed `outbox_id` plus the
 `(client_order_id, outbox_id)` index provides deterministic per-logical-order
-delivery order. Contract version 2 adds generic `ERROR`; version 1 remains
-readable, but cannot carry that event.
+delivery order. Contract version 2 adds generic `ERROR`; version 3 requires the
+complete event-time product, side, status, quantity, price, condition, and
+market context used by delayed projection. Versions 1 and 2 remain readable;
+version 1 cannot carry `ERROR`.
 
 The table deliberately has no foreign key to canonical order rows, so guarded
 stealth cleanup cannot cascade away transition evidence. The internal insert
-helper accepts a caller-owned cursor and has no auto-committing public wrapper;
-future producers must write canonical state and the outbox row in one database
-transaction.
+helper accepts a caller-owned cursor and has no auto-committing public wrapper.
+Operation-specific producers lock and validate canonical state, write its
+complete mutable snapshot, and insert ordered transition rows through that
+same transaction.
 
 Mutable delivery metadata includes `delivery_status`, `attempt_count`,
 `next_attempt_at`, lease owner/expiry, bounded last error, delivery/quarantine
@@ -332,9 +340,9 @@ timestamps, and delivery update time. The dispatcher claims due or expired
 leases while blocking later rows in the same logical lane. Event stream,
 lifecycle history, eligible snapshot, latest marker, and `DELIVERED`
 acknowledgement commit atomically; failure rolls them all back before retry or
-quarantine metadata is written. Guarded cleanup blocks globally while any row
-is not delivered. There are currently no runtime producers or expected runtime
-rows; only the full operator reset erases the table.
+quarantine metadata is written. Version-3 delivery reads event-time context,
+not later canonical values. Guarded cleanup blocks globally while any row is
+not delivered; only the full operator reset erases the table.
 
 ### `terminal_follow_up_decisions`
 

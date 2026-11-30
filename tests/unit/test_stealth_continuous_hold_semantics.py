@@ -41,7 +41,6 @@ def _build_manager(condition_type: str, *, hold_seconds: float) -> StealthOrderM
         log_callback=Mock(),
     )
     manager._update_stealth_order = Mock(return_value=True)
-    manager._dispatch_lifecycle_event = Mock()
 
     if condition_type == RevealConditionType.PRICE_THRESHOLD.value:
         condition = {
@@ -129,8 +128,10 @@ def _publish(
 
 def _lifecycle_events(manager: StealthOrderManager) -> list[StealthLifecycleEvent]:
     return [
-        call.kwargs["event"]
-        for call in manager._dispatch_lifecycle_event.call_args_list
+        transition.event
+        for transition in (
+            manager._stealth_order_persistence.lifecycle_transitions
+        )
     ]
 
 
@@ -160,7 +161,6 @@ def test_first_true_event_arms_pending_hold(condition_type: str) -> None:
     assert _lifecycle_events(manager) == [
         StealthLifecycleEvent.CONDITION_WATCHING
     ]
-    manager._update_stealth_order.assert_called_once_with(order)
 
 
 def test_lifecycle_audit_uses_causal_fifo_snapshot_not_newer_cache() -> None:
@@ -190,14 +190,14 @@ def test_lifecycle_audit_uses_causal_fifo_snapshot_not_newer_cache() -> None:
         evaluation_time=BASE_EVENT_TIME,
     )
 
-    lifecycle_call = manager._dispatch_lifecycle_event.call_args
-    assert lifecycle_call.kwargs["event"] == (
+    transition = manager._stealth_order_persistence.lifecycle_transitions[-1]
+    assert transition.event == (
         StealthLifecycleEvent.CONDITION_WATCHING
     )
-    assert lifecycle_call.kwargs["extra"]["market_price"] == 99.0
-    assert lifecycle_call.kwargs["extra"]["market_bid"] == 98.5
-    assert lifecycle_call.kwargs["extra"]["market_ask"] == 99.5
-    assert lifecycle_call.kwargs["extra"]["timestamp"] == BASE_EVENT_TIME
+    assert transition.context["market_price"] == 99.0
+    assert transition.context["market_bid"] == 98.5
+    assert transition.context["market_ask"] == 99.5
+    assert transition.occurred_at.replace(tzinfo=None) == BASE_EVENT_TIME
 
 
 @pytest.mark.parametrize(
@@ -236,7 +236,9 @@ def test_false_event_resets_pending_hold_and_dispatches_reset(
         StealthLifecycleEvent.CONDITION_WATCHING,
         StealthLifecycleEvent.CONDITION_RESET,
     ]
-    assert manager._update_stealth_order.call_count == 2
+    assert len(
+        manager._stealth_order_persistence.committed_stealth_states
+    ) == 2
 
 
 @pytest.mark.parametrize(
@@ -308,11 +310,11 @@ def test_crossed_quote_resets_spread_hold_without_negative_audit() -> None:
     assert condition_met is False
     assert order["status"] == StealthOrderStatus.HIDDEN.value
     assert order["condition_first_met_at"] is None
-    lifecycle_call = manager._dispatch_lifecycle_event.call_args
-    assert lifecycle_call.kwargs["event"] == (
+    transition = manager._stealth_order_persistence.lifecycle_transitions[-1]
+    assert transition.event == (
         StealthLifecycleEvent.CONDITION_RESET
     )
-    assert lifecycle_call.kwargs["extra"]["market_spread"] is None
+    assert transition.context["market_spread"] is None
 
 
 @pytest.mark.parametrize(
@@ -391,7 +393,6 @@ def test_zero_hold_triggers_on_first_qualifying_market_event(
     assert order["condition_first_met_at"] == BASE_EVENT_TIME
     assert order["condition_confirmed_at"] == BASE_EVENT_TIME
     assert _lifecycle_events(manager) == [StealthLifecycleEvent.CONDITION_MET]
-    manager._update_stealth_order.assert_called_once_with(order)
 
 
 @pytest.mark.parametrize(
@@ -452,7 +453,6 @@ def test_market_event_at_exact_hold_deadline_confirms(condition_type: str) -> No
     assert order["condition_first_met_at"] == BASE_EVENT_TIME
     assert order["condition_confirmed_at"] == exact_deadline
     assert _lifecycle_events(manager) == [StealthLifecycleEvent.CONDITION_MET]
-    manager._update_stealth_order.assert_called_once_with(order)
 
 
 def test_price_condition_edit_resets_an_in_progress_hold() -> None:
@@ -476,7 +476,6 @@ def test_price_condition_edit_resets_an_in_progress_hold() -> None:
     assert order["condition_first_met_at"] is None
     assert order["condition_confirmed_at"] is None
     assert _lifecycle_events(manager) == [StealthLifecycleEvent.CONDITION_RESET]
-    manager._update_stealth_order.assert_called_once_with(order)
 
 
 def test_price_condition_edit_does_not_rollback_a_committed_trigger() -> None:
@@ -582,7 +581,9 @@ def test_continuity_reset_persistence_failure_rolls_back_and_pauses(
     order["status"] = StealthOrderStatus.PENDING.value
     order["condition_first_met_at"] = BASE_EVENT_TIME
     order["condition_confirmed_at"] = BASE_EVENT_TIME + timedelta(seconds=2)
-    manager._update_stealth_order = Mock(return_value=False)
+    manager._stealth_order_persistence.commit_stealth_order_state = Mock(
+        return_value=False
+    )
     manager._schedule_invalidation_callback = Mock()
     controller = Mock()
     monkeypatch.setattr(
@@ -606,7 +607,7 @@ def test_continuity_reset_persistence_failure_rolls_back_and_pauses(
         BASE_EVENT_TIME + timedelta(seconds=2)
     )
     controller.request_pause.assert_called_once_with()
-    manager._dispatch_lifecycle_event.assert_not_called()
+    assert _lifecycle_events(manager) == []
     manager._schedule_invalidation_callback.assert_not_called()
 
 
@@ -618,7 +619,9 @@ def test_pending_transition_persistence_failure_rolls_back_and_pauses(
         hold_seconds=2,
     )
     order = manager.in_memory_orders[STEALTH_ORDER_ID]
-    manager._update_stealth_order = Mock(return_value=False)
+    manager._stealth_order_persistence.commit_stealth_order_state = Mock(
+        return_value=False
+    )
     manager._schedule_invalidation_callback = Mock()
     controller = Mock()
     monkeypatch.setattr(
@@ -643,7 +646,7 @@ def test_pending_transition_persistence_failure_rolls_back_and_pauses(
     assert order["condition_first_met_at"] is None
     assert order["condition_confirmed_at"] is None
     controller.request_pause.assert_called_once_with()
-    manager._dispatch_lifecycle_event.assert_not_called()
+    assert _lifecycle_events(manager) == []
     manager._schedule_invalidation_callback.assert_not_called()
 
 
@@ -657,7 +660,9 @@ def test_triggered_transition_persistence_failure_rolls_back_and_pauses(
     order = manager.in_memory_orders[STEALTH_ORDER_ID]
     order["status"] = StealthOrderStatus.PENDING.value
     order["condition_first_met_at"] = BASE_EVENT_TIME
-    manager._update_stealth_order = Mock(return_value=False)
+    manager._stealth_order_persistence.commit_stealth_order_state = Mock(
+        return_value=False
+    )
     manager._schedule_invalidation_callback = Mock()
     controller = Mock()
     monkeypatch.setattr(
@@ -682,7 +687,7 @@ def test_triggered_transition_persistence_failure_rolls_back_and_pauses(
     assert order["condition_first_met_at"] == BASE_EVENT_TIME
     assert order["condition_confirmed_at"] is None
     controller.request_pause.assert_called_once_with()
-    manager._dispatch_lifecycle_event.assert_not_called()
+    assert _lifecycle_events(manager) == []
     manager._schedule_invalidation_callback.assert_not_called()
 
 
@@ -696,7 +701,6 @@ def test_fixed_time_delay_ignores_future_exchange_event_time() -> None:
         log_callback=Mock(),
     )
     manager._update_stealth_order = Mock(return_value=True)
-    manager._dispatch_lifecycle_event = Mock()
     created_at = datetime.utcnow() + timedelta(seconds=30)
     manager.in_memory_orders[STEALTH_ORDER_ID] = {
         "stealth_order_id": STEALTH_ORDER_ID,
@@ -754,7 +758,6 @@ def test_fixed_time_confirmation_uses_host_time_not_exchange_time() -> None:
     )
     manager._validate_local_price_read_only = Mock(return_value=True)
     manager._update_stealth_order = Mock(return_value=True)
-    manager._dispatch_lifecycle_event = Mock()
     created_at = datetime.utcnow() - timedelta(seconds=1)
     manager.in_memory_orders[STEALTH_ORDER_ID] = {
         "stealth_order_id": STEALTH_ORDER_ID,

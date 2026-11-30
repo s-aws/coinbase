@@ -10,6 +10,7 @@ import json
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 import pytest
 from psycopg2.errors import UniqueViolation
@@ -17,10 +18,15 @@ from psycopg2.errors import UniqueViolation
 from core.enums import (
     FollowUpKind,
     OrderStatus,
+    StealthLifecycleEvent,
     StealthOrderStatus,
     TerminalFollowUpDecision,
 )
-from core.models import TerminalFollowUpChildIntent, TerminalFollowUpOrigin
+from core.models import (
+    StealthLifecycleTransition,
+    TerminalFollowUpChildIntent,
+    TerminalFollowUpOrigin,
+)
 from database import order as order_db
 from database.database import PostgresDB
 from database.execution_persistence import DatabaseOrderPersistenceAdapter
@@ -167,7 +173,46 @@ def _child(
     )
 
 
+def _created_transition(
+    child: TerminalFollowUpChildIntent,
+) -> StealthLifecycleTransition:
+    return StealthLifecycleTransition(
+        event_id=_uuid(),
+        client_order_id=child.child_client_order_id,
+        root_client_order_id=child.parent_order_id,
+        event=StealthLifecycleEvent.CREATED,
+        status_from=None,
+        status_to=StealthOrderStatus.HIDDEN,
+        occurred_at=datetime.now(timezone.utc),
+        context={
+            "product_id": child.product_id,
+            "side": child.side,
+            "status": StealthOrderStatus.HIDDEN.value,
+            "size": 0.0,
+            "total_size": child.total_size,
+            "revealed_size": 0.0,
+            "remaining_size": child.remaining_size,
+            "executed_size": 0.0,
+            "limit_price": child.limit_price,
+            "reveal_condition": json.loads(child.reveal_condition_json),
+            "condition_first_met_at": None,
+            "condition_confirmed_at": None,
+            "market_price": None,
+            "market_bid": None,
+            "market_ask": None,
+            "market_spread": None,
+            "market_volume_1m": None,
+            "market_source": None,
+        },
+    )
+
+
 def _cleanup_strategy(db: PostgresDB, root_client_order_id: str) -> None:
+    db.execute_update(
+        "DELETE FROM stealth_lifecycle_outbox "
+        "WHERE root_client_order_id = %s",
+        (root_client_order_id,),
+    )
     db.execute_update(
         "DELETE FROM terminal_follow_up_decisions "
         "WHERE root_client_order_id = %s",
@@ -204,13 +249,17 @@ def test_cancelled_terminal_creation_replays_the_first_committed_child() -> None
     losing_child = _uuid()
 
     try:
+        first_intent = _child(first_child, root)
         first = persistence.commit_terminal_follow_up_creation(
             origin,
-            _child(first_child, root),
+            first_intent,
+            _created_transition(first_intent),
         )
+        losing_intent = _child(losing_child, root)
         replay = persistence.commit_terminal_follow_up_creation(
             origin,
-            _child(losing_child, root),
+            losing_intent,
+            _created_transition(losing_intent),
         )
 
         assert first.decision is TerminalFollowUpDecision.CHILD_CREATED
@@ -255,17 +304,21 @@ def test_filled_and_cancelled_decisions_are_independent_for_one_source() -> None
     cancelled_child = _uuid()
 
     try:
+        filled_intent = _child(filled_child, root)
         filled = persistence.commit_terminal_follow_up_creation(
             filled_origin,
-            _child(filled_child, root),
+            filled_intent,
+            _created_transition(filled_intent),
         )
         db.execute_update(
             "UPDATE order_parent SET status = %s WHERE client_order_id = %s",
             (OrderStatus.CANCELLED.value, source),
         )
+        cancelled_intent = _child(cancelled_child, root)
         cancelled = persistence.commit_terminal_follow_up_creation(
             cancelled_origin,
-            _child(cancelled_child, root),
+            cancelled_intent,
+            _created_transition(cancelled_intent),
         )
 
         assert filled.follow_up_client_order_id == filled_child
@@ -314,6 +367,7 @@ def test_concurrent_cancelled_sources_cannot_overrun_the_root_cap() -> None:
         try:
             persistence = DatabaseOrderPersistenceAdapter(worker_db)
             barrier.wait(timeout=10)
+            child = _child(_uuid(), root)
             return persistence.commit_terminal_follow_up_creation(
                 _origin(
                     source_client_order_id=source,
@@ -321,7 +375,8 @@ def test_concurrent_cancelled_sources_cannot_overrun_the_root_cap() -> None:
                     root_client_order_id=root,
                     kind=FollowUpKind.CANCELLED,
                 ),
-                _child(_uuid(), root),
+                child,
+                _created_transition(child),
             )
         finally:
             worker_db.disconnect()
@@ -366,6 +421,7 @@ def test_filled_terminal_creation_bypasses_a_full_replacement_cap() -> None:
     child = _uuid()
 
     try:
+        child_intent = _child(child, root)
         result = DatabaseOrderPersistenceAdapter(
             db
         ).commit_terminal_follow_up_creation(
@@ -375,7 +431,8 @@ def test_filled_terminal_creation_bypasses_a_full_replacement_cap() -> None:
                 root_client_order_id=root,
                 kind=FollowUpKind.FILLED,
             ),
-            _child(child, root),
+            child_intent,
+            _created_transition(child_intent),
         )
 
         assert result.decision is TerminalFollowUpDecision.CHILD_CREATED
@@ -409,6 +466,7 @@ def test_child_parent_collision_rolls_back_every_terminal_side_effect() -> None:
     )
 
     try:
+        colliding_intent = _child(colliding_child, root)
         with pytest.raises(UniqueViolation):
             DatabaseOrderPersistenceAdapter(
                 db
@@ -419,7 +477,8 @@ def test_child_parent_collision_rolls_back_every_terminal_side_effect() -> None:
                     root_client_order_id=root,
                     kind=FollowUpKind.CANCELLED,
                 ),
-                _child(colliding_child, root),
+                colliding_intent,
+                _created_transition(colliding_intent),
             )
 
         assert db.execute_query(

@@ -379,7 +379,6 @@ def test_smoke_handler_drives_real_build_and_execute_end_to_end():
     with patch.object(dashboard_server, "_broadcast_stealth_orders_projection",
                       new=AsyncMock()), \
          patch.object(mgr, "_get_stealth_order", return_value=order), \
-         patch.object(mgr, "_update_stealth_order") as update_mock, \
          patch.object(mgr, "_record_reveal_event"), \
          patch.object(mgr, "_get_current_market_data",
                       return_value={"source": "ticker", "bid": 99.5, "ask": 100.5, "price": 100.0}), \
@@ -429,8 +428,11 @@ def test_smoke_handler_drives_real_build_and_execute_end_to_end():
     assert audit_kwargs["status"] == "completed"
     assert audit_kwargs["new_exchange_order_id"] == "new_ex_smoke"
 
-    # --- Stealth row persisted with reset state --------------------------
-    assert update_mock.called, "stealth order row must be persisted after move"
+    # --- Stealth row and lifecycle evidence committed atomically ----------
+    accepted = mgr._stealth_placement_persistence.accepted_stealth_states[
+        body["new_placement_client_order_id"]
+    ]
+    assert float(accepted.limit_price) == 101.5
 
     # --- Mutation claim released so a follow-up move can re-enter --------
     from core.enums import StealthMutationKind

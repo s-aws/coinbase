@@ -17,7 +17,7 @@ from core.enums import (
     OrderPlacementOutcome,
     OrderStatus,
     StealthLifecycleDeliveryStatus,
-    StealthLifecycleEvent,
+    StealthOrderStatus,
     TerminalFollowUpDecision,
 )
 from core.models import (
@@ -37,6 +37,8 @@ from core.models import (
     StealthPlacementFinalization,
     StealthLifecycleOutboxRecord,
     StealthLifecycleRequeueResult,
+    StealthLifecycleTransition,
+    StealthOrderStateSnapshot,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -47,10 +49,6 @@ OrderPayload = Dict[str, Any]
 OrderCallback = Callable[[OrderPayload], None]
 FillCallback = Callable[[OrderPayload, str], None]
 PlacementCallback = Callable[[OrderPayload, Any], None]
-LifecycleCallback = Callable[
-    [str, StealthLifecycleEvent, Dict[str, Any]],
-    None,
-]
 WebSocketOpenCallback = Callable[[], None]
 WebSocketMessageCallback = Callable[[str], None]
 
@@ -198,6 +196,7 @@ class TerminalFollowUpPersistence(Protocol):
         self,
         origin: TerminalFollowUpOrigin,
         child: TerminalFollowUpChildIntent,
+        transition: StealthLifecycleTransition,
     ) -> TerminalFollowUpCommitResult: ...
 
 
@@ -252,6 +251,32 @@ class StealthOrderPersistence(Protocol):
         write_failure_reason: bool,
         failure_reason: Optional[str],
     ) -> bool: ...
+
+    def commit_stealth_order_state(
+        self,
+        state: StealthOrderStateSnapshot,
+        *,
+        expected_status: StealthOrderStatus,
+        transitions: Sequence[StealthLifecycleTransition],
+    ) -> bool: ...
+
+    def commit_stealth_order_execution_state(
+        self,
+        state: StealthOrderStateSnapshot,
+        *,
+        expected_status: StealthOrderStatus,
+        transitions: Sequence[StealthLifecycleTransition],
+        placement_client_order_id: str,
+        placement_status: OrderStatus,
+        logical_status: OrderStatus,
+    ) -> Mapping[str, Any]: ...
+
+    def record_stealth_placement_block(
+        self,
+        transition: StealthLifecycleTransition,
+    ) -> bool:
+        """Persist one distinct block reason; return False for a duplicate."""
+        ...
 
     def get_stealth_order(
         self,
@@ -479,6 +504,7 @@ class StealthPlacementPersistence(Protocol):
     def prepare_stealth_placement_attempt(
         self,
         intent: StealthPlacementAttemptIntent,
+        transition: StealthLifecycleTransition,
     ) -> StealthPlacementAdmission: ...
 
     def finalize_stealth_placement_attempt(
@@ -489,6 +515,8 @@ class StealthPlacementPersistence(Protocol):
         exchange_order_id: Optional[str],
         failure_reason: Optional[str],
         accepted_state: Optional[StealthAcceptedPlacementState] = None,
+        failed_state: Optional[StealthOrderStateSnapshot] = None,
+        transition: Optional[StealthLifecycleTransition] = None,
     ) -> StealthPlacementFinalization: ...
 
     def abort_stealth_placement_attempt(
@@ -731,30 +759,6 @@ class OrderEventStreamPersistence(Protocol):
         idempotency_key: Optional[str],
     ) -> Optional[int]: ...
 
-    def append_stealth_lifecycle_event(
-        self,
-        *,
-        stealth_order_id: str,
-        lifecycle_event: str,
-        context: Dict[str, Any],
-    ) -> Optional[int]: ...
-
-    def append_stealth_snapshot(
-        self,
-        *,
-        stealth_order_id: str,
-        lifecycle_event: str,
-        context: Dict[str, Any],
-    ) -> Optional[int]: ...
-
-    def update_stealth_lifecycle_marker(
-        self,
-        *,
-        stealth_order_id: str,
-        lifecycle_event: str,
-        failure_reason: Optional[str],
-    ) -> bool: ...
-
 
 class ExecutionProjectionSink(Protocol):
     """Bounded, synchronous projection capability used by ``OrderEngine``."""
@@ -840,19 +844,6 @@ class OrderPlacementHooks(Protocol):
         order: OrderPayload,
         result: Any,
     ) -> list[Exception]: ...
-
-
-class StealthLifecycleHooks(Protocol):
-    """Best-effort ordered stealth-transition observer capability."""
-
-    def register_on_transition(self, callback: LifecycleCallback) -> None: ...
-
-    def call_on_transition(
-        self,
-        stealth_order_id: str,
-        event: StealthLifecycleEvent,
-        context: Dict[str, Any],
-    ) -> None: ...
 
 
 class NoOpExecutionProjectionSink:
@@ -959,23 +950,7 @@ class NoOpOrderPlacementHooks:
         return []
 
 
-class NoOpStealthLifecycleHooks:
-    """Discard best-effort lifecycle observer registration and dispatch."""
-
-    def register_on_transition(self, callback: LifecycleCallback) -> None:
-        del callback
-
-    def call_on_transition(
-        self,
-        stealth_order_id: str,
-        event: StealthLifecycleEvent,
-        context: Dict[str, Any],
-    ) -> None:
-        del stealth_order_id, event, context
-
-
 NO_OP_EXECUTION_PROJECTION_SINK = NoOpExecutionProjectionSink()
 NO_OP_WEBSOCKET_HOOKS = NoOpWebSocketHooks()
 NO_OP_FILL_EVENT_HOOKS = NoOpFillEventHooks()
 NO_OP_ORDER_PLACEMENT_HOOKS = NoOpOrderPlacementHooks()
-NO_OP_STEALTH_LIFECYCLE_HOOKS = NoOpStealthLifecycleHooks()

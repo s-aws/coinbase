@@ -3,17 +3,18 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Durable lifecycle direction, quarantine recovery, and Stages 9.2A, 9.2B, and 9.2D implementation approved on 2026-11-30 |
+| Operator approval | Durable lifecycle direction, quarantine recovery, and Stages 9.2A, 9.2B, 9.2D, and 9.2C implementation approved on 2026-11-30 |
 | Checklist or objective | Modular-monolith checklist item 9 |
 | Last evidence review | 2026-11-30 lifecycle producer, transaction, projection, retention, deployment, test, documentation, and dependency review |
-| Active implementation | None; Stages 9.2A, 9.2B, and delivery-only Stage 9.2D are complete; producer cutover remains deferred |
+| Completed implementation | Stages 9.2A placement recovery, 9.2B transition/outbox foundation, 9.2D delivery, and 9.2C atomic producer cutover |
 
 ## Problem
 
-Stealth lifecycle audit delivery is synchronous and fail-soft. Its sole
-subscriber performs several independent projection writes, so a process or
-database failure can retain canonical stealth state without the corresponding
-audit transition. Stage 9.2A repaired the earlier placement-ownership gap by
+Before Stage 9.2C, stealth lifecycle audit delivery was synchronous and
+fail-soft. Its sole subscriber performed several independent projection
+writes, so a process or database failure could retain canonical stealth state
+without the corresponding audit transition. Stage 9.2A repaired the earlier
+placement-ownership gap by
 requiring durable admission before every stealth REST placement, but it did not
 make lifecycle audit transitions durable.
 
@@ -40,6 +41,83 @@ Stage 9.2D activates the delivery side without activating any producer. The
 runtime can lease, project, retry, quarantine, inspect, and exactly requeue an
 outbox row, while the existing synchronous hook remains the only producer path
 until the separately approved Stage 9.2C atomic cutover.
+
+Stage 9.2C cuts every lifecycle producer over together. Each producer owns one
+transaction that locks and validates canonical state, applies the complete
+state mutation, and inserts one or more immutable lifecycle transitions before
+publishing the result in memory. The synchronous registry and legacy lifecycle
+writers are removed in the same change so no transition has two producer paths.
+
+## Stage 9.2C Producer Contract
+
+- `CREATED` begins the logical lifecycle only after successful activation. The
+  provisional fail-closed creation row remains pre-lifecycle containment.
+- `CONDITION_WATCHING`, `CONDITION_RESET`, and `CONDITION_MET` commit with the
+  corresponding `PENDING`, `HIDDEN`, or `TRIGGERED` canonical state. A restart
+  preserves committed `TRIGGERED`, durably resets interrupted `PENDING` holds,
+  and durably contains invalid active-order data as `ERROR`.
+- Every prepared Coinbase REST placement attempt commits one
+  `REVEAL_ATTEMPTED` row with its placement parent and attempt journal before
+  the request. Live acceptance, direct move acceptance, and startup recovery
+  commit `REVEAL_SUCCEEDED` through the accepted-placement transaction.
+- A final rejected or indeterminate placement commits `REVEAL_FAILED` with the
+  terminal attempt and canonical `ERROR` state. Intermediate post-only
+  rejection remains placement-journal evidence and can proceed to a fresh
+  prepared attempt.
+- `PLACEMENT_BLOCKED` is a stateful diagnostic occurrence, not a polling log.
+  A producer locks the canonical row and emits only when its normalized reason
+  differs from the current canonical failure reason. Acceptance clears that
+  reason in the accepted-placement transaction.
+- `FILL_RECEIVED` represents a positive reconciled cumulative-execution
+  advance, not receipt of an exchange message. When the same update also
+  produces `EXECUTED` or `CANCELLED`, the fill occurrence is inserted first
+  and both rows share the canonical transaction.
+- Local intentional cancellation is the logical `CANCELLED` boundary because
+  automation stops immediately even while exchange withdrawal is unresolved.
+  Later exchange confirmation does not duplicate the logical transition; a
+  racing fill may still advance the order to `EXECUTED`.
+- Non-placement containment transitions use `ERROR`, including conflicting
+  late-fill identity and invalid hydrated active-order data.
+- Every transition carries a complete event-time state snapshot required by
+  projection. Delayed delivery must not substitute later mutable canonical
+  values for omitted event evidence.
+- Event identities are created once before a retry loop and reused exactly.
+  Canonical rows are locked and expected status is verified before mutation;
+  per-logical-order outbox order remains the delivery order.
+- Lifecycle identities remain internal `client_order_id` values. The original
+  flat root remains `root_client_order_id`; a placement `client_order_id` and
+  Coinbase `order_id` are optional occurrence evidence and never replace
+  logical ownership.
+
+## Stage 9.2C Failure and Recovery Semantics
+
+- A failed pre-REST canonical/outbox transaction rolls back placement parent,
+  attempt, and transition evidence together, pauses through the established
+  path, and makes no Coinbase request.
+- Accepted exchange evidence is never downgraded or resubmitted because a
+  later local commit is ambiguous. The runtime pauses and the existing
+  placement-attempt recovery resolves the same placement identity.
+- A failed local/unconfirmed canonical producer transaction publishes no
+  in-memory success. Confirmed exchange acceptance is the safety exception: the
+  runtime pauses but retains the known-live placement in its in-memory index
+  and state so incoming exchange evidence remains attributable. The durable
+  attempt journal and restart recovery remain authoritative, and the placement
+  is never resubmitted.
+- Projection failure occurs after canonical commit and cannot roll trading
+  state back. Existing delivery retry, quarantine, exact requeue, and lane
+  isolation semantics remain unchanged.
+- The separate reveal-history relation remains secondary analysis evidence.
+  Durable lifecycle context carries the placement facts required to audit the
+  transition even if a secondary reveal-history write fails.
+
+## Stage 9.2C Non-Goals
+
+- No historical backfill, delivered-row retention or purge policy, general
+  audit repair command, broker, process split, UI/API/CLI protocol change,
+  deployment operation, reset execution, or Coinbase behavior change.
+- Stage 9.2C does not make secondary reveal-history rows authoritative and does
+  not change root/child lineage, pricing mathematics, exchange request fields,
+  or exact-fill authority.
 
 ## Stage 9.2A Contract
 
@@ -98,19 +176,21 @@ until the separately approved Stage 9.2C atomic cutover.
 - The sole insert primitive requires a caller-owned cursor. There is no public
   auto-committing append operation because a later producer must persist its
   canonical state mutation and transition row in the same transaction.
-- The lifecycle event constraint includes the existing
-  `REVEAL_ATTEMPTED` enum value, but Stage 9.2B does not create a producer for
-  that currently unproduced event.
+- The lifecycle event constraint included the existing `REVEAL_ATTEMPTED` enum
+  value, but the Stage 9.2B checkpoint did not create a producer for it. Stage
+  9.2C now produces it atomically with placement preparation.
 - Stage 9.2B originally added no delivery metadata. Stage 9.2D extends that
   forward-compatible table in place; it does not change the Stage 9.2B
   producer transaction rule.
 
 ## Stage 9.2B Non-Goals and Failure Semantics
 
-- No runtime path constructs or inserts a transition, so Stage 9.2B alone adds
-  no lifecycle durability and cannot change order execution.
-- Existing synchronous fail-soft lifecycle hooks and their four independent
-  projections remain the active audit path.
+- At the Stage 9.2B checkpoint, no runtime path constructed or inserted a
+  transition, so that foundation alone added no lifecycle durability and could
+  not change order execution.
+- At that checkpoint, synchronous fail-soft lifecycle hooks and their four
+  independent projections remained the active audit path. Stage 9.2C later
+  retired them.
 - Duplicate event identity and invalid enum/status/context shapes fail at the
   model or database boundary; the internal insert participates in its caller's
   transaction and never commits independently.
@@ -120,9 +200,10 @@ until the separately approved Stage 9.2C atomic cutover.
 
 ## Stage 9.2D Delivery Contract
 
-- Contract version 2 adds the generic `ERROR` lifecycle event. Version 1 rows
+- Contract version 2 added the generic `ERROR` lifecycle event. Version 1 rows
   remain readable, while `ERROR` is rejected unless its contract version is at
-  least 2. `REVEAL_ATTEMPTED` still has no producer.
+  least 2. At the Stage 9.2D checkpoint, `REVEAL_ATTEMPTED` still had no
+  producer; Stage 9.2C supplies that producer under contract version 3.
 - Delivery metadata is enum-backed: `PENDING`, `LEASED`, `RETRY`, `DELIVERED`,
   or `QUARANTINED`, with an attempt count, due time, bounded lease, last error,
   and delivery/quarantine timestamps. Owned delivery code changes those
@@ -158,23 +239,19 @@ until the separately approved Stage 9.2C atomic cutover.
 
 ## Stage 9.2D Non-Goals
 
-- No runtime lifecycle producer constructs or inserts an outbox row. Canonical
-  state mutation plus outbox insertion remains the Stage 9.2C atomic-cutover
-  requirement.
-- Existing synchronous fail-soft hooks and projections remain active and are
-  not bypassed or removed.
+- At the Stage 9.2D checkpoint, no runtime lifecycle producer constructed or
+  inserted an outbox row. Canonical state mutation plus outbox insertion
+  remained the Stage 9.2C atomic-cutover requirement.
+- At that checkpoint, synchronous fail-soft hooks and projections remained
+  active. Stage 9.2C later removed them.
 - No historical backfill, delivered-row purge/retention policy, general audit
   repair command, UI workflow, process split, or Coinbase behavior changes.
 
 ## Deferred Stages
 
-Stage 9.2C will cut over all lifecycle producers together and remove the
-synchronous lifecycle registry. Its Stage 9.2D prerequisites are now present,
-but the producer transaction changes and cutover remain separately gated.
-Stage 9.3 reconciles delivered-row retention and the remaining operations
-surface, and Stage 9.4 reassesses whether any process split is justified.
-
-None of those deferred stages is authorized by the Stage 9.2D approval.
+Stage 9.3 may reconcile delivered-row retention and the remaining operations
+surface. Stage 9.4 may reassess whether any process split is justified. Neither
+deferred stage is authorized by the completed Stage 9.2C implementation.
 
 ## Acceptance Evidence
 
@@ -212,4 +289,13 @@ validation, `git diff --check`, and graph build/check pass. The graph records
 379 files, 9,210 symbols, 1,707 indexed tests, and 220 semantic records with
 no parse findings, fatal errors, history-snapshot errors, or check mismatches.
 
-Every producer-cutover stage remains separately gated and unimplemented.
+Stage 9.2C tests prove canonical-state/outbox rollback, ordered multi-event
+execution transitions, placement-block deduplication, event-time projection,
+pre-REST attempt evidence, classified placement finalization, hydration reset
+and containment, local cancellation, terminal-child creation, and synchronous
+producer retirement. On 2026-11-30 the complete local non-external gate passed
+2,118 tests with 17 skipped and 11 external tests deselected. Changed-Python
+compilation, tool-manifest JSON validation, and `git diff --check` pass. The
+graph records 377 files, 9,182 symbols, 1,700 indexed tests, and 220 semantic
+records with no parse findings, fatal errors, history-snapshot errors, or check
+mismatches.

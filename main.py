@@ -70,9 +70,6 @@ from integration.order_placement_hooks import (
 from integration.fill_event_hooks import (
     get_global_fill_event_hook_registry,
 )
-from integration.stealth_lifecycle_hooks import (
-    get_global_stealth_lifecycle_hook_registry,
-)
 from integration.websocket_hooks import get_global_hook_registry
 from logging_service import set_backend
 from order import (
@@ -297,16 +294,12 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     websocket_hooks = get_global_hook_registry()
     fill_event_hooks = get_global_fill_event_hook_registry()
     placement_hooks = get_global_placement_hook_registry()
-    stealth_lifecycle_hooks = (
-        get_global_stealth_lifecycle_hook_registry()
-    )
     stealth_manager = StealthOrderManager(
         stealth_order_persistence=execution_persistence,
         stealth_parent_persistence=execution_persistence,
         stealth_placement_persistence=execution_persistence,
         terminal_follow_up_persistence=execution_persistence,
         order_placement_hooks=placement_hooks,
-        stealth_lifecycle_hooks=stealth_lifecycle_hooks,
         rest_client=rest_client,
         product_metadata_reader=orderbook.get_product_metadata,
     )
@@ -384,7 +377,6 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         websocket_hooks=websocket_hooks,
         fill_event_hooks=fill_event_hooks,
         order_placement_hooks=placement_hooks,
-        stealth_lifecycle_hooks=stealth_lifecycle_hooks,
         projection_sink=projection_sink,
         rest_client=rest_client,
         futures_positions_reader=lambda: fetch_futures_positions(rest_client),

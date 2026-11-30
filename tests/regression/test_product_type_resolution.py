@@ -1,12 +1,11 @@
 """Canonical product-type resolution must not depend on month substrings."""
 
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from calculation.resolver import normalize_product_type
-from core.enums import ProductType, StealthLifecycleEvent
+from core.enums import ProductType, StealthOrderStatus
 from core.models import Product
 
 
@@ -98,17 +97,9 @@ def test_stealth_lifecycle_context_uses_product_type_resolver(
     from core.stealth_order_manager import StealthOrderManager
     manager = StealthOrderManager.__new__(StealthOrderManager)
     manager._get_current_market_data = Mock(return_value={})
-    manager.log_callback = Mock()
-    registry = SimpleNamespace(call_on_transition=Mock())
-    manager.stealth_lifecycle_hooks = registry
-
-    manager._dispatch_lifecycle_event(
-        "4b998090-3fbb-472c-8f87-47df60e2d568",
-        StealthLifecycleEvent.CREATED,
+    context = manager._lifecycle_context(
         order_data,
+        status=StealthOrderStatus.HIDDEN,
     )
 
-    registry.call_on_transition.assert_called_once()
-    context = registry.call_on_transition.call_args.kwargs["context"]
     assert context["product_type"] == expected.value
-    manager.log_callback.assert_not_called()

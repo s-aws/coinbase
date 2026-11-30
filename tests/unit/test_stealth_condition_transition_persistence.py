@@ -32,7 +32,6 @@ def _manager_with_condition(
         terminal_follow_up_persistence=persistence,
         log_callback=log_callback,
     )
-    manager._dispatch_lifecycle_event = Mock()
     manager._schedule_invalidation_callback = Mock()
     manager._update_stealth_order = Mock(return_value=True)
     order = {
@@ -83,7 +82,9 @@ def test_time_delay_trigger_failure_rolls_back_and_pauses(
             "jitter_seconds": jitter_seconds,
         },
     )
-    manager._update_stealth_order.return_value = False
+    manager._stealth_order_persistence.commit_stealth_order_state = Mock(
+        return_value=False
+    )
     controller = Mock()
     monkeypatch.setattr(
         manager_module,
@@ -109,7 +110,7 @@ def test_time_delay_trigger_failure_rolls_back_and_pauses(
     assert order["condition_confirmed_at"] is None
     controller.request_pause.assert_called_once_with()
     manager.log_callback.assert_not_called()
-    manager._dispatch_lifecycle_event.assert_not_called()
+    assert manager._stealth_order_persistence.lifecycle_transitions == []
     manager._schedule_invalidation_callback.assert_not_called()
 
 
@@ -129,7 +130,9 @@ def test_composite_watching_failure_rolls_back_and_pauses(monkeypatch) -> None:
             ],
         },
     )
-    manager._update_stealth_order.return_value = False
+    manager._stealth_order_persistence.commit_stealth_order_state = Mock(
+        return_value=False
+    )
     controller = Mock()
     monkeypatch.setattr(
         manager_module,
@@ -154,7 +157,7 @@ def test_composite_watching_failure_rolls_back_and_pauses(monkeypatch) -> None:
     assert order["condition_confirmed_at"] is None
     controller.request_pause.assert_called_once_with()
     manager.log_callback.assert_not_called()
-    manager._dispatch_lifecycle_event.assert_not_called()
+    assert manager._stealth_order_persistence.lifecycle_transitions == []
     manager._schedule_invalidation_callback.assert_not_called()
 
 
@@ -170,7 +173,9 @@ def test_condition_persistence_exception_restores_and_reraises(
         },
     )
     persistence_error = RuntimeError("synthetic persistence exception")
-    manager._update_stealth_order.side_effect = persistence_error
+    manager._stealth_order_persistence.commit_stealth_order_state = Mock(
+        side_effect=persistence_error
+    )
     controller = Mock()
     monkeypatch.setattr(
         manager_module,
@@ -190,5 +195,5 @@ def test_condition_persistence_exception_restores_and_reraises(
     assert order["condition_confirmed_at"] is None
     controller.request_pause.assert_called_once_with()
     manager.log_callback.assert_not_called()
-    manager._dispatch_lifecycle_event.assert_not_called()
+    assert manager._stealth_order_persistence.lifecycle_transitions == []
     manager._schedule_invalidation_callback.assert_not_called()

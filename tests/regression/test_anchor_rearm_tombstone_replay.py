@@ -83,7 +83,6 @@ def _manager_and_bridge(order: dict) -> tuple[StealthOrderManager, StealthOrderB
     manager._placed_order_index["placement-1"] = order
     manager._update_stealth_order = MagicMock(return_value=True)
     manager._record_reveal_event = MagicMock(return_value=True)
-    manager._dispatch_lifecycle_event = MagicMock()
 
     bridge = StealthOrderBridge.__new__(StealthOrderBridge)
     bridge.stealth_manager = manager

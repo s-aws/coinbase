@@ -23,6 +23,39 @@ from database import order as order_db
 
 
 def _transition(**overrides) -> StealthLifecycleTransition:
+    context = {
+        "product_id": "BTC-USDC",
+        "side": "BUY",
+        "status": StealthOrderStatus.TRIGGERED.value,
+        "size": Decimal("0.25"),
+        "total_size": Decimal("1"),
+        "revealed_size": Decimal("0"),
+        "remaining_size": Decimal("1"),
+        "executed_size": Decimal("0"),
+        "limit_price": Decimal("90000"),
+        "reveal_condition": {"type": "price_threshold"},
+        "condition_first_met_at": None,
+        "condition_confirmed_at": None,
+        "market_price": Decimal("90000.25"),
+        "market_bid": Decimal("90000.00"),
+        "market_ask": Decimal("90000.50"),
+        "market_spread": Decimal("0.50"),
+        "market_volume_1m": None,
+        "market_source": "ticker",
+        "observed_at": datetime(
+            2026,
+            11,
+            30,
+            17,
+            0,
+            tzinfo=timezone.utc,
+        ),
+    }
+    supplied_context = overrides.pop("context", None)
+    if isinstance(supplied_context, dict):
+        context.update(supplied_context)
+    elif supplied_context is not None:
+        context = supplied_context
     values = {
         "event_id": str(uuid.uuid4()),
         "client_order_id": "logical-client-order",
@@ -38,17 +71,7 @@ def _transition(**overrides) -> StealthLifecycleTransition:
             0,
             tzinfo=timezone(timedelta(hours=-5)),
         ),
-        "context": {
-            "market_price": Decimal("90000.25"),
-            "observed_at": datetime(
-                2026,
-                11,
-                30,
-                17,
-                0,
-                tzinfo=timezone.utc,
-            ),
-        },
+        "context": context,
         "placement_client_order_id": "placement-client-order",
         "exchange_order_id": "exchange-order-evidence",
         "failure_reason": None,
@@ -104,7 +127,7 @@ def test_transition_is_enum_backed_utc_and_detached_from_input() -> None:
         ),
         ({"context": []}, TypeError, "mapping"),
         ({"failure_reason": "x" * 513}, ValueError, "512 characters"),
-        ({"contract_version": 3}, ValueError, "Unsupported"),
+        ({"contract_version": 4}, ValueError, "Unsupported"),
     ],
 )
 def test_transition_rejects_ambiguous_contract_values(
@@ -124,6 +147,22 @@ def test_v1_remains_readable_but_error_requires_v2() -> None:
             status_to=StealthOrderStatus.ERROR,
             contract_version=1,
         )
+
+
+def test_v3_requires_complete_event_time_state() -> None:
+    values = {
+        "event_id": str(uuid.uuid4()),
+        "client_order_id": "logical-client-order",
+        "root_client_order_id": "root-client-order",
+        "event": StealthLifecycleEvent.CONDITION_MET,
+        "status_from": StealthOrderStatus.PENDING,
+        "status_to": StealthOrderStatus.TRIGGERED,
+        "occurred_at": datetime.now(timezone.utc),
+        "context": {"status": StealthOrderStatus.TRIGGERED.value},
+    }
+
+    with pytest.raises(ValueError, match="complete event-time context"):
+        StealthLifecycleTransition(**values)
 
 
 def test_claimed_outbox_record_is_typed_and_frozen() -> None:

@@ -57,10 +57,10 @@ remain available under their existing non-originating contracts. Lifecycle and
 persistence mutations remain owned by the bridge, manager, and engine.
 
 `core/execution_ports.py` owns the structural contracts for fill-ledger,
-event-stream, cancelled-move, span-parent, stealth-state, and stealth-parent
-persistence; order/position/status/log projections; private WebSocket
-construction; fill, placement, and stealth-lifecycle hooks; and lifecycle
-outbox delivery persistence/control.
+event-stream, cancelled-move, span-parent, stealth-state, stealth-parent, and
+atomic lifecycle-producer persistence; order/position/status/log projections;
+private WebSocket construction; fill and placement hooks; and lifecycle outbox
+delivery persistence/control.
 `business/market_data_ports.py` owns public WebSocket construction,
 market-strategy/ticker/spread projection, and tick-persistence contracts.
 `OrderEngine` and
@@ -68,13 +68,13 @@ market-strategy/ticker/spread projection, and tick-persistence contracts.
 and hook capabilities when constructed outside the canonical runtime.
 Persistence capabilities are required explicitly. `main.py` supplies one
 production database adapter for every implemented execution persistence port
-plus the dashboard and registry adapters. The
+plus the dashboard and retained registry adapters. The
 default fill logger is registered before the event-stream subscriber, retaining
 the established callback order. Hook exception semantics remain owned by the
-existing registries, including best-effort stealth lifecycle auditing.
-That synchronous registry remains the producer until Stage 9.2C;
-`StealthLifecycleDispatcher` is the separately composed durable delivery
-consumer and recovery surface for future outbox rows.
+WebSocket, fill, and placement registries. Stealth lifecycle producers instead
+commit canonical state and version-3 event-time evidence through operation-
+specific database transactions. `StealthLifecycleDispatcher` is the composed
+durable projection, retry, quarantine, and exact-requeue owner for those rows.
 
 ## Runtime Layers
 
@@ -137,9 +137,10 @@ consumer and recovery surface for future outbox rows.
 4. **Audit/Reconciliation Layer**
 - Startup and periodic diff against exchange open orders.
 - Historical fills audit against `fill_ledger` and `order_event_stream` ownership evidence.
-- Stealth lifecycle callbacks run synchronously but fail soft. Their event,
-  history, snapshot, and latest-marker writes are currently best effort and
-  non-atomic; durable delivery is deferred to the process-boundary/outbox work.
+- Stealth lifecycle producers commit canonical state and immutable outbox rows
+  atomically. The owned dispatcher projects event, history, eligible snapshot,
+  and latest-marker rows with the delivery acknowledgement in one idempotent
+  transaction; retry or quarantine is isolated per logical order lane.
 
 5. **Presentation Layer**
 - Named runtime, stealth-order, ticker, and spread JSON-RPC notifications for
@@ -168,9 +169,12 @@ manager hook capability by introducing narrow injected ports. Stage 5.4A
 retired the unused parallel conditional lifecycle, its database reverse import,
 and its broad database-client capability. Stage 5.4B.1 restores the active
 fill-ledger query contract and moves its SQL access behind a narrow structural
-port and canonical database adapter. Stage 5.4B.2 moves event-stream and
-best-effort lifecycle-audit writes behind a second narrow protocol implemented
-by that same adapter, without combining their transactions or failure paths.
+port and canonical database adapter. Stage 5.4B.2 moved event-stream and the
+then-best-effort lifecycle-audit writes behind a second narrow protocol
+implemented by that same adapter, without combining their transactions or
+failure paths. Stage 9.2C later retired those independent lifecycle writers
+and the synchronous registry; lifecycle history, eligible snapshots, and
+lifecycle event-stream rows are now idempotent durable outbox projections.
 Stage 5.4B.3 moves the bridge's deterministic span parent-row lookup behind
 `SpanParentOrderReader`, also implemented by the same adapter. The read remains
 inside the existing all-rung action-lock scope and retains fail-closed preflight
@@ -278,7 +282,7 @@ narrow protocols/facades and explicit composition planned by later checklist
 items. See `MODULE_DEPENDENCIES.md` for the dependency matrix, debt policy, and
 maintenance procedure.
 
-Projection dispatch remains synchronous. Order, position, and lifecycle status
+Operator projection dispatch remains synchronous. Order, position, and engine-status
 publication can occur inside existing engine critical sections, and ticker and
 spread publication occurs under the public component's `ticker_lock`. The
 dashboard sink therefore
@@ -841,10 +845,12 @@ Canonical required-table definitions live in `database/order.py`:
 - `order_observation_audit`
 
 The canonical set contains 14 required tables. The non-cascading
-`stealth_lifecycle_outbox` carries the Stage 9.2B immutable transition envelope
-and Stage 9.2D lease/retry/quarantine metadata. The runtime dispatcher consumes
-rows, but no runtime producer writes them yet; synchronous fail-soft lifecycle
-production therefore remains unchanged. The retired parallel
+`stealth_lifecycle_outbox` carries the Stage 9.2B immutable transition envelope,
+Stage 9.2D lease/retry/quarantine metadata, and Stage 9.2C's version-3 complete
+event-time context. Creation, condition, placement, execution,
+cancellation/rearm, terminal-child, and hydration-containment producers insert
+rows in the same transaction as their canonical mutation. The runtime
+dispatcher projects them after commit. The retired parallel
 `ConditionalExecutionWrapper` and its exclusive `conditional_orders` table are
 not part of the managed stealth reveal-condition lifecycle.
 

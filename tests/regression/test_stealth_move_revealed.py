@@ -485,7 +485,6 @@ class TestExecuteStealthMoveResetsState:
         plan.market_ask = None
 
         with patch.object(mgr, "_get_stealth_order", return_value=order), \
-             patch.object(mgr, "_update_stealth_order") as update_mock, \
              patch.object(mgr, "_record_reveal_event"), \
              patch.object(mgr, "rest_client", create=True) as rest_mock, \
              patch.object(mgr._stealth_parent_persistence, "insert_order_parent"), \
@@ -499,10 +498,12 @@ class TestExecuteStealthMoveResetsState:
 
             mgr.execute_stealth_move(plan)
 
-        # The order dict passed to _update_stealth_order must show a reset.
-        assert update_mock.called, "execute_stealth_move must persist via _update_stealth_order"
-        updated = update_mock.call_args[0][0]
-        repricing_state = updated.get("anchor_repricing_state_json", {})
+        # Accepted move state and lifecycle evidence commit through one
+        # placement transaction.
+        accepted = next(iter(
+            mgr._stealth_placement_persistence.accepted_stealth_states.values()
+        ))
+        repricing_state = dict(accepted.anchor_repricing_state)
         assert repricing_state.get("active_exchange_order_id") in (None, "new_exchange"), (
             "anchor_repricing_state_json was not reset/rebuilt; the move "
             "must call _normalize_anchor_repricing_state(None) before "
@@ -512,7 +513,7 @@ class TestExecuteStealthMoveResetsState:
                repricing_state.get("reprice_history") is None, (
             "reprice_history must be cleared on move."
         )
-        assert updated.get("limit_price") == 101.0, (
+        assert float(accepted.limit_price) == 101.0, (
             "limit_price must reflect the new configured price."
         )
 

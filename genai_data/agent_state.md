@@ -3,6 +3,54 @@
 ## Status
 
 - Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
+  Stage 9.2C only.
+- Completed implementation objective: cut every stealth lifecycle producer over
+  from the synchronous fail-soft registry to caller-owned transactions that
+  commit canonical state and immutable outbox evidence together, then remove
+  the synchronous producer path.
+- Approval: after a focused review of all lifecycle producers, placement and
+  recovery transactions, restart hydration, fill/cancellation ordering,
+  projection payloads, audit tooling, tests, documentation, and dependency
+  blast radius, the operator explicitly approved the Stage 9.2C implementation
+  plan on 2026-11-30.
+- Approved behavior: preserve committed `TRIGGERED` state across restart;
+  durably reset interrupted `PENDING` holds; durably contain invalid hydrated
+  active orders; prepare one `REVEAL_ATTEMPTED` occurrence before every REST
+  placement; record live, move, and recovered acceptance; deduplicate repeated
+  placement blocks against canonical failure state; treat local cancellation
+  as the logical lifecycle boundary; emit fill evidence only for a positive
+  cumulative advance and before any same-transaction terminal transition; and
+  carry complete event-time state in each immutable transition.
+- Approved scope: operation-specific caller-owned transaction primitives;
+  creation, condition, hydration, placement, execution, cancellation, rearm,
+  and containment producer cutover; expected-state and event-identity replay
+  guards; synchronous lifecycle-registry and legacy writer removal; durable
+  audit-tool classification; complete local tests, living documentation,
+  repository graph, and one task-ending commit.
+- Explicit non-goals: no lifecycle retention or delivered-row purge policy,
+  historical backfill, reveal-history authority change, process split, broker,
+  UI/API/CLI or operator-protocol change, Coinbase request-shape change,
+  deployment, reset execution, live database mutation outside the test
+  harness, Coinbase activity, Git push, Stage 9.3+, Stage 3F, negative-maker
+  behavior, or future CLI work.
+- Accepted failure contract: a failed pre-REST state/outbox transaction makes
+  no REST request; ambiguous post-acceptance persistence pauses for existing
+  recovery and never resubmits; a failed local/unconfirmed producer transaction
+  publishes no in-memory success; confirmed exchange acceptance remains indexed
+  in memory for attribution while the runtime pauses and durable recovery stays
+  authoritative; and a post-commit projection failure changes no trading state
+  and remains isolated to the existing delivery retry or quarantine lane.
+- Completion evidence: every approved producer uses operation-specific atomic
+  persistence, contract-version-3 rows carry complete event-time context, the
+  synchronous registry and legacy lifecycle writers are removed, and the audit
+  tool distinguishes durable lifecycle projections from secondary reveal
+  history. The complete local non-external gate passes 2,118 tests with 17
+  skipped and 11 external tests deselected. Changed-Python compilation,
+  tool-manifest JSON validation, and `git diff --check` pass. The graph check
+  records 377 files, 9,182 symbols, 1,700 indexed tests, and 220 semantic
+  records with zero parse findings, fatal errors, history-snapshot errors, or
+  mismatches.
+- Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
   Stage 9.2D only.
 - Completed implementation objective: make the lifecycle outbox safely
   deliverable before any Stage 9.2C producer cutover by adding bounded leased
@@ -110,9 +158,9 @@
   build/check pass. The graph reports 376 files, 9,040 symbols, 1,693 indexed
   tests, and 213 semantic records with no parse findings, fatal errors,
   history-snapshot errors, or check mismatches.
-- Superseded boundary note: Stage 9.2B was later approved and completed as
-  recorded above. Stage 9.2C and every operational delivery stage remain
-  separately gated, unapproved, and unimplemented.
+- Superseded boundary note: Stages 9.2B, 9.2D, and 9.2C were later approved and
+  completed as recorded above. Stage 9.3 retention/operations work and Stage
+  9.4 process-boundary reassessment remain separately gated.
 - Workflow stage: `COMPLETE` for Market-Data Consistency Checklist item 4.
 - Completed implementation objective: prevent a finite crossed public quote (`best_bid >
   best_ask`) from becoming a negative spread, satisfying a maximum-spread
@@ -607,7 +655,9 @@
 
 ## Modular Monolith Boundary Checklist
 
-Items 1 through 7 are complete. The incomplete partial-fill strategy and
+Items 1 through 9 are complete through the approved Stage 9.2C boundary; Stage
+9.3 retention/operations work and Stage 9.4 process-boundary reassessment remain
+separately deferred. The incomplete partial-fill strategy and
 synthetic execution-progress model are retired. Public-feed observation Stage
 6.3A, occurrence-correlation Stage 6.3B, and aggregate-continuity Stage 6.3C
 are complete and validated.
@@ -616,7 +666,8 @@ are complete and validated.
    complete and validated; canonical product-type coverage is retained.
 2. Remove the superseded `OrderInventory` authority model and dormant
    `OrderStateHookRegistry`; retain and accurately document best-effort stealth
-   lifecycle auditing: complete and validated.
+   lifecycle auditing: complete and validated at that checkpoint. Item 9 later
+   replaced that interim lifecycle path with atomic outbox production.
 3. Declare and enforce the in-process module dependency map: complete and
    validated.
 4. Make `main.py` the sole explicit composition root and make configuration
@@ -760,10 +811,12 @@ are complete and validated.
    their absence is frozen in regression and the retained List Fills history
    names authoritative execution reconciliation. Complete and validated.
 9. Reassess process boundaries and durable messaging only after the in-process
-   contracts and failure semantics are stable. This item must explicitly make
-   every stealth lifecycle audit transition eventually durable through an
-   atomic outbox/delivery design with idempotent replay and per-`client_order_id`
-   ordering; current hook delivery remains best effort until then.
+   contracts and failure semantics are stable: complete through Stage 9.2C.
+   Placement-attempt recovery, the immutable outbox, bounded delivery,
+   idempotent projection, exact requeue, and every current lifecycle producer
+   now form one atomic per-`client_order_id` path. The synchronous producer is
+   retired. Delivered-row retention and any process split remain deferred to
+   separately gated Stages 9.3 and 9.4.
 
 ### Pending Operator-Toolbox Safety Checklist
 
@@ -771,8 +824,8 @@ Status: Stages 1, 2, and 3A-3E are complete through the current implementation
 and validation gate. Stage 3E hardens the reset-owned candle path without
 executing it or changing best-effort reset success. The separately reviewed
 `market_tick` precision correction is also complete. Stage 3F,
-negative-maker/rebate production behavior, the future CLI, and modular-monolith
-checklist item 9 remain separately gated. Do not execute a tool or turn this
+negative-maker/rebate production behavior, and the future CLI remain separately
+gated. Do not execute a tool or turn this
 work into a parallel operator CLI implementation.
 
 ### Pending Market-Data Consistency Checklist

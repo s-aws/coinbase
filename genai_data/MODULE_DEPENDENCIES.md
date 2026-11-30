@@ -71,10 +71,12 @@ capability. Stage 5.4B.1 then introduces the consumer-owned
 `database.execution_persistence.DatabaseOrderPersistenceAdapter`. The fill
 repository contains no SQL or database import; the adapter delegates to the
 canonical `database.order` helpers without widening their lock or transaction
-scope. Stage 5.4B.2 adds `OrderEventStreamPersistence` to the same adapter and
-removes the publisher's database module and lazy database import. Event,
-lifecycle-history, snapshot, and latest-marker writes remain independent and
-best effort. `main.py` supplies both required capabilities to `OrderEngine`.
+scope. Stage 5.4B.2 added `OrderEventStreamPersistence` to the same adapter and
+removed the publisher's database module and lazy database import. At that
+checkpoint event, lifecycle-history, snapshot, and latest-marker writes
+remained independent and best effort. Stage 9.2C later retired those lifecycle
+writer methods while leaving the ordinary event-stream capability in place.
+`main.py` supplies the required capability to `OrderEngine`.
 Stage 5.4B.3 adds `SpanParentOrderReader`; the bridge requires that one-method
 capability for deterministic span retry verification and no longer imports
 `database.order`. `main.py` supplies the same adapter, and the canonical helper
@@ -194,11 +196,10 @@ terminal-decision key.
 The frozen totals are zero reverse imports, zero runtime import cycles, 19
 broad constructor capabilities, and five reflection signatures.
 
-Stage 9.2B adds only an enum-backed domain transition value and inactive
-persistence storage. `database.order` continues to own SQL and transaction
-primitives, while `database.schema` continues to own bootstrap orchestration.
-No runtime producer, lifecycle registry, projection adapter, composition edge,
-reverse import, broad capability, or process boundary changes at this stage.
+Stage 9.2B added only an enum-backed domain transition value and initially
+inactive persistence storage. `database.order` continues to own SQL and
+transaction primitives, while `database.schema` continues to own bootstrap
+orchestration.
 
 Stage 9.2D adds a delivery-only application edge. The consumer-owned
 `StealthLifecycleDeliveryPersistence` protocol stays in `core.execution_ports`;
@@ -206,8 +207,17 @@ Stage 9.2D adds a delivery-only application edge. The consumer-owned
 records, while `database.execution_persistence` delegates to the SQL and
 transaction owner in `database.order`. `main.py` composes one dispatcher and
 `ExecutionCore` exposes only health plus exact requeue. No business-to-database
-import, producer edge, registry bypass, broker, reverse dependency, or process
-split is introduced.
+import, broker, reverse dependency, or process split is introduced.
+
+Stage 9.2C adds producer capabilities to the existing consumer-owned stealth
+persistence protocols. `StealthOrderManager` creates typed transition/state
+records; `database.execution_persistence` delegates them to operation-specific
+transactions in `database.order`. Placement admission/finalization and terminal
+child creation extend their existing atomic owners rather than introducing a
+parallel repository. The synchronous lifecycle registry, its manager/engine
+constructor edges, and legacy independent lifecycle writer methods are
+removed. Delivery remains an in-process business component over its narrow
+port, so the cutover adds no reverse import or process boundary.
 
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It
 owns JSON-RPC framing plus committed inbound param, method-correlated outbound

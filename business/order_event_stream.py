@@ -1,8 +1,8 @@
 ﻿"""Order event stream publisher and hook registration.
 
-Provides a thin integration layer that writes normalized lifecycle events
-through existing extension hooks (fill, websocket status, order submission,
-and stealth lifecycle).
+Provides a thin integration layer that writes normalized order events through
+existing fill, websocket-status, and order-submission extension hooks. Stealth
+lifecycle projections are delivered independently from the durable outbox.
 """
 
 import uuid
@@ -14,7 +14,6 @@ from core.enums import (
     EventTriggerType,
     LiquidityAssumption,
     OrderStatus,
-    StealthLifecycleEvent,
     StealthOrderStatus,
 )
 from core.execution_ports import OrderEventStreamPersistence
@@ -188,7 +187,6 @@ class OrderEventStreamPublisher:
         websocket_hooks=None,
         fill_event_hooks=None,
         order_placement_hooks=None,
-        stealth_lifecycle_hooks=None,
     ) -> None:
         """Register publisher hooks on existing integration points.
 
@@ -198,13 +196,6 @@ class OrderEventStreamPublisher:
             websocket_hooks:        WebSocketHookRegistry (optional).
             fill_event_hooks:       FillEventHookRegistry (optional).
             order_placement_hooks:  OrderPlacementHookRegistry (optional).
-            stealth_lifecycle_hooks: StealthLifecycleHookRegistry (optional). When
-                                    provided, every StealthLifecycleEvent transition is
-                                    written to order_event_stream under the event_type
-                                    ``stealth_<event_lower>`` (e.g. ``stealth_reveal_failed``).
-                                    Also persists last_lifecycle_event + failure_reason to
-                                    the stealth_orders table through the injected
-                                    audit persistence capability.
         """
         if not self.enabled:
             return
@@ -228,11 +219,6 @@ class OrderEventStreamPublisher:
         if order_placement_hooks:
             order_placement_hooks.register_pre_submission(self._pre_submission_hook)
             order_placement_hooks.register_post_submission(self._post_submission_hook)
-
-        if stealth_lifecycle_hooks:
-            stealth_lifecycle_hooks.register_on_transition(
-                self._stealth_lifecycle_hook
-            )
 
     def _pre_submission_hook(self, order: Dict[str, Any]) -> None:
         """Emit stealth condition-met events before REST submission when applicable."""
@@ -356,83 +342,3 @@ class OrderEventStreamPublisher:
                     idempotency_key=follow_up_key,
                     status_to=StealthOrderStatus.PENDING.value,
                 )
-
-    # ------------------------------------------------------------------
-    # StealthLifecycleHookRegistry handler
-    # ------------------------------------------------------------------
-
-    def _stealth_lifecycle_hook(
-        self, stealth_order_id: str, event, context: Dict[str, Any]
-    ) -> None:
-        """Publish a stealth lifecycle event to order_event_stream and persist to DB.
-
-        Three side effects:
-        1. Writes an immutable row to order_event_stream for the play-by-play audit trail.
-        2. Writes a dedicated row to stealth_order_lifecycle_history for state-change audit.
-        3. Updates last_lifecycle_event and failure_reason for diagnostics and
-           restart-time inspection.
-        """
-        event_str = event.value if hasattr(event, "value") else str(event)
-        event_type = f"stealth_{event_str.lower()}"
-        failure_reason = context.get("failure_reason")
-        key = (
-            f"stealth_lc:{stealth_order_id}:{event_str}:"
-            f"{context.get('placed_order_id', '')}:{context.get('timestamp', '')}"
-        )
-
-        payload = dict(context)
-        payload["stealth_order_id"] = stealth_order_id
-        payload["lifecycle_event"] = event_str
-
-        self.publish_event(
-            event_type=event_type,
-            source_channel=EventSourceChannel.STEALTH_LIFECYCLE_HOOK.value,
-            payload=payload,
-            idempotency_key=key,
-            status_to=event_str,
-        )
-
-        try:
-            self.persistence.append_stealth_lifecycle_event(
-                stealth_order_id=stealth_order_id,
-                lifecycle_event=event_str,
-                context=context,
-            )
-        except Exception as exc:
-            logger.warning(
-                f"[OrderEventStream] Failed to write lifecycle history "
-                f"{event_str} for {stealth_order_id}: {exc}"
-            )
-
-        # Event-scoped snapshots for reveal-timing forensics.
-        if event_str in {
-            StealthLifecycleEvent.CONDITION_WATCHING.value,
-            StealthLifecycleEvent.CONDITION_RESET.value,
-            StealthLifecycleEvent.CONDITION_MET.value,
-            StealthLifecycleEvent.REVEAL_SUCCEEDED.value,
-        }:
-            try:
-                self.persistence.append_stealth_snapshot(
-                    stealth_order_id=stealth_order_id,
-                    lifecycle_event=event_str,
-                    context=context,
-                )
-            except Exception as exc:
-                logger.warning(
-                    f"[OrderEventStream] Failed to write lifecycle snapshot "
-                    f"{event_str} for {stealth_order_id}: {exc}"
-                )
-
-        # Persist the latest lifecycle marker for operational diagnostics and
-        # restart-time inspection. This audit path remains best effort.
-        try:
-            self.persistence.update_stealth_lifecycle_marker(
-                stealth_order_id=stealth_order_id,
-                lifecycle_event=event_str,
-                failure_reason=failure_reason,
-            )
-        except Exception as exc:
-            logger.warning(
-                f"[OrderEventStream] Failed to persist lifecycle event "
-                f"{event_str} for {stealth_order_id}: {exc}"
-            )

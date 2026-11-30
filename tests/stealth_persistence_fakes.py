@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from core.enums import (
     FollowUpKind,
     OrderPlacementOutcome,
+    OrderStatus,
+    StealthOrderStatus,
     StealthPlacementAttemptStatus,
     TerminalFollowUpDecision,
 )
@@ -17,6 +19,8 @@ from core.models import (
     StealthPlacementAttempt,
     StealthPlacementAttemptIntent,
     StealthPlacementFinalization,
+    StealthLifecycleTransition,
+    StealthOrderStateSnapshot,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -34,6 +38,10 @@ class InertStealthPersistence:
         self.accepted_stealth_states: Dict[
             str, StealthAcceptedPlacementState
         ] = {}
+        self.lifecycle_transitions: List[StealthLifecycleTransition] = []
+        self.committed_stealth_states: List[StealthOrderStateSnapshot] = []
+        self.placement_parent_statuses: List[tuple[str, str]] = []
+        self._placement_block_reasons: Dict[str, Optional[str]] = {}
 
     def ensure_stealth_order_storage(self) -> None:
         return None
@@ -42,6 +50,59 @@ class InertStealthPersistence:
         return True
 
     def update_stealth_order(self, **_kwargs: Any) -> bool:
+        return True
+
+    def commit_stealth_order_state(
+        self,
+        state: StealthOrderStateSnapshot,
+        *,
+        expected_status: StealthOrderStatus,
+        transitions: Sequence[StealthLifecycleTransition],
+    ) -> bool:
+        del expected_status
+        self.committed_stealth_states.append(state)
+        self.lifecycle_transitions.extend(transitions)
+        return True
+
+    def commit_stealth_order_execution_state(
+        self,
+        state: StealthOrderStateSnapshot,
+        *,
+        expected_status: StealthOrderStatus,
+        transitions: Sequence[StealthLifecycleTransition],
+        placement_client_order_id: str,
+        placement_status: OrderStatus,
+        logical_status: OrderStatus,
+    ) -> Mapping[str, Any]:
+        del expected_status
+        result = self.update_order_parent_execution_statuses(
+            placement_client_order_id,
+            placement_status.value,
+            logical_status=logical_status.value,
+            expected_execution_owner_client_order_id=state.client_order_id,
+        )
+        if not (
+            result.get("placement_updated")
+            and result.get("execution_owner_updated")
+        ):
+            return result
+        self.committed_stealth_states.append(state)
+        self.lifecycle_transitions.extend(transitions)
+        return result
+
+    def record_stealth_placement_block(
+        self,
+        transition: StealthLifecycleTransition,
+    ) -> bool:
+        previous = self._placement_block_reasons.get(
+            transition.client_order_id
+        )
+        self._placement_block_reasons[
+            transition.client_order_id
+        ] = transition.failure_reason
+        if previous == transition.failure_reason:
+            return False
+        self.lifecycle_transitions.append(transition)
         return True
 
     def get_stealth_order(
@@ -138,6 +199,7 @@ class InertStealthPersistence:
     def prepare_stealth_placement_attempt(
         self,
         intent: StealthPlacementAttemptIntent,
+        transition: StealthLifecycleTransition,
     ) -> StealthPlacementAdmission:
         existing = self._placement_attempts.get(
             intent.placement_client_order_id
@@ -185,6 +247,7 @@ class InertStealthPersistence:
             context=dict(intent.context),
         )
         self._placement_attempts[intent.placement_client_order_id] = attempt
+        self.lifecycle_transitions.append(transition)
         return StealthPlacementAdmission(attempt=attempt)
 
     def finalize_stealth_placement_attempt(
@@ -195,8 +258,15 @@ class InertStealthPersistence:
         exchange_order_id: Optional[str],
         failure_reason: Optional[str],
         accepted_state: Optional[StealthAcceptedPlacementState] = None,
+        failed_state: Optional[StealthOrderStateSnapshot] = None,
+        transition: Optional[StealthLifecycleTransition] = None,
     ) -> StealthPlacementFinalization:
+        del failed_state
         attempt = self._placement_attempts[placement_client_order_id]
+        if outcome is not OrderPlacementOutcome.ACCEPTED:
+            self.placement_parent_statuses.append(
+                (placement_client_order_id, OrderStatus.FAILED.value)
+            )
         status = {
             OrderPlacementOutcome.ACCEPTED: (
                 StealthPlacementAttemptStatus.ACCEPTED
@@ -239,6 +309,8 @@ class InertStealthPersistence:
             self.accepted_stealth_states[
                 placement_client_order_id
             ] = accepted_state
+        if transition is not None:
+            self.lifecycle_transitions.append(transition)
         return StealthPlacementFinalization(attempt=finalized)
 
     def abort_stealth_placement_attempt(
@@ -318,6 +390,7 @@ class InertStealthPersistence:
         )
         return {
             "placement_updated": True,
+            "execution_owner_valid": True,
             "execution_owner_updated": True,
         }
 
@@ -361,6 +434,7 @@ class InertStealthPersistence:
         self,
         origin: TerminalFollowUpOrigin,
         child: TerminalFollowUpChildIntent,
+        transition: StealthLifecycleTransition,
     ) -> TerminalFollowUpCommitResult:
         existing = self.get_terminal_follow_up_decision(origin)
         if existing is not None:
@@ -373,6 +447,7 @@ class InertStealthPersistence:
             follow_up_client_order_id=child.child_client_order_id,
         )
         self._terminal_decisions[self._terminal_key(origin)] = result
+        self.lifecycle_transitions.append(transition)
         return result
 
 
