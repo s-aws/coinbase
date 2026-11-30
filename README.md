@@ -94,6 +94,8 @@ tracks the corresponding Coinbase placement.
 - PostgreSQL persistence for parent/child state, stealth lifecycle, reveal and
   move history, authoritative REST fill entries, provisional order-observation
   audit, exact execution/retry/effect state, event stream, and market telemetry.
+  The required schema includes an inactive lifecycle-outbox foundation; runtime
+  lifecycle audit delivery remains synchronous and best effort.
 - Two browser tools: stealth management and order-span creation, both using
   the embedded versioned JSON-RPC operator transport.
 - Optional hotpoint auto-replication with per-order opt-in, rate limiting,

@@ -5,7 +5,7 @@ import subprocess
 import sys
 import uuid
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -17,6 +17,7 @@ from core.enums import (
     OrderPlacementOutcome,
     OrderSide,
     OrderStatus,
+    StealthLifecycleEvent,
     StealthOrderStatus,
     StealthPlacementAttemptKind,
     StealthPlacementAttemptStatus,
@@ -25,11 +26,13 @@ from core.enums import (
 from core.exceptions import DatabaseTransactionError
 from core.models import (
     StealthAcceptedPlacementState,
+    StealthLifecycleTransition,
     StealthPlacementAttemptIntent,
 )
 from database.database import PostgresDB
 from database.execution_persistence import DatabaseOrderPersistenceAdapter
 from database.order import (
+    _insert_stealth_lifecycle_outbox_with_cursor,
     clear_all_stealth_orders,
     update_order_parent_execution_statuses,
 )
@@ -79,7 +82,7 @@ def fresh_runtime_schema(monkeypatch):
 
 
 def test_database_schema_bootstrap_is_complete_and_idempotent():
-    assert len(REQUIRED_TABLES) == 13
+    assert len(REQUIRED_TABLES) == 14
     assert "conditional_orders" not in REQUIRED_TABLES
 
     initialize_database_schema()
@@ -293,6 +296,129 @@ def test_database_schema_bootstrap_is_complete_and_idempotent():
         """
     )
     assert placement_attempt_foreign_keys == []
+
+    lifecycle_outbox_columns = db.execute_query(
+        """
+        SELECT column_name, data_type, character_maximum_length, is_nullable
+          FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name = 'stealth_lifecycle_outbox'
+         ORDER BY ordinal_position
+        """
+    )
+    assert lifecycle_outbox_columns == [
+        {
+            "column_name": "outbox_id",
+            "data_type": "bigint",
+            "character_maximum_length": None,
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "event_id",
+            "data_type": "uuid",
+            "character_maximum_length": None,
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "contract_version",
+            "data_type": "smallint",
+            "character_maximum_length": None,
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "client_order_id",
+            "data_type": "character varying",
+            "character_maximum_length": 64,
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "root_client_order_id",
+            "data_type": "character varying",
+            "character_maximum_length": 64,
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "placement_client_order_id",
+            "data_type": "character varying",
+            "character_maximum_length": 64,
+            "is_nullable": "YES",
+        },
+        {
+            "column_name": "exchange_order_id",
+            "data_type": "character varying",
+            "character_maximum_length": 64,
+            "is_nullable": "YES",
+        },
+        {
+            "column_name": "lifecycle_event",
+            "data_type": "character varying",
+            "character_maximum_length": 64,
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "status_from",
+            "data_type": "character varying",
+            "character_maximum_length": 32,
+            "is_nullable": "YES",
+        },
+        {
+            "column_name": "status_to",
+            "data_type": "character varying",
+            "character_maximum_length": 32,
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "occurred_at",
+            "data_type": "timestamp with time zone",
+            "character_maximum_length": None,
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "failure_reason",
+            "data_type": "character varying",
+            "character_maximum_length": 512,
+            "is_nullable": "YES",
+        },
+        {
+            "column_name": "context_json",
+            "data_type": "jsonb",
+            "character_maximum_length": None,
+            "is_nullable": "NO",
+        },
+        {
+            "column_name": "enqueued_at",
+            "data_type": "timestamp with time zone",
+            "character_maximum_length": None,
+            "is_nullable": "NO",
+        },
+    ]
+    lifecycle_outbox_foreign_keys = db.execute_query(
+        """
+        SELECT constraint_name
+          FROM information_schema.table_constraints
+         WHERE table_schema = current_schema()
+           AND table_name = 'stealth_lifecycle_outbox'
+           AND constraint_type = 'FOREIGN KEY'
+        """
+    )
+    assert lifecycle_outbox_foreign_keys == []
+    lifecycle_outbox_indexes = db.execute_query(
+        """
+        SELECT indexdef
+          FROM pg_catalog.pg_indexes
+         WHERE schemaname = current_schema()
+           AND tablename = 'stealth_lifecycle_outbox'
+        """
+    )
+    index_definitions = [row["indexdef"] for row in lifecycle_outbox_indexes]
+    assert any(
+        "UNIQUE INDEX" in definition and "(event_id)" in definition
+        for definition in index_definitions
+    )
+    assert any(
+        "(client_order_id, outbox_id)" in definition
+        for definition in index_definitions
+    )
 
 
 def _seed_stealth_placement_root(
@@ -610,6 +736,74 @@ def test_failed_journal_insert_rolls_back_parent_and_guarded_cleanup_retains_jou
         db.disconnect()
 
 
+def test_inactive_lifecycle_outbox_insert_is_unique_and_survives_cleanup(
+    fresh_runtime_schema,
+    monkeypatch,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    initialize_database_schema()
+    stealth_order_id = str(uuid.uuid4())
+    event_id = str(uuid.uuid4())
+    transition = StealthLifecycleTransition(
+        event_id=event_id,
+        client_order_id=stealth_order_id,
+        root_client_order_id=stealth_order_id,
+        event=StealthLifecycleEvent.CANCELLED,
+        status_from=StealthOrderStatus.TRIGGERED,
+        status_to=StealthOrderStatus.CANCELLED,
+        occurred_at=datetime.now(timezone.utc),
+        context={"source": "regression"},
+    )
+    try:
+        _seed_stealth_placement_root(db, stealth_order_id)
+        with db.get_cursor() as cursor:
+            outbox_id = _insert_stealth_lifecycle_outbox_with_cursor(
+                cursor,
+                transition,
+            )
+
+        with pytest.raises(Exception):
+            with db.get_cursor() as cursor:
+                _insert_stealth_lifecycle_outbox_with_cursor(
+                    cursor,
+                    transition,
+                )
+
+        stored = db.execute_query(
+            """
+            SELECT outbox_id, event_id::text AS event_id,
+                   lifecycle_event, status_from, status_to, context_json
+              FROM stealth_lifecycle_outbox
+             WHERE client_order_id = %s
+            """,
+            (stealth_order_id,),
+        )
+        assert stored == [{
+            "outbox_id": outbox_id,
+            "event_id": event_id,
+            "lifecycle_event": StealthLifecycleEvent.CANCELLED.value,
+            "status_from": StealthOrderStatus.TRIGGERED.value,
+            "status_to": StealthOrderStatus.CANCELLED.value,
+            "context_json": {"source": "regression"},
+        }]
+
+        db.execute_update(
+            "UPDATE stealth_orders SET status = 'CANCELLED' "
+            "WHERE stealth_order_id = %s",
+            (stealth_order_id,),
+        )
+        result = clear_all_stealth_orders(db_client=db)
+
+        assert result["success"] is True
+        assert db.execute_query(
+            "SELECT event_id::text AS event_id FROM stealth_lifecycle_outbox"
+        ) == [{"event_id": event_id}]
+    finally:
+        db.disconnect()
+
+
 def test_schema_bootstrap_does_not_import_live_runtime_configuration():
     source = (PROJECT_ROOT / "database" / "order.py").read_text(encoding="utf-8")
 
@@ -708,7 +902,7 @@ def test_runtime_database_bootstrap_verifies_target_and_required_schema(
     assert f"Configured runtime database: {configured_target}" in result.stdout
     assert "Connected database identity:" in result.stdout
     assert "Fresh trading-state check:" in result.stdout
-    assert "13 required tables verified" in result.stdout
+    assert "14 required tables verified" in result.stdout
     assert (
         f"Runtime database schema bootstrap complete for {configured_target}."
         in result.stdout

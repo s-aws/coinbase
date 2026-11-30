@@ -244,7 +244,7 @@ Primary mutable structures:
 `database/order.py` owns the canonical table definitions and forward
 migrations. `database/schema.py` owns the single ordered additive bootstrap:
 `SCHEMA_INITIALIZERS` defines dependency order and `REQUIRED_TABLES` exposes
-the 13-table required trading set; `verify_database_schema()` confirms it exists,
+the 14-table required trading set; `verify_database_schema()` confirms it exists,
 and `verify_fresh_runtime_database()` rejects unknown public tables or existing
 trading rows. Foreground deployment enters through `scripts/deploy_runtime.sh`,
 which composes the database-only `scripts/bootstrap_runtime_database.sh`; test
@@ -257,8 +257,9 @@ deployment.
 Database-backed order rows are the durable authority. Runtime manager caches
 are working execution state, while dashboard state, event-stream rows,
 lifecycle history/snapshots, and latest lifecycle markers are projections.
-Stealth lifecycle audit delivery is currently synchronous and fail-soft, so
-those audit projections may be incomplete until durable outbox work is added.
+Stealth lifecycle audit delivery remains synchronous and fail-soft, so those
+audit projections may be incomplete. Stage 9.2B provisions an inactive outbox
+contract and table only; it does not yet write or dispatch lifecycle events.
 
 ### `order_parent`
 Stores strategy roots, linked logical children, and distinct exchange-placement
@@ -306,6 +307,24 @@ Its immutable intent fields include attempt kind, placement and logical/root
 replacement limit, and context. Mutable recovery evidence is limited to the
 typed attempt status, exchange `order_id`, bounded failure reason, recovery
 count, and timestamps.
+
+### `stealth_lifecycle_outbox`
+
+Inactive Stage 9.2B storage for a future transactional lifecycle outbox. Each
+row carries a unique UUID `event_id`, contract version, logical and flat-root
+`client_order_id` values, optional placement `client_order_id`, optional
+Coinbase `order_id` evidence, enum-backed lifecycle event, explicit
+`status_from`/`status_to`, UTC occurrence time, bounded failure reason, and a
+JSON object context. An identity-backed `outbox_id` plus the
+`(client_order_id, outbox_id)` index provides deterministic per-logical-order
+read order for the later dispatcher.
+
+The table deliberately has no foreign key to canonical order rows, so guarded
+stealth cleanup cannot cascade away transition evidence. The internal insert
+helper accepts a caller-owned cursor and has no auto-committing public wrapper;
+future producers must write canonical state and the outbox row in one database
+transaction. There are currently no producers, consumers, delivery fields,
+retry leases, or runtime rows. Only the full operator reset erases the table.
 
 ### `terminal_follow_up_decisions`
 

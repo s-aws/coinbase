@@ -12,7 +12,7 @@ an explicit user request.
 | [test_exceptions.py](test_exceptions.py) | 33 | Comprehensive tests for custom exception system. |
 | [test_lot_tracking_integration.py](test_lot_tracking_integration.py) | 5 | Integration tests for exact-ledger lot-based profit-aware execution. |
 
-## tests/unit (41 files)
+## tests/unit (42 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -37,6 +37,7 @@ an explicit user request.
 | [test_order_helpers.py](unit/test_order_helpers.py) | 21 | Test the resolve_order_size and resolve_order_side helper functions. |
 | [test_order_id_and_followup_rules.py](unit/test_order_id_and_followup_rules.py) | 3 | Unit tests for order ID contracts and stealth follow-up invariants. |
 | [test_stealth_lifecycle_hooks.py](unit/test_stealth_lifecycle_hooks.py) | 6 | Contracts for the retained best-effort stealth lifecycle audit registry. |
+| [test_stealth_lifecycle_outbox.py](unit/test_stealth_lifecycle_outbox.py) | 5 | Immutable transition-envelope and cursor-owned inactive outbox contracts. |
 | [test_order_moves.py](unit/test_order_moves.py) | 25 | Tests for the order move mechanism. |
 | [test_orderbook_v2.py](unit/test_orderbook_v2.py) | 56 | Unit tests for the v2 :mod:core.orderbook module. |
 | [test_parent_order_race_condition.py](unit/test_parent_order_race_condition.py) | 3 | Test for duplicate parent order insertion race condition fix. |
@@ -86,7 +87,7 @@ an explicit user request.
 | [test_dashboard_move_revealed_handler.py](regression/test_dashboard_move_revealed_handler.py) | 6 | Regression tests for the move_revealed_stealth_order dashboard |
 | [test_dashboard_rehide.py](regression/test_dashboard_rehide.py) | 6 | Manual Rehide uses the bridge and reports intent, never inferred exchange truth. |
 | [test_dashboard_startup_admission.py](regression/test_dashboard_startup_admission.py) | 9 | Dashboard admission remains fail-closed through runtime startup. |
-| [test_database_schema_bootstrap.py](regression/test_database_schema_bootstrap.py) | 9 | Complete schema provisioning plus guarded fresh-runtime deployment validation. |
+| [test_database_schema_bootstrap.py](regression/test_database_schema_bootstrap.py) | 14 | Complete schema provisioning plus guarded fresh-runtime deployment validation. |
 | [test_db_cursor_thread_safety.py](regression/test_db_cursor_thread_safety.py) | 2 | Regression: PostgresDB.get_cursor() must serialize cursor access across threads. |
 | [test_deployment_automation.py](regression/test_deployment_automation.py) | 6 | Release/deployment composition, exclusions, and stable paused-health contracts. |
 | [test_execution_core_contract.py](regression/test_execution_core_contract.py) | 12 | Contract and composition coverage for the transport-neutral execution boundary. |

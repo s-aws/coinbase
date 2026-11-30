@@ -36,6 +36,7 @@ from core.enums import (
 )
 from core.exceptions import DatabaseConnectionError, OrderPersistenceError, DatabaseTransactionError
 from core.models import (
+    STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION,
     AuthoritativeExecutionSummary,
     AuthoritativeFill,
     ExecutionObservationCommit,
@@ -49,6 +50,7 @@ from core.models import (
     StealthPlacementAttempt,
     StealthPlacementAttemptIntent,
     StealthPlacementFinalization,
+    StealthLifecycleTransition,
     TerminalFollowUpChildIntent,
     TerminalFollowUpCommitResult,
     TerminalFollowUpOrigin,
@@ -314,6 +316,150 @@ def create_stealth_placement_attempts_table(
     with client.get_cursor() as cursor:
         cursor.execute(create_table_query)
     print("stealth_placement_attempts table done.")
+
+
+def create_stealth_lifecycle_outbox_table(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> None:
+    """Create the inactive non-cascading lifecycle transition outbox.
+
+    Stage 9.2B defines storage only. No runtime producer writes this table and
+    no dispatcher consumes it until the separately approved atomic cutover.
+    The absence of a foreign key is intentional: guarded projection cleanup
+    must never cascade away undelivered transition evidence.
+    """
+
+    create_table_query = f"""
+    CREATE TABLE IF NOT EXISTS stealth_lifecycle_outbox (
+        outbox_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        event_id UUID UNIQUE NOT NULL,
+        contract_version SMALLINT NOT NULL CHECK (
+            contract_version = {STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION}
+        ),
+        client_order_id VARCHAR(64) NOT NULL,
+        root_client_order_id VARCHAR(64) NOT NULL,
+        placement_client_order_id VARCHAR(64),
+        exchange_order_id VARCHAR(64),
+        lifecycle_event VARCHAR(64) NOT NULL CHECK (
+            lifecycle_event IN (
+                '{StealthLifecycleEvent.CREATED.value}',
+                '{StealthLifecycleEvent.CONDITION_WATCHING.value}',
+                '{StealthLifecycleEvent.CONDITION_RESET.value}',
+                '{StealthLifecycleEvent.CONDITION_MET.value}',
+                '{StealthLifecycleEvent.REVEAL_ATTEMPTED.value}',
+                '{StealthLifecycleEvent.PLACEMENT_BLOCKED.value}',
+                '{StealthLifecycleEvent.REVEAL_FAILED.value}',
+                '{StealthLifecycleEvent.REVEAL_SUCCEEDED.value}',
+                '{StealthLifecycleEvent.FILL_RECEIVED.value}',
+                '{StealthLifecycleEvent.EXECUTED.value}',
+                '{StealthLifecycleEvent.CANCELLED.value}'
+            )
+        ),
+        status_from VARCHAR(32) CHECK (
+            status_from IS NULL OR status_from IN (
+                '{StealthOrderStatus.HIDDEN.value}',
+                '{StealthOrderStatus.PENDING.value}',
+                '{StealthOrderStatus.TRIGGERED.value}',
+                '{StealthOrderStatus.REVEALED.value}',
+                '{StealthOrderStatus.ERROR.value}',
+                '{StealthOrderStatus.EXECUTED.value}',
+                '{StealthOrderStatus.CANCELLED.value}'
+            )
+        ),
+        status_to VARCHAR(32) NOT NULL CHECK (
+            status_to IN (
+                '{StealthOrderStatus.HIDDEN.value}',
+                '{StealthOrderStatus.PENDING.value}',
+                '{StealthOrderStatus.TRIGGERED.value}',
+                '{StealthOrderStatus.REVEALED.value}',
+                '{StealthOrderStatus.ERROR.value}',
+                '{StealthOrderStatus.EXECUTED.value}',
+                '{StealthOrderStatus.CANCELLED.value}'
+            )
+        ),
+        occurred_at TIMESTAMPTZ NOT NULL,
+        failure_reason VARCHAR(512),
+        context_json JSONB NOT NULL DEFAULT '{{}}'::jsonb CHECK (
+            jsonb_typeof(context_json) = 'object'
+        ),
+        enqueued_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_stealth_lifecycle_outbox_client_order
+        ON stealth_lifecycle_outbox (client_order_id, outbox_id);
+    """
+    client = db_client if db_client is not None else DB_CLIENT
+    with client.get_cursor() as cursor:
+        cursor.execute(create_table_query)
+    print("stealth_lifecycle_outbox table done.")
+
+
+def _insert_stealth_lifecycle_outbox_with_cursor(
+    cursor: Any,
+    transition: StealthLifecycleTransition,
+) -> int:
+    """Insert one transition through a caller-owned database transaction.
+
+    This deliberately has no auto-committing public wrapper. Future producers
+    must invoke it from the same cursor transaction as their canonical state
+    mutation; exposing a separate append operation would recreate the current
+    lifecycle crash window under an outbox name.
+    """
+
+    if not isinstance(transition, StealthLifecycleTransition):
+        raise TypeError("transition must be a StealthLifecycleTransition")
+
+    cursor.execute(
+        """
+        INSERT INTO stealth_lifecycle_outbox (
+            event_id,
+            contract_version,
+            client_order_id,
+            root_client_order_id,
+            placement_client_order_id,
+            exchange_order_id,
+            lifecycle_event,
+            status_from,
+            status_to,
+            occurred_at,
+            failure_reason,
+            context_json
+        ) VALUES (
+            %s::uuid, %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s, %s::jsonb
+        )
+        RETURNING outbox_id
+        """,
+        (
+            transition.event_id,
+            transition.contract_version,
+            transition.client_order_id,
+            transition.root_client_order_id,
+            transition.placement_client_order_id,
+            transition.exchange_order_id,
+            transition.event.value,
+            (
+                transition.status_from.value
+                if transition.status_from is not None
+                else None
+            ),
+            transition.status_to.value,
+            transition.occurred_at,
+            transition.failure_reason,
+            json.dumps(
+                dict(transition.context),
+                sort_keys=True,
+                default=_json_default_for_db,
+            ),
+        ),
+    )
+    inserted = cursor.fetchone()
+    if inserted is None:
+        raise DatabaseTransactionError(
+            "Stealth lifecycle outbox insert returned no identity",
+            client_order_id=transition.client_order_id,
+        )
+    return int(inserted[0])
 
 
 def create_terminal_follow_up_decisions_table(
@@ -2527,8 +2673,9 @@ def clear_all_stealth_orders(
     
     Deletes all records from the stealth_orders table. Due to cascading delete
     constraints, related snapshots and reveal history are deleted. The
-    non-cascading ``stealth_placement_attempts`` journal is retained for
-    operator evidence; only the full reset utility erases it.
+    non-cascading ``stealth_placement_attempts`` journal and inactive
+    ``stealth_lifecycle_outbox`` evidence are retained; only the full reset
+    utility erases them.
     
     Returns:
         Dict with clear operation result:
@@ -2575,7 +2722,7 @@ def clear_all_stealth_orders(
         if rows_deleted > 0:
             print(
                 "   (Cascaded: snapshots and reveal history deleted; "
-                "placement-attempt journal retained)"
+                "placement-attempt journal and lifecycle outbox retained)"
             )
         
         return result

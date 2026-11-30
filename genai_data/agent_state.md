@@ -3,6 +3,40 @@
 ## Status
 
 - Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
+  Stage 9.2B only.
+- Completed implementation objective: add the inactive durable lifecycle-outbox
+  foundation and immutable transition contract without changing runtime
+  lifecycle production, delivery, projection, or operator behavior.
+- Approval: after a focused lifecycle-producer, transaction, projection,
+  retention, deployment, test, documentation, and repository-graph review, the
+  operator explicitly approved Stage 9.2B implementation on 2026-11-30.
+- Approved scope: one enum-backed immutable lifecycle-transition model; one
+  non-cascading `stealth_lifecycle_outbox` table with versioned payload,
+  internal `client_order_id` identities, explicit status direction, stable
+  event identity, and per-client ordering evidence; one cursor-owned internal
+  insert primitive with no auto-committing public append path; canonical
+  schema/bootstrap/reset reconciliation; tests; living documentation;
+  repository graph; and one task-ending commit.
+- Explicit non-goals: no producer cutover, runtime outbox write, dispatcher,
+  delivery status/lease/retry/quarantine field, projection idempotency change,
+  lifecycle-hook removal, new lifecycle emission, `REVEAL_ATTEMPTED` behavior,
+  pre-reveal cancellation repair, guarded-cleanup behavior change, UI/API/CLI
+  or protocol change, process split, deployment, reset execution, production
+  database mutation, Coinbase activity, Git push, Stage 9.2C+, Stage 3F,
+  negative-maker behavior, or future CLI work.
+- Accepted staging constraint: Stage 9.2B provides no runtime durability by
+  itself. Stage 9.2C cannot ship without Stage 9.2D delivery and the minimum
+  pending-outbox cleanup guard; that later operational cutover remains
+  separately gated and unapproved.
+- Completion evidence: the immutable transition model, cursor-owned insertion,
+  non-cascading required table, bootstrap/reset reconciliation, unit and
+  database-backed regression coverage, living documentation, design spec, and
+  repository graph are reconciled. The complete local non-external gate passed
+  2,115 tests with 17 skipped and 11 external tests deselected. Changed-Python
+  compilation and `git diff --check` pass. The graph check records 377 files,
+  9,062 symbols, 1,699 indexed tests, and 215 semantic records with zero parse
+  findings, fatal errors, history-snapshot errors, or mismatches.
+- Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
   Stage 9.2A only.
 - Completed implementation objective: make every stealth exchange-placement
   attempt durably identifiable before REST submission, reject placement when
@@ -39,8 +73,9 @@
   build/check pass. The graph reports 376 files, 9,040 symbols, 1,693 indexed
   tests, and 213 semantic records with no parse findings, fatal errors,
   history-snapshot errors, or check mismatches.
-- Remaining boundary: Stage 9.2B and every later lifecycle-outbox or delivery
-  stage remain separately gated, unapproved, and unimplemented.
+- Superseded boundary note: Stage 9.2B was later approved and completed as
+  recorded above. Stage 9.2C and every operational delivery stage remain
+  separately gated, unapproved, and unimplemented.
 - Workflow stage: `COMPLETE` for Market-Data Consistency Checklist item 4.
 - Completed implementation objective: prevent a finite crossed public quote (`best_bid >
   best_ask`) from becoming a negative spread, satisfying a maximum-spread

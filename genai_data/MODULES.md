@@ -548,7 +548,9 @@ latter subsystem and cancel/re-entry distance policy are absent here.
 
 ### `database/order.py`
 Canonical table definitions, idempotent forward migrations, and write/read
-functions for core trading tables.
+functions for core trading tables. Stage 9.2B also owns the inactive
+non-cascading `stealth_lifecycle_outbox` definition and its internal
+caller-cursor insert primitive; no public auto-commit append path exists.
 
 ### `database/execution_persistence.py`
 Concrete structural adapter composed by `main.py`. Its span parent-row,
@@ -576,7 +578,9 @@ lock.
 Single ordered additive bootstrap for all required runtime trading tables.
 It also owns fresh-deployment and required-table verification. Guarded
 deployment, isolated test provisioning, and destructive reset recreation use
-this path so initializer coverage cannot drift between entry points.
+this path so initializer coverage cannot drift between entry points. The
+inactive lifecycle outbox is therefore provisioned everywhere even though no
+runtime lifecycle path writes it yet.
 
 ### `scripts/validate_release.sh`
 Read-only release gate for a clean worktree. Runs the complete local
@@ -659,7 +663,8 @@ Correlated `v1.runtime.status` poller used by deployment. A healthy result requi
 - `integration/order_placement_hooks.py`
 - `integration/stealth_lifecycle_hooks.py`: synchronous, fail-soft delivery to
   the best-effort stealth lifecycle audit subscriber. It is not an order store
-  or a general execution-interception framework.
+  or a general execution-interception framework. Stage 9.2B does not change or
+  bypass this runtime path.
 
 `main.py` is the only production lookup point for these process-global
 registries. It injects their narrow capabilities into the manager and engine;

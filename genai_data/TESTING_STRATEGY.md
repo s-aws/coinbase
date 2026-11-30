@@ -243,6 +243,15 @@ This guard exists to prevent accidental writes to production-like local DB insta
 - Schema or persistence change: add regression coverage around migration/compatibility and lock safety.
 - Stealth lifecycle change: add regression coverage for exchange-facing side effects, active placement state, mutation claims, bridge/dashboard wiring, and zero-fill/terminal-state guards.
 
+For the inactive Stage 9.2B lifecycle-outbox foundation, unit coverage freezes
+the immutable enum-backed envelope, UTC normalization, context detachment,
+cursor-owned serialization, and absence of a public auto-commit append path.
+Schema regression coverage freezes the required-table count, exact columns,
+unique event identity, per-client ordering index, absence of foreign keys,
+duplicate rejection, and retention through guarded stealth cleanup. Runtime
+producer and delivery semantics remain out of scope until their later atomic
+cutover.
+
 ## Stealth Lifecycle Test Checklist
 
 For cancellation/rearm changes, prove that:

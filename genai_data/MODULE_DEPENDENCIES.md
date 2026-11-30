@@ -194,6 +194,12 @@ terminal-decision key.
 The frozen totals are zero reverse imports, zero runtime import cycles, 19
 broad constructor capabilities, and five reflection signatures.
 
+Stage 9.2B adds only an enum-backed domain transition value and inactive
+persistence storage. `database.order` continues to own SQL and transaction
+primitives, while `database.schema` continues to own bootstrap orchestration.
+No runtime producer, lifecycle registry, projection adapter, composition edge,
+reverse import, broad capability, or process boundary changes at this stage.
+
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It
 owns JSON-RPC framing plus committed inbound param, method-correlated outbound
 result, and notification schemas. Lifecycle, persistence, exchange, and

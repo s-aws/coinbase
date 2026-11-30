@@ -21,6 +21,7 @@ and module summaries are in [TEST_FILES_INDEX.md](TEST_FILES_INDEX.md).
 | Flat hierarchy/terminal replay/caps | `regression/test_flat_hierarchy_stealth_placement.py`, `regression/test_replacement_slot_atomic_claim.py`, `regression/test_terminal_follow_up_recovery.py` |
 | Provisional observations/exact execution | `regression/test_cross_source_reconciliation.py`, `regression/test_user_channel_patch_dispatch.py`, `regression/test_main_startup_gate.py` |
 | Exact fill consumers and accounting | `unit/test_fill_ledger_persistence_adapter.py`, `unit/test_order_event_stream.py`, `test_lot_tracking_integration.py`, `regression/test_hotpoint_engine_integration.py` |
+| Inactive lifecycle-outbox foundation | `unit/test_stealth_lifecycle_outbox.py`, `regression/test_database_schema_bootstrap.py` |
 | Hotpoint persistence/origination/decay | `unit/test_hotpoint_persistence_adapter.py`, `regression/test_hotpoint_placer.py`, `regression/test_hotpoint_engine_integration.py`, `regression/test_hotpoint_decay_sweeper.py`, `regression/test_hotpoint_rate_limiter.py`, `regression/test_cross_source_reconciliation.py` |
 | Price/size/fee boundaries | `regression/test_price_normalization.py`, `regression/test_size_validation.py`, `regression/test_two_sided_fee_accounting.py`, `regression/test_filtered_fee_schedules.py` |
 | Product classification | `regression/test_product_type_resolution.py`, `unit/test_product_type_profitability_fix.py` |

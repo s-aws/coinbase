@@ -1,10 +1,13 @@
 """Data models - Core dataclasses for orders, positions, products."""
 
+import copy
 import math
+import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal
+from types import MappingProxyType
 from typing import List, Optional, Dict, Any, Mapping, Tuple, TypedDict
-from datetime import datetime
+from datetime import datetime, timezone
 
 from core.enums import (
     ExecutionEffectStatus,
@@ -19,12 +22,16 @@ from core.enums import (
     RepricingDistanceType,
     RepricingReferenceSource,
     RepricingUpdateMode,
+    StealthLifecycleEvent,
     StealthOrderStatus,
     StealthPlacementAttemptKind,
     StealthPlacementAttemptStatus,
     TargetMovementType,
     TerminalFollowUpDecision,
 )
+
+
+STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +181,113 @@ class HotpointDecayCandidate:
     product_id: str
     side: OrderSide
     price: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class StealthLifecycleTransition:
+    """Immutable versioned evidence for one logical stealth transition.
+
+    This model is the inactive Stage 9.2B outbox contract. Runtime producers do
+    not construct or persist it until the separately approved atomic cutover.
+    Internal identity is always expressed with ``client_order_id``; Coinbase's
+    ``order_id`` is optional corroborating exchange evidence only.
+    """
+
+    event_id: str
+    client_order_id: str
+    root_client_order_id: str
+    event: StealthLifecycleEvent
+    status_from: Optional[StealthOrderStatus]
+    status_to: StealthOrderStatus
+    occurred_at: datetime
+    context: Mapping[str, Any] = field(default_factory=dict)
+    placement_client_order_id: Optional[str] = None
+    exchange_order_id: Optional[str] = None
+    failure_reason: Optional[str] = None
+    contract_version: int = STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION
+
+    def __post_init__(self) -> None:
+        """Normalize stable fields and reject an ambiguous outbox envelope."""
+
+        try:
+            normalized_event_id = str(uuid.UUID(str(self.event_id)))
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError("event_id must be a canonical UUID") from exc
+        object.__setattr__(self, "event_id", normalized_event_id)
+
+        for field_name, value in (
+            ("client_order_id", self.client_order_id),
+            ("root_client_order_id", self.root_client_order_id),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field_name} must be a non-empty string")
+            normalized = value.strip()
+            if len(normalized) > 64:
+                raise ValueError(f"{field_name} cannot exceed 64 characters")
+            object.__setattr__(self, field_name, normalized)
+
+        for field_name, value in (
+            (
+                "placement_client_order_id",
+                self.placement_client_order_id,
+            ),
+            ("exchange_order_id", self.exchange_order_id),
+        ):
+            if value is None:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(
+                    f"{field_name} must be None or a non-empty string"
+                )
+            normalized = value.strip()
+            if len(normalized) > 64:
+                raise ValueError(f"{field_name} cannot exceed 64 characters")
+            object.__setattr__(self, field_name, normalized)
+
+        if not isinstance(self.event, StealthLifecycleEvent):
+            raise TypeError("event must be a StealthLifecycleEvent")
+        if self.status_from is not None and not isinstance(
+            self.status_from,
+            StealthOrderStatus,
+        ):
+            raise TypeError("status_from must be None or a StealthOrderStatus")
+        if not isinstance(self.status_to, StealthOrderStatus):
+            raise TypeError("status_to must be a StealthOrderStatus")
+
+        if not isinstance(self.occurred_at, datetime):
+            raise TypeError("occurred_at must be a datetime")
+        if (
+            self.occurred_at.tzinfo is None
+            or self.occurred_at.utcoffset() is None
+        ):
+            raise ValueError("occurred_at must include a UTC offset")
+        object.__setattr__(
+            self,
+            "occurred_at",
+            self.occurred_at.astimezone(timezone.utc),
+        )
+
+        if not isinstance(self.context, Mapping):
+            raise TypeError("context must be a mapping")
+        object.__setattr__(
+            self,
+            "context",
+            MappingProxyType(copy.deepcopy(dict(self.context))),
+        )
+
+        if self.failure_reason is not None:
+            if not isinstance(self.failure_reason, str):
+                raise TypeError("failure_reason must be None or a string")
+            if len(self.failure_reason) > 512:
+                raise ValueError("failure_reason cannot exceed 512 characters")
+
+        if (
+            self.contract_version
+            != STEALTH_LIFECYCLE_TRANSITION_CONTRACT_VERSION
+        ):
+            raise ValueError(
+                "Unsupported stealth lifecycle transition contract version"
+            )
 
 
 @dataclass(frozen=True, slots=True)

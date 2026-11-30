@@ -45,6 +45,9 @@ This is a multithreaded Coinbase trading engine with:
 - Restart-idempotent filled/cancelled follow-up decisions with atomic managed
   child, lineage, and cancellation-budget persistence.
 - Stealth orders with condition-based reveal, anchor repricing/rearm, manual Rehide, intentional Cancel, and move-revealed flows.
+- Durable pre-REST stealth placement-attempt recovery plus an inactive,
+  non-cascading lifecycle-outbox schema foundation. Runtime lifecycle audit
+  delivery remains synchronous and best effort until the later atomic cutover.
 - Runtime lifecycle control (`STARTING`, `RUNNING`, transitional `PAUSING`, `PAUSED`, `DRAINING`, `STOPPED`) via `core/runtime_controller.py`.
 - Startup and periodic exchange/local drift reconciliation
   (`core/startup_reconciler.py`, `core/periodic_reconciler.py`).
