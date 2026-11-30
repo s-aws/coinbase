@@ -243,7 +243,7 @@ def create_stealth_orders_table(
         reason VARCHAR(255),
         notes TEXT,
 
-        -- Lifecycle audit projections; legacy hook writes remain during 9.2D.
+        -- Latest marker projected from the durable lifecycle outbox.
         last_lifecycle_event VARCHAR(64),
         last_lifecycle_event_id UUID,
         last_lifecycle_outbox_id BIGINT,
@@ -346,9 +346,9 @@ def create_stealth_lifecycle_outbox_table(
 ) -> None:
     """Create the non-cascading lifecycle transition delivery outbox.
 
-    Stage 9.2D consumes rows but still has no runtime producers. The absence
-    of a foreign key is intentional: guarded projection cleanup must never
-    cascade away undelivered transition evidence.
+    Runtime producers atomically enqueue rows with canonical state. The
+    absence of a foreign key is intentional: guarded projection cleanup must
+    never cascade away undelivered transition evidence.
     """
 
     lifecycle_contract_versions = ", ".join(
@@ -559,10 +559,10 @@ def _insert_stealth_lifecycle_outbox_with_cursor(
 ) -> int:
     """Insert one transition through a caller-owned database transaction.
 
-    This deliberately has no auto-committing public wrapper. Future producers
-    must invoke it from the same cursor transaction as their canonical state
-    mutation; exposing a separate append operation would recreate the current
-    lifecycle crash window under an outbox name.
+    This deliberately has no auto-committing public wrapper. Producers invoke
+    it from the same cursor transaction as their canonical state mutation;
+    exposing a separate append operation would recreate the retired lifecycle
+    crash window under an outbox name.
     """
 
     if not isinstance(transition, StealthLifecycleTransition):
@@ -2397,7 +2397,7 @@ def create_stealth_order_lifecycle_history_table(
         - lifecycle_event: StealthLifecycleEvent value (e.g. CONDITION_MET)
         - previous_lifecycle_event: Previously persisted event, if any
         - status_from / status_to: Derived stealth order statuses for the transition
-        - event_time: UTC timestamp supplied by the lifecycle hook context
+        - event_time: UTC timestamp frozen in the lifecycle transition envelope
         - product_id / side / size / total_size / limit_price: event facts
         - reason / parent_order_id / placed_order_id / exchange_order_id / failure_reason: context
         - context_json: full event context payload for later inspection

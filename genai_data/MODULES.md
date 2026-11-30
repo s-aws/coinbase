@@ -223,8 +223,9 @@ transaction.
 
 ### `core/execution_ports.py`
 Consumer-owned structural protocols for execution persistence, the projection
-sink, four hook capabilities, private WebSocket client construction, and the
-shared mechanical connection call shape. `WebSocketClientBuilder`,
+sink, three hook capabilities, lifecycle delivery, private WebSocket client
+construction, and the shared mechanical connection call shape.
+`WebSocketClientBuilder`,
 `WebSocketConnectionRunner`, `EngineParentPersistence`,
 `ExecutionReconciliationPersistence`, `HotpointPersistence`, and
 `TerminalFollowUpPersistence` are required engine dependencies.
@@ -588,8 +589,9 @@ Single ordered additive bootstrap for all required runtime trading tables.
 It also owns fresh-deployment and required-table verification. Guarded
 deployment, isolated test provisioning, and destructive reset recreation use
 this path so initializer coverage cannot drift between entry points. The
-lifecycle outbox and delivery metadata are therefore provisioned everywhere
-even though no runtime lifecycle producer writes it yet.
+lifecycle outbox and delivery metadata are therefore provisioned everywhere;
+runtime lifecycle producers atomically enqueue transition evidence through the
+existing execution-persistence adapter.
 
 ### `scripts/validate_release.sh`
 Read-only release gate for a clean worktree. Runs the complete local

@@ -50,6 +50,13 @@
   records 377 files, 9,182 symbols, 1,700 indexed tests, and 220 semantic
   records with zero parse findings, fatal errors, history-snapshot errors, or
   mismatches.
+- Post-completion documentation reconciliation: stale pre-cutover descriptions
+  in deployment, architecture, module, schema, and persistence commentary were
+  corrected after the operator accepted Stage 9.2C. No runtime behavior changed.
+- Stage 9.3 design decision: operator cleanup must preserve durable lifecycle
+  audit history. The current cleanup retains the lifecycle outbox but still
+  cascade-deletes lifecycle-history and snapshot projections; retention-schema
+  implementation and any delivered-row purge remain separately gated.
 - Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
   Stage 9.2D only.
 - Completed implementation objective: make the lifecycle outbox safely

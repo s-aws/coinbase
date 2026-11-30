@@ -253,6 +253,12 @@ Stage 9.3 may reconcile delivered-row retention and the remaining operations
 surface. Stage 9.4 may reassess whether any process split is justified. Neither
 deferred stage is authorized by the completed Stage 9.2C implementation.
 
+The operator subsequently approved one Stage 9.3 design invariant: ordinary
+operator cleanup must preserve durable lifecycle audit history. Current cleanup
+retains the non-cascading lifecycle outbox but cascade-deletes lifecycle-history
+and snapshot projections. The schema/authority change needed to reconcile that
+gap, and any delivered-row purge, remain separately gated implementation work.
+
 ## Acceptance Evidence
 
 Stage 9.2A tests prove atomic parent/attempt admission, no REST call after

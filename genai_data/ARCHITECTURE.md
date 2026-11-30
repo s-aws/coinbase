@@ -31,14 +31,14 @@ and product-file settings; `build_application_runtime()` constructs one REST
 adapter, one shared `OrderBook`, the public-market component, the
 manager/bridge/engine graph, and the Execution Core, dashboard, persistence,
 and reconciliation adapters. It also constructs the one operator transport and
-retains sole ownership of its start/stop lifecycle. It
-resolves the four
-existing hook registries once and injects the same placement and lifecycle
-instances wherever they are consumed. It also installs one synchronous
+retains sole ownership of its start/stop lifecycle. It resolves the three
+existing WebSocket, fill, and placement hook registries once and injects the
+same instances wherever they are consumed. It also installs one synchronous
 dashboard projection sink in `OrderEngine`. Consumer modules receive narrow
 REST, metadata, product-resolution, position, hook, projection, fill-ledger,
-event-audit, stealth-state, or parent-row persistence capabilities
-instead of importing concrete adapters or live objects from configuration. The
+event-audit, stealth-state, lifecycle-delivery, or parent-row persistence
+capabilities instead of importing concrete adapters or live objects from
+configuration. The
 composition root also installs graceful shutdown hooks. It assumes the database-only
 `scripts/bootstrap_runtime_database.sh` step (normally composed by
 `scripts/deploy_runtime.sh`) has already run the additive `database.schema`

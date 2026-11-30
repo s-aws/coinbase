@@ -57,9 +57,9 @@ the only additional public tables allowed; their telemetry rows may be
 preserved. Unknown public tables or existing trading state fail closed.
 
 The required set includes the non-cascading `stealth_lifecycle_outbox` and its
-delivery metadata. Provisioning it activates the delivery worker but does not
-activate lifecycle producers; the current synchronous fail-soft producer path
-remains in force until the separately gated atomic cutover.
+delivery metadata. Runtime lifecycle producers atomically enqueue immutable
+transition evidence with canonical state, and the delivery worker projects it
+after commit. The former synchronous fail-soft lifecycle producer is retired.
 
 Reconciliation has no runtime bypass. Deployment always sets
 `ENGINE_START_PAUSED=true`. If `DASHBOARD_SERVER_HOST` is absent, the launcher
