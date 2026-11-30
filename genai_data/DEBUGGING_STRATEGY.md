@@ -166,6 +166,10 @@ Check:
 - The staged inventory and exact retired-surface contract are recorded in
   `design_specs/OPERATOR_TOOLBOX_SAFETY.md`; the ten remaining Python tools are
   Stage 3 candidates, not implicitly hardened or approved to run.
+- Before changing a retained tool, review and intentionally update its exact
+  entry in `genai_tools/tool_capabilities.json`. The source digest forces that
+  review, while its capability declarations remain static governance rather
+  than runtime authorization or sandboxing.
 
 ## What Not To Do
 

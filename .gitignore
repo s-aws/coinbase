@@ -193,6 +193,8 @@ genai_tools/phase_*/
 genai_tools/pytest-tmp*/
 genai_tools/pytest_tmp/
 genai_tools/*.json
+!genai_tools/tool_capabilities.json
+!genai_tools/tool_capabilities.schema.json
 genai_tools/*.jsonl
 genai_tools/*.sql
 genai_tools/*.err.txt

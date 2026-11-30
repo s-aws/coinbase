@@ -2,6 +2,11 @@
 
 ## Status
 
+- Completed implementation objective: Operator Toolbox Safety Stage 3A. A
+  schema-validated manifest now freezes the exact ten retained Python
+  entrypoints' source digests, statically observable capabilities and debt,
+  main guards, sole database-write/reset boundary, mutation signatures, and
+  direct credential-output sentinel without importing or executing a tool.
 - Completed implementation objective: Operator Toolbox Safety Stage 2. The
   corrected 32-file unsupported-tool set is deleted without replacement and
   frozen absent separately from Stage 1. Ten Python tools remain unchanged as
@@ -176,37 +181,37 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: Operator Toolbox Safety Stage 2, retirement of the
-  corrected 32-file unsupported-tool boundary reviewed and approved on
-  2026-11-29.
-- Implemented behavior: the 31 previously classified import-active, obsolete,
-  redundant, broad-dump, and uncollected tools plus the newly proven orphaned
-  `calculate_usdc_min_buy_sum.py` are deleted; their exact absence is frozen
-  separately from Stage 1 and living documentation and graph evidence are
-  reconciled.
-- Preserved behavior: runtime code, schema, database data, exchange state,
+- Completed objective: Operator Toolbox Safety Stage 3A, a source-only
+  capability contract for the exact ten retained Python entrypoints.
+- Implemented behavior: the schema-validated manifest freezes exact inventory,
+  source digests, main guards, observable
+  database/REST/WebSocket/file/thread capabilities, import-time and path debt,
+  direct credential-output signatures, the sole candle-backfill
+  database-write boundary, and its reset caller.
+- Preserved behavior: no tool is imported, executed, deleted, consolidated, or
+  behaviorally changed. Runtime, schema, database data, exchange state,
   Execution Core, UI/API/protocol, deployment/bootstrap, destructive reset,
-  candle backfill, and the ten Stage 3 retained-tool candidates remain
-  unchanged.
-- Explicit non-goals: do not run any tool, mutate database or exchange state,
-  harden or execute retained tools, add or restore a purchase command, add a
-  CLI, change deployment/reset behavior, push Git history, begin Stage 3, or
-  begin modular-monolith checklist item 9.
-- Remaining risk: retained candidates remain opt-in and unapproved to execute
-  until separately reviewed and hardened in Stage 3. Static absence coverage
-  is source governance, not an execution sandbox.
-- Approval: after the focused caller, schema, entrypoint, and blast-radius
-  review corrected the boundary from 31 to 32 files, the operator approved
-  Stage 2 implementation on 2026-11-29.
-- Implementation base: clean `prod` and `origin/prod` at `4e8f80ca`, with a
-  passing 411-file repository-graph baseline check.
-- Validation: the complete local non-external gate passed 1,963 tests with 17
-  skipped and 11 external tests deselected. `git diff --check` passed.
-  Repository-graph build/check reports 379 files, 8,741 symbols, 1,594 indexed
-  tests, and 207 semantic records with no parse findings, fatal errors, or
-  mismatches.
-- Next gate after completion: focused Operator Toolbox Safety Stage 3 review;
-  Stage 2 approval does not authorize hardening or executing retained tools.
+  and candle-backfill semantics remain unchanged.
+- Explicit non-goals: do not grant execution authority, claim runtime sandbox
+  or authorization enforcement, make Stage 3B retention decisions, harden a
+  tool, add a CLI, mutate external state, push Git history, or begin
+  modular-monolith checklist item 9.
+- Accepted risk: Stage 3A intentionally records current debt before reducing
+  it. Static source analysis cannot prove dynamic dispatch, reflection,
+  transitive side effects, runtime target identity, or credential isolation.
+- Approval: after a focused ten-tool caller, capability, entrypoint, and
+  blast-radius review, the operator approved the Stage 3A implementation
+  boundary on 2026-11-29.
+- Implementation base: clean `prod` and `origin/prod` at `f9cce515`, with a
+  passing 379-file repository-graph baseline check.
+- Validation: the complete local non-external gate passed 1,969 tests with 17
+  skipped and 11 external tests deselected. `git diff --check` and the
+  schema/static contract pass. Repository-graph build/check reports 381 files,
+  8,863 symbols, 1,600 indexed tests, and 207 semantic records with no parse
+  findings, fatal errors, or mismatches. Closeout uses one task-ending commit;
+  no Git push is authorized.
+- Next gate after completion: focused Stage 3B retention correction. Stage 3A
+  approval does not authorize deletion, consolidation, or hardening.
 
 ## Completed Automation Checklist
 

@@ -4,10 +4,12 @@
 
 - Status: `ACCEPTED`
 - Implemented stages: Stage 1 retirement of 32 high-risk operator tools and
-  Stage 2 retirement of the corrected 32-file unsupported-tool boundary.
-- Approval: the operator approved Stage 1 and the separately reviewed Stage 2
-  implementation boundaries on 2026-11-29.
-- Stage 3 remains planned and requires separate implementation approval.
+  Stage 2 retirement of the corrected 32-file unsupported-tool boundary, plus
+  the Stage 3A static capability/debt contract for the ten retained candidates.
+- Approval: the operator approved each separately reviewed Stage 1, Stage 2,
+  and Stage 3A implementation boundary on 2026-11-29.
+- Later Stage 3 retention, consolidation, and hardening work remains separately
+  gated.
 
 This specification records the reviewed safety boundary for tracked source in
 `genai_tools/`. Current source and tests remain the evidence for implemented
@@ -246,12 +248,89 @@ capability declarations, and mandatory target/scope disclosure.
 6. The change is committed once with a single-line task summary and is not
    pushed.
 
-## Planned Later Stage — Not Active
+## Stage 3A: Approved Static Capability Contract
 
-- Stage 3: harden the retained reviewed tools with inert imports, explicit
-  capability metadata, sanitized target/scope disclosure, and a static safety
-  contract. Static analysis will freeze only observable capability debt; it
-  will not be described as an execution sandbox or operator authorization.
+Stage 3A records the current retained boundary before any deletion,
+consolidation, or hardening:
+
+1. `genai_tools/tool_capabilities.schema.json` owns the enumerated capability,
+   target-scope, review-state, execution-authority, and observable-debt
+   vocabulary.
+2. `genai_tools/tool_capabilities.json` covers exactly the ten retained Python
+   entrypoints. Every entry records its full-source SHA-256 digest so any source
+   change requires an intentional metadata review.
+3. All ten entries remain `stage_3_candidate`; the manifest grants no execution
+   authority and does not claim that runtime target disclosure is enforced.
+4. The frozen capability baseline contains four PostgreSQL readers, one
+   PostgreSQL DDL/write path, three authenticated REST readers, two WebSocket
+   readers, one local-file reader/writer, and three background-thread users.
+5. The frozen mechanical debt includes seven module-scope `sys.path`
+   mutations and two module-scope runtime-settings/authenticated-client
+   constructions. The manifest also records the reviewed tool-specific
+   correctness, scope, raw-output, identifier-evidence, and parallel-path debt.
+6. `backfill_candles.py` remains the sole declared PostgreSQL DDL/write tool and
+   `__dangerous_delete_all_tables__.py` remains its sole supported caller.
+7. Source-only regression analysis rejects undeclared inventory, changed source
+   digests, missing main guards, known order-mutation call signatures, new
+   literal direct SQL mutation, additional known indirect database mutation,
+   and direct emission of credential identifiers.
+
+This is governance evidence, not a sandbox. Static analysis cannot prove
+dynamic dispatch, reflection, transitive side effects, runtime target identity,
+or credential isolation. Digest review can force reconsideration when source
+changes; it cannot prove that a reviewer classified every possible capability
+correctly.
+
+## Stage 3A Blast Radius
+
+- Runtime and supported entrypoints: no behavior change; no tool is imported or
+  executed by the contract.
+- Identifiers: no mapping change. Existing noncanonical submission-evidence
+  debt is recorded rather than legitimized.
+- Concurrency and locks: no runtime change. Current background-thread
+  capabilities are declared only.
+- Transactions and existing data: no query, schema, migration, or data change.
+  Candle backfill remains the sole declared write/DDL candidate.
+- Failure, retry, recovery, and reconciliation: no behavior change.
+- UI, API, CLI, and protocol: no change; no operator command is added.
+- Deployment, bootstrap, and reset: no behavior change. The reset-owned
+  best-effort candle-backfill call remains regression-frozen.
+- Tests: extend the existing source-only toolbox contract without importing or
+  executing a retained tool.
+- Documentation and graph: add the manifest/schema as current tracked evidence
+  and reconcile living navigation, test inventory, workflow state, and the
+  generated repository graph.
+
+## Stage 3A Acceptance Criteria
+
+1. The schema is valid Draft 2020-12 JSON Schema and validates the manifest.
+2. Manifest paths exactly equal the ten tracked Python tool paths; all source
+   digests and main guards match.
+3. Capability and debt mappings equal the reviewed baseline.
+4. No known order-placement/cancellation call signature, literal direct SQL
+   mutation, or additional known indirect database mutation is present, and
+   credential identifiers are not directly emitted.
+5. Candle backfill is the only declared PostgreSQL DDL/write path and the
+   destructive reset still invokes it.
+6. The complete local non-external suite, diff check, and repository-graph
+   build/check pass.
+7. The task is committed once with a single-line summary and is not pushed.
+
+## Separately Gated Later Work
+
+- Stage 3B: correct the retention boundary. Retire the superseded ticker probe
+  and misleading cross-venue measurement tool; decide whether the legacy
+  ladder generator is still operator-owned.
+- Stage 3C: consolidate the four overlapping database probes into one
+  explicit-target, read-only lifecycle audit using canonical identifier and
+  submission evidence.
+- Stage 3D: harden authenticated fee diagnostics with inert imports, public
+  adapter methods, complete pagination, allowlisted output, and explicit
+  exchange identifiers.
+- Stage 3E: harden reset-owned candle backfill without changing its
+  best-effort reset semantics.
+- Stage 3F: replace temporary debt allowances with the final reduced-debt
+  contract and sanitized pre-side-effect target disclosure.
 - A future CLI or operator-console command path must cross the existing typed
   application boundary. This specification does not authorize one.
 
@@ -280,4 +359,19 @@ capability declarations, and mandatory target/scope disclosure.
   tests, and 207 semantic records with no parse findings, fatal errors, or
   mismatches.
 - No toolbox script, database command, exchange command, deployment, reset, or
+  Git push was executed.
+
+## Stage 3A Implementation Evidence
+
+- The Draft 2020-12 schema validates the exact ten-entry capability/debt
+  manifest; each entry's full-source digest and main guard match the checkout.
+- Six additional source-only regressions freeze the reviewed inventory,
+  capabilities, debt, sole database writer/reset caller, mutation signatures,
+  and direct credential-output sentinel.
+- The complete local non-external suite passes with 1,969 tests, 17 skipped,
+  and 11 external tests deselected.
+- `git diff --check` passes. Repository-graph build/check reports 381 files,
+  8,863 symbols, 1,600 indexed tests, and 207 semantic records with no parse
+  findings, fatal errors, or mismatches.
+- No retained tool, database command, exchange command, deployment, reset, or
   Git push was executed.

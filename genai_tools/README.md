@@ -57,9 +57,20 @@ regression suite. Git history remains the archive; do not restore one as a
 shortcut around the current Execution Core, persistence, identifier, lock, or
 test-isolation boundaries.
 
-Ten Python tools remain as Stage 3 review candidates. They are not thereby
-approved, hardened, or guaranteed current. Retained-tool hardening remains
-separately gated in
+Ten Python tools remain as Stage 3 review candidates. Their reviewed static
+capabilities, target categories, supported callers, observable debt, and full
+source digests are recorded in
+[`tool_capabilities.json`](tool_capabilities.json) under the enumerated
+[`tool_capabilities.schema.json`](tool_capabilities.schema.json) contract.
+The regression suite requires exact agreement between that manifest and the
+tracked Python inventory, so a source change requires explicit capability/debt
+review.
+
+This metadata is source governance only. It does not import a tool, inspect the
+runtime database target, isolate credentials, enforce pre-side-effect target
+disclosure, sandbox execution, or grant operator authorization. The retained
+tools are not thereby hardened or guaranteed current. Retention correction,
+consolidation, and hardening remain separately gated in
 [`OPERATOR_TOOLBOX_SAFETY.md`](../genai_data/design_specs/OPERATOR_TOOLBOX_SAFETY.md).
 Presence in this directory still grants no execution authority.
 

@@ -11,33 +11,33 @@
     "opaque_identifiers_and_literal_payloads"
   ],
   "excluded_git_ref_count": 0,
-  "graph_digest": "42fde444e316eda49b6bbbbfad92e6fc97855de3e2def266f3216f12090da0cc",
+  "graph_digest": "e79183e240cb8ca4bf98e8c064c5f77d71f20e1abc6aec74fb27f701507d5b2d",
   "graph_format_version": "2.0.0",
   "graph_schema_version": "1.2.0",
-  "history_snapshot_head": "4e8f80ca69f8aa0439535a9149702190e75c0264",
+  "history_snapshot_head": "f9cce51584184318a384da7bd3743151b5739c60",
   "index_hashes": {
-    "edges.jsonl": "dcd482965c94436c72430dd3a0113ac77d4b89f07088f27232255434314ee0eb",
-    "files.jsonl": "04b344594990b0053c71223dbf90082541021b7fd7e53ff15410b8322b51d2ae",
-    "git_commits.jsonl": "30f0a3020ac06915479a9c0af7200906c832a58f58cde7c71a711c5367ddfd28",
-    "git_refs.jsonl": "744863eebced52ee16a030285a636971b2ce0aef9af45449a4c217b936ac0269",
-    "path_history.jsonl": "214834e7c324d4c5c856eb9abe6290889d594bb60735004c4a568bc9e0fc79f5",
-    "symbols.jsonl": "88818c03b446c07116ea863182d05830fee5dd0e734956a537964f678c603b4c",
-    "tests.jsonl": "47fefdd3decc3e3f082a0423ba0e77c8f9ed406453bcd1c01c18e439b384d10f"
+    "edges.jsonl": "6ba40e8eaf30b0c42771388dfdc20cd3530d4ef80b7621e371b3bdbddc4e20b0",
+    "files.jsonl": "275b71a8c6a6da9cee30ad2b0e28da0673ec73c942661bd44bfdb4a71dacc6de",
+    "git_commits.jsonl": "ef66d91fcad47881559b607cc8ea0732fe097df1970ad2003480470ec745022c",
+    "git_refs.jsonl": "ea952d771c135a99768cb84bf91b697dc0973a91e961d91d980ba6005fece058",
+    "path_history.jsonl": "25f634c4baab61450e7a0d02dd798f52fda3d415d7fefefb76a4a83c9ee56049",
+    "symbols.jsonl": "164a89e239ceb1c9fbb511cab90aab0b5939f0aaedb06a7e0b23a7a5366972ca",
+    "tests.jsonl": "e41cb2616fa0e77ee08c0ea10f519ba3008168d10728e28a4e97cc7fe8ead095"
   },
-  "indexed_file_count": 379,
+  "indexed_file_count": 381,
   "metadata_only_file_count": 11,
   "semantic_hashes": {
-    "claims.jsonl": "2c9408046ddc73d49f48ca253b8e61fb0d0096ea196cfa8cff8decdb822536db",
-    "components.jsonl": "337048c638a05aa2312b5414a3ab5772300d53e519e10c3e782e22e2037dfc12",
+    "claims.jsonl": "2ab2d59b8325084047fea961cb2137adc62fce809b9a76ffa315d4c1bcd50dd1",
+    "components.jsonl": "03d285abeefcecfb64f53a45d1742420a4358125ba8b4c14a3c5c3fc71209f5b",
     "concurrency.jsonl": "e4917ad0bbe1d9bb62c97a17cf8fe1acbb09100643d1024c802e2813e807c774",
     "hazards.jsonl": "6eb65e28df8ee4515b7918457f4c2243613cd1f59e1959580be784bcd3d29f23",
     "interfaces.jsonl": "aa274df3fc483084c15b0b14dfea5c126ddc5781fec29010a7cb6f6299bcf398",
-    "invariants.jsonl": "1a56a18e951e182a1fa19d059a27584a0282a214a39d383517e1c81da8fbcd29",
+    "invariants.jsonl": "4f1d1cef375725e9be709dfa7101c0ffbcc518dfac3310cc4988c62692657455",
     "persistence.jsonl": "438bf7d41435ab09c052a91bd1ba290e377de9f80adf96c4a483ae49d0d702d6",
     "runtime_flows.jsonl": "13234249f03df9be67f538e591e9db9b7236740dfb2530820b7207bd1432953f",
-    "task_routes.jsonl": "fda0f8bfe124f18c9d5e5461eb98aed5f1314771e27270fe1f7625d65edece45"
+    "task_routes.jsonl": "ffc41667c9dff33dd56fcaf9e9cfc82cdc22d053e21adb6436620eb7ac5bd8bb"
   },
-  "source_tree_digest": "687ebd526a44c823cef1622d537652557e10986cda3450b4605705b61784d6f5",
+  "source_tree_digest": "b050dc393062457e5e7ca3334ec68be31bd2f77c16306687a8ffa6fec672249c",
   "tool_hashes": {
     "ENTRYPOINT.md": "792ab6980775ecb5fe5ee18905a3be1015a304789120a86de22e505f98e6c914",
     "build_graph.py": "e7fe36ef005c2dd68f0cdcb7877a55d37064c5f0a6ba65c5b248736f3e84d2b4",
