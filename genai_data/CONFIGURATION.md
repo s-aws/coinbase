@@ -75,9 +75,12 @@ irreversibly drops the target's public tables before invoking the canonical
 bootstrap and must be run only as an explicitly intended manual reset. The
 `market_tick` and `market_candle_1m` analytics tables remain owned by their
 lazy telemetry paths. `market_tick` DDL, inserts, retention, and history reads
-run through `database/market_data_persistence.py`; the live recorder uses a
-fixed bounded in-process queue and adds no deployment prerequisite or schema
-migration. After required schema recreation, direct reset-script
+run through `database/market_data_persistence.py`; its lazy preparation creates
+unconstrained numeric price/quote columns and conditionally widens an existing
+fixed-scale table through a short-lived independent connection. The live
+recorder uses a fixed bounded in-process queue and adds no deployment
+prerequisite or canonical-bootstrap migration. After required schema
+recreation, direct reset-script
 execution preserves the best-effort authenticated Coinbase candle backfill.
 It discloses the sanitized database/product/window/request scope before side
 effects, validates each response chunk, and emits a structured result. A

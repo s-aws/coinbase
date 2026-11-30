@@ -2,6 +2,30 @@
 
 ## Status
 
+- Completed implementation objective: correct `market_tick` fixed-scale telemetry
+  precision without expanding the trading-price contract. New telemetry stores
+  unconstrained PostgreSQL numeric values; existing fixed-scale tables migrate
+  conditionally through an independent telemetry connection; non-finite input
+  cannot enter persisted or projected metrics.
+- Approval: after a focused recorder, reader, migration, startup warm-load,
+  lock/latency, deployment/reset, test, documentation, and graph review, the
+  operator explicitly approved the implementation plan on 2026-11-30.
+- Preserved boundaries: live market prices remain float-origin observations;
+  ticker ordering and bounded submission remain unchanged; telemetry remains
+  best effort; canonical runtime bootstrap, destructive reset, deployment,
+  order identity, strategy/execution authority, UI/API/protocol, Coinbase I/O,
+  and existing rounded history are not changed or reconstructed.
+- Accepted deferrals: historical ticker-to-trading-product warm-load key
+  consistency, Stage 3F, negative-maker/rebate production behavior, the future
+  CLI, and modular-monolith checklist item 9 remain separately gated.
+- Validation: the complete local non-external gate passes 2,018 tests with 17
+  skipped and 11 external tests deselected. Fake and isolated-PostgreSQL cases
+  prove finite admission, independent one-time preparation, incompatible-schema
+  failure, conditional typmod removal, preservation of already-rounded history,
+  and four-decimal forward storage. Changed-Python compilation and diff check
+  pass. Repository-graph build/check reports 372 files, 8,824 symbols, 1,638
+  indexed tests, and 207 semantic records with no parse findings, fatal errors,
+  or mismatches.
 - Completed implementation objective: Operator Toolbox Safety Stage 3E. The
   reset-owned authenticated candle backfill now has inert imports, finite and
   request-bounded completed-minute planning, exact product/DB/window scope
@@ -266,36 +290,34 @@
 ## Active Workflow State
 
 - Stage: `COMPLETE`.
-- Completed objective: Operator Toolbox Safety Stage 3D authenticated
-  fee-diagnostic hardening.
-- Implemented behavior: current configured schedules and actual historical
-  fill fees remain separate one-shot tools. Both require explicit targets,
-  disclose sanitized authenticated-read scope before client construction, use
-  public adapters, emit allowlisted JSON, and fail nonzero on incomplete
-  evidence. The schedule tool performs exactly one synchronous two-request
-  FeeManager refresh without a worker. The order tool uses exchange `order_id`
-  for two Get Order reads and bounded complete List Fills pagination; optional
-  `client_order_id` is an assertion only.
-- Preserved behavior: production adapter/FeeManager logic, runtime code,
-  schema, database data, exchange state, UI/API/protocol, deployment/bootstrap,
-  destructive reset, and candle backfill remain unchanged.
-- Explicit non-goals: do not execute either tool, contact Coinbase, change
-  production negative-maker/rebate behavior, add the future CLI, begin Stage
-  3E/3F, mutate external state, push Git history, or begin modular-monolith
-  checklist item 9.
-- Approval: after focused source, caller, SDK, endpoint, output, pagination,
-  arithmetic, failure, and blast-radius review, the operator approved Stage 3D
-  implementation on 2026-11-30.
+- Completed objective: `market_tick` fixed-scale precision consistency.
+- Implemented behavior: use unconstrained PostgreSQL numeric columns for price,
+  bid, and ask; conditionally migrate legacy fixed-scale columns; isolate
+  storage preparation on a short-lived independent connection; reject
+  non-finite telemetry and metrics evidence; preserve asynchronous fail-soft
+  recorder and warm-load behavior.
 - Implementation base: clean synchronized `prod` and `origin/prod` at
-  `2843fae6`, with a passing 370-file repository-graph baseline check.
-- Validation: the complete local non-external gate passes 1,982 tests with 17
+  `b1e695c3`, with a passing 372-file repository-graph baseline check.
+- Explicit non-goals: no live database migration, Coinbase request, deployment,
+  reset, exact-decimal runtime refactor, historical precision reconstruction,
+  canonical bootstrap ownership, UI/API/protocol change, product-key hydration
+  repair, Stage 3F, negative-maker/rebate behavior, future CLI, modular-monolith
+  item 9, or Git push.
+- Accepted risk: the first legacy-table migration still requires a PostgreSQL
+  table lock and can temporarily delay/drop best-effort tick telemetry. Its
+  independent connection prevents that wait from owning the shared order
+  cursor; already-rounded rows remain rounded.
+- Approval: the operator approved the complete focused implementation plan on
+  2026-11-30. Tests, living documentation, repository-graph reconciliation,
+  checklist state, and the task-ending commit are included.
+- Validation: the complete local non-external gate passes 2,018 tests with 17
   skipped and 11 external tests deselected. Changed-Python compilation,
-  `git diff --check`, schema/static contracts, and repository-graph build/check
-  pass. The graph reports 371 files, 8,717 symbols, 1,611 indexed tests, and
-  207 semantic records with no findings or mismatches. Closeout uses one
-  task-ending commit; no Git push is authorized.
-- Later authorization: none. Stage 3E/3F, negative-maker/rebate production
-  behavior, the future CLI, and modular-monolith checklist item 9 remain gated.
+  `git diff --check`, isolated PostgreSQL migration coverage, and repository-
+  graph build/check pass. The graph reports 372 files, 8,824 symbols, 1,638
+  indexed tests, and 207 semantic records with no findings or mismatches.
+- Later authorization: none. The two pending market-data consistency reviews,
+  Stage 3F, negative-maker/rebate behavior, the future CLI, and modular-monolith
+  checklist item 9 remain separately gated.
 
 ## Completed Automation Checklist
 
@@ -485,10 +507,24 @@ are complete and validated.
 
 Status: Stages 1, 2, and 3A-3E are complete through the current implementation
 and validation gate. Stage 3E hardens the reset-owned candle path without
-executing it or changing best-effort reset success. Stage 3F, `market_tick`
-precision consistency, negative-maker/rebate production behavior, the future
-CLI, and modular-monolith checklist item 9 remain separately gated. Do not
-execute a tool or turn this work into a parallel operator CLI implementation.
+executing it or changing best-effort reset success. The separately reviewed
+`market_tick` precision correction is also complete. Stage 3F,
+negative-maker/rebate production behavior, the future CLI, and modular-monolith
+checklist item 9 remain separately gated. Do not execute a tool or turn this
+work into a parallel operator CLI implementation.
+
+### Pending Market-Data Consistency Checklist
+
+1. `PENDING`: persisted `market_tick` rows use the public ticker product ID,
+   while live metrics prefer the resolved trading product ID. The current
+   mapping is empty, but enabling it would split warm-loaded and live metric
+   buckets. Review resolver ownership and existing-row compatibility before a
+   change.
+2. `PENDING`: the broader public ticker path tests positivity but not finiteness
+   before strategy and presentation effects. Telemetry and metrics now reject
+   infinity, but malformed positive-infinite price or quote evidence could
+   reach earlier consumers. Review the complete ordered ticker contract before
+   changing admission.
 
 ### Cancelled-Parent Move Follow-up Checklist
 

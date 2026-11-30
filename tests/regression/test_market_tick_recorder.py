@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from decimal import Decimal
 import threading
 import time
+import uuid
 
 import pytest
+from psycopg2 import sql
 
 from business.market_tick_recorder import MarketTickRecorder
+from database.database import PostgresDB
 from database.market_data_persistence import (
     DatabaseMarketDataPersistenceAdapter,
 )
@@ -94,7 +98,33 @@ def test_invalid_inputs_skip_without_persistence() -> None:
         assert not recorder.record("BTC-USDC", price=None)
         assert not recorder.record("BTC-USDC", price=0.0)
         assert not recorder.record("BTC-USDC", price=-1.0)
+        assert not recorder.record("BTC-USDC", price=float("nan"))
+        assert not recorder.record("BTC-USDC", price=float("inf"))
+        assert not recorder.record("BTC-USDC", price=100.0, now=float("nan"))
+        assert not recorder.record("BTC-USDC", price=100.0, now=float("inf"))
         assert persistence.writes == []
+    finally:
+        recorder.stop()
+
+
+def test_invalid_optional_quotes_are_omitted_without_dropping_price() -> None:
+    persistence = _FakePersistence()
+    recorder = _started_recorder(
+        persistence,
+        min_interval_seconds=0.0,
+    )
+    try:
+        assert recorder.record(
+            "BTC-USDC",
+            price=100.1234,
+            best_bid=float("inf"),
+            best_ask=-1.0,
+            now=10.0,
+        )
+        _wait_until(lambda: len(persistence.writes) == 1)
+        assert persistence.writes[0]["price"] == 100.1234
+        assert persistence.writes[0]["best_bid"] is None
+        assert persistence.writes[0]["best_ask"] is None
     finally:
         recorder.stop()
 
@@ -185,8 +215,13 @@ def test_constructor_validates_required_and_bounded_inputs() -> None:
 
 
 class _FakeCursor:
-    def __init__(self, executed: list[tuple[str, tuple]]) -> None:
+    def __init__(
+        self,
+        executed: list[tuple[str, tuple]],
+        metadata_rows: list[tuple[str, str, int]],
+    ) -> None:
         self._executed = executed
+        self._metadata_rows = metadata_rows
         self.rowcount = 0
 
     def execute(self, sql: str, params: tuple = ()) -> None:
@@ -194,19 +229,65 @@ class _FakeCursor:
         if sql.strip().upper().startswith("DELETE"):
             self.rowcount = 4
 
+    def fetchall(self) -> list[tuple[str, str, int]]:
+        return list(self._metadata_rows)
+
 
 class _FakeDB:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        metadata_rows: list[tuple[str, str, int]] | None = None,
+    ) -> None:
         self.executed: list[tuple[str, tuple]] = []
+        self.metadata_rows = (
+            metadata_rows
+            if metadata_rows is not None
+            else [
+                ("price", "numeric", -1),
+                ("best_bid", "numeric", -1),
+                ("best_ask", "numeric", -1),
+            ]
+        )
+        self.disconnected = False
 
     @contextmanager
     def get_cursor(self):
-        yield _FakeCursor(self.executed)
+        yield _FakeCursor(self.executed, self.metadata_rows)
+
+    def disconnect(self) -> None:
+        self.disconnected = True
+
+
+def test_database_adapter_requires_independent_storage_factory() -> None:
+    db = _FakeDB()
+    with pytest.raises(ValueError, match="storage_db_factory"):
+        DatabaseMarketDataPersistenceAdapter(
+            db,
+            storage_db_factory=None,
+        )
+
+    adapter = DatabaseMarketDataPersistenceAdapter(
+        db,
+        storage_db_factory=lambda: db,
+    )
+    with pytest.raises(RuntimeError, match="independent database connection"):
+        adapter.insert_market_tick(
+            product_id="BTC-USDC",
+            recorded_at=10.0,
+            price=100.0,
+            best_bid=None,
+            best_ask=None,
+        )
+    assert not db.disconnected
 
 
 def test_database_adapter_owns_lazy_ddl_insert_and_retention_sql() -> None:
     db = _FakeDB()
-    adapter = DatabaseMarketDataPersistenceAdapter(db)
+    storage_db = _FakeDB()
+    adapter = DatabaseMarketDataPersistenceAdapter(
+        db,
+        storage_db_factory=lambda: storage_db,
+    )
 
     adapter.insert_market_tick(
         product_id="BTC-USDC",
@@ -224,10 +305,19 @@ def test_database_adapter_owns_lazy_ddl_insert_and_retention_sql() -> None:
     )
     assert adapter.delete_market_ticks_older_than(7) == 4
 
-    ddl = [sql for sql, _ in db.executed if "CREATE TABLE" in sql]
+    ddl = [
+        sql_text
+        for sql_text, _ in storage_db.executed
+        if "CREATE TABLE" in sql_text
+    ]
     inserts = [item for item in db.executed if "INSERT INTO" in item[0]]
     deletes = [item for item in db.executed if "DELETE FROM" in item[0]]
     assert len(ddl) == 1
+    assert "NUMERIC(16,2)" not in ddl[0]
+    assert "ALTER TABLE" not in "\n".join(
+        sql_text for sql_text, _ in storage_db.executed
+    )
+    assert storage_db.disconnected
     assert len(inserts) == 2
     assert inserts[0][1] == (
         "BTC-USDC",
@@ -238,6 +328,131 @@ def test_database_adapter_owns_lazy_ddl_insert_and_retention_sql() -> None:
     )
     assert "AT TIME ZONE 'UTC'" in deletes[0][0]
     assert deletes[0][1] == ("7",)
+
+
+def test_database_adapter_conditionally_removes_legacy_numeric_typmods() -> None:
+    db = _FakeDB()
+    legacy_numeric_typmod = ((16 << 16) | 2) + 4
+    storage_db = _FakeDB([
+        ("price", "numeric", legacy_numeric_typmod),
+        ("best_bid", "numeric", legacy_numeric_typmod),
+        ("best_ask", "numeric", legacy_numeric_typmod),
+    ])
+    adapter = DatabaseMarketDataPersistenceAdapter(
+        db,
+        storage_db_factory=lambda: storage_db,
+    )
+
+    adapter.insert_market_tick(
+        product_id="NER-20DEC30-CDE",
+        recorded_at=10.0,
+        price=0.1234,
+        best_bid=0.1233,
+        best_ask=0.1235,
+    )
+    adapter.insert_market_tick(
+        product_id="NER-20DEC30-CDE",
+        recorded_at=11.0,
+        price=0.1235,
+        best_bid=None,
+        best_ask=None,
+    )
+
+    alters = [
+        sql_text
+        for sql_text, _ in storage_db.executed
+        if "ALTER TABLE market_tick" in sql_text
+    ]
+    assert len(alters) == 1
+    assert alters[0].count("ALTER COLUMN") == 3
+    assert len([
+        sql_text
+        for sql_text, _ in storage_db.executed
+        if "CREATE TABLE" in sql_text
+    ]) == 1
+    assert storage_db.disconnected
+
+
+def test_database_adapter_rejects_incompatible_market_tick_schema() -> None:
+    db = _FakeDB()
+    storage_db = _FakeDB([
+        ("price", "numeric", -1),
+        ("best_bid", "numeric", -1),
+    ])
+    adapter = DatabaseMarketDataPersistenceAdapter(
+        db,
+        storage_db_factory=lambda: storage_db,
+    )
+
+    with pytest.raises(RuntimeError, match="schema is incomplete"):
+        adapter.insert_market_tick(
+            product_id="BTC-USDC",
+            recorded_at=10.0,
+            price=100.0,
+            best_bid=99.0,
+            best_ask=101.0,
+        )
+
+    assert not any("INSERT INTO" in sql_text for sql_text, _ in db.executed)
+    assert storage_db.disconnected
+
+
+def test_database_adapter_serializes_storage_preparation() -> None:
+    class _BlockingStorageDB(_FakeDB):
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = threading.Event()
+            self.release = threading.Event()
+
+        @contextmanager
+        def get_cursor(self):
+            self.entered.set()
+            assert self.release.wait(timeout=1.0)
+            yield _FakeCursor(self.executed, self.metadata_rows)
+
+    db = _FakeDB()
+    storage_db = _BlockingStorageDB()
+    factory_calls = 0
+    factory_lock = threading.Lock()
+
+    def storage_db_factory():
+        nonlocal factory_calls
+        with factory_lock:
+            factory_calls += 1
+        return storage_db
+
+    adapter = DatabaseMarketDataPersistenceAdapter(
+        db,
+        storage_db_factory=storage_db_factory,
+    )
+    errors: list[Exception] = []
+
+    def insert(recorded_at: float) -> None:
+        try:
+            adapter.insert_market_tick(
+                product_id="BTC-USDC",
+                recorded_at=recorded_at,
+                price=100.0,
+                best_bid=None,
+                best_ask=None,
+            )
+        except Exception as exc:
+            errors.append(exc)
+
+    first = threading.Thread(target=insert, args=(10.0,))
+    second = threading.Thread(target=insert, args=(11.0,))
+    first.start()
+    assert storage_db.entered.wait(timeout=1.0)
+    second.start()
+    storage_db.release.set()
+    first.join(timeout=1.0)
+    second.join(timeout=1.0)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert errors == []
+    assert factory_calls == 1
+    assert len([item for item in db.executed if "INSERT INTO" in item[0]]) == 2
 
 
 def test_database_adapter_warm_load_uses_and_closes_fresh_connection() -> None:
@@ -271,3 +486,114 @@ def test_database_adapter_warm_load_uses_and_closes_fresh_connection() -> None:
     assert "AT TIME ZONE 'UTC'" in history.queries[0][0]
     assert history.queries[0][1] == ("60",)
     assert history.disconnected
+
+
+@pytest.fixture
+def isolated_market_tick_schema(monkeypatch):
+    schema_name = f"market_tick_precision_{uuid.uuid4().hex}"
+    admin_db = PostgresDB()
+    try:
+        with admin_db.get_cursor() as cursor:
+            cursor.execute(
+                sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name))
+            )
+        monkeypatch.setenv("PGOPTIONS", f"-c search_path={schema_name}")
+        yield
+    finally:
+        with admin_db.get_cursor() as cursor:
+            cursor.execute(
+                sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
+                    sql.Identifier(schema_name)
+                )
+            )
+        admin_db.disconnect()
+
+
+def test_database_adapter_preserves_rounded_history_and_new_precision(
+    isolated_market_tick_schema,
+) -> None:
+    seed_db = PostgresDB()
+    with seed_db.get_cursor() as cursor:
+        cursor.execute(
+            """
+            CREATE TABLE market_tick (
+                id BIGSERIAL PRIMARY KEY,
+                product_id VARCHAR(32) NOT NULL,
+                ts TIMESTAMP NOT NULL,
+                price NUMERIC(16,2),
+                best_bid NUMERIC(16,2),
+                best_ask NUMERIC(16,2)
+            )
+            """
+        )
+        cursor.execute(
+            """
+            INSERT INTO market_tick
+                (product_id, ts, price, best_bid, best_ask)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (
+                "NER-20DEC30-CDE",
+                datetime.fromtimestamp(9.0, timezone.utc).replace(tzinfo=None),
+                Decimal("0.1234"),
+                Decimal("0.1233"),
+                Decimal("0.1235"),
+            ),
+        )
+    seed_db.disconnect()
+
+    live_db = PostgresDB()
+    adapter = DatabaseMarketDataPersistenceAdapter(live_db)
+    adapter.insert_market_tick(
+        product_id="NER-20DEC30-CDE",
+        recorded_at=10.0,
+        price=0.1234,
+        best_bid=0.1233,
+        best_ask=0.1235,
+    )
+
+    reader = PostgresDB()
+    try:
+        metadata = reader.execute_query(
+            """
+            SELECT attribute.attname, attribute.atttypmod
+              FROM pg_catalog.pg_attribute AS attribute
+              JOIN pg_catalog.pg_class AS relation
+                ON relation.oid = attribute.attrelid
+              JOIN pg_catalog.pg_namespace AS namespace
+                ON namespace.oid = relation.relnamespace
+             WHERE namespace.nspname = current_schema()
+               AND relation.relname = 'market_tick'
+               AND attribute.attname = ANY(%s)
+             ORDER BY attribute.attname
+            """,
+            (["price", "best_bid", "best_ask"],),
+        )
+        rows = reader.execute_query(
+            """
+            SELECT price, best_bid, best_ask
+              FROM market_tick
+             ORDER BY id
+            """
+        )
+    finally:
+        reader.disconnect()
+        live_db.disconnect()
+
+    assert metadata == [
+        {"attname": "best_ask", "atttypmod": -1},
+        {"attname": "best_bid", "atttypmod": -1},
+        {"attname": "price", "atttypmod": -1},
+    ]
+    assert rows == [
+        {
+            "price": Decimal("0.12"),
+            "best_bid": Decimal("0.12"),
+            "best_ask": Decimal("0.12"),
+        },
+        {
+            "price": Decimal("0.1234"),
+            "best_bid": Decimal("0.1233"),
+            "best_ask": Decimal("0.1235"),
+        },
+    ]

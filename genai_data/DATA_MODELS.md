@@ -410,10 +410,16 @@ sequence form a partial unique identity. These rows never become fills.
 ### `market_tick`
 Best-effort downsampled ticker persistence (normally no more than one submitted
 row per second per product). `DatabaseMarketDataPersistenceAdapter` owns its
-lazy DDL and independent row/retention transactions; bounded recorder
-backpressure may intentionally omit telemetry during an outage. `ts` remains a
-naive UTC `TIMESTAMP`; history and retention SQL converts current time to naive
-UTC before comparing cutoffs.
+lazy DDL, conditional legacy migration, and independent row/retention
+transactions; bounded recorder backpressure may intentionally omit telemetry
+during an outage. `price`, `best_bid`, and `best_ask` use unconstrained
+PostgreSQL `NUMERIC`. Existing fixed-scale columns are widened on first storage
+preparation, but values rounded by an earlier write cannot be reconstructed.
+Storage preparation uses a short-lived connection separate from the shared
+order cursor. `ts` remains a naive UTC `TIMESTAMP`; history and retention SQL
+converts current time to naive UTC before comparing cutoffs. Non-finite prices
+and timestamps are rejected before persistence; invalid optional quotes are
+stored as null.
 
 ### `market_candle_1m`
 Optional archival 1-minute Coinbase OHLC/volume telemetry retained for future

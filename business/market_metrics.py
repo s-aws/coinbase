@@ -51,6 +51,7 @@ average, negative = below.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import math
 import threading
 import time
 from typing import Dict, List, Optional
@@ -146,12 +147,17 @@ class MarketMetricsTracker:
             return
         try:
             price_f = float(price)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return
-        if price_f <= 0:
+        if not math.isfinite(price_f) or price_f <= 0:
             return
 
-        ts_f = float(ts) if ts is not None else time.time()
+        try:
+            ts_f = float(ts) if ts is not None else time.time()
+        except (TypeError, ValueError, OverflowError):
+            return
+        if not math.isfinite(ts_f):
+            return
         epoch_minute = int(ts_f // 60)
 
         with self._lock:
@@ -327,11 +333,15 @@ def warm_load_from_market_tick(
             timestamp_value = ts
             if isinstance(ts, datetime) and ts.tzinfo is None:
                 timestamp_value = ts.replace(tzinfo=timezone.utc)
-            tracker.record(
-                product_id,
-                float(price),
-                ts=timestamp_value.timestamp(),
-            )
+            price_value = float(price)
+            recorded_at = timestamp_value.timestamp()
+            if (
+                not math.isfinite(price_value)
+                or price_value <= 0
+                or not math.isfinite(recorded_at)
+            ):
+                continue
+            tracker.record(product_id, price_value, ts=recorded_at)
             replayed += 1
         except Exception:
             continue

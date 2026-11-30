@@ -501,9 +501,11 @@ latter subsystem and cancel/re-entry distance policy are absent here.
   strategy/projection, and persistence contracts owned by market-data consumers
 - `business/market_tick_recorder.py`: instance-owned per-product throttle,
   bounded non-blocking submission queue, persistence/retention workers, and
-  detached health counters
+  detached health counters; non-finite time/price evidence is rejected and
+  invalid optional quotes are omitted before queue admission
 - `business/market_metrics.py`: instance-owned rolling minute buckets,
-  timestamp-monotonic latest marker, and injected best-effort history replay
+  timestamp-monotonic latest marker, finite-value admission, and injected
+  best-effort history replay
 
 ### Lot/Position Models
 - `business/position_lot.py`, `business/lot_builder.py`, `business/lot_config.py`
@@ -545,10 +547,12 @@ introduce parallel implementations.
 
 ### `database/market_data_persistence.py`
 Concrete `market_tick` adapter composed by `main.py`. It owns lazy table/index
-DDL, per-row inserts, retention deletes, and startup history SELECTs. Live
-writes retain the shared runtime database client's serialized transaction lock;
-history replay uses and closes a short-lived independent client so its multi-day
-read does not occupy the execution client's cursor lock.
+DDL, conditional removal of legacy fixed numeric typmods, per-row inserts,
+retention deletes, and startup history SELECTs. Lazy storage preparation and
+history replay each use and close a short-lived independent client, so a schema
+lock wait or multi-day read cannot occupy the execution client's cursor lock.
+Live row writes and retention retain the shared runtime database client's
+serialized transaction lock.
 
 ### `database/schema.py`
 Single ordered additive bootstrap for all required runtime trading tables.

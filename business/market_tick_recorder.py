@@ -10,6 +10,7 @@ telemetry only; both remain observable through ``snapshot_health()``.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from queue import Empty, Full, Queue
 import threading
 import time
@@ -27,6 +28,18 @@ _DEFAULT_SWEEP_INTERVAL_SECONDS = 3600
 _DEFAULT_QUEUE_MAXSIZE = 1024
 _WORKER_POLL_SECONDS = 0.1
 _DEFAULT_STOP_JOIN_SECONDS = 1.0
+
+
+def _positive_finite_or_none(value: Optional[float]) -> Optional[float]:
+    if value is None:
+        return None
+    try:
+        candidate = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(candidate) or candidate <= 0:
+        return None
+    return candidate
 
 
 @dataclass(frozen=True)
@@ -99,18 +112,29 @@ class MarketTickRecorder:
         shutdown, or telemetry-only queue loss.
         """
 
-        if not product_id or price is None or price <= 0:
+        if not product_id or price is None:
             return False
         if self._shutdown_event.is_set():
             return False
 
-        recorded_at = time.time() if now is None else float(now)
+        try:
+            price_value = float(price)
+            recorded_at = time.time() if now is None else float(now)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if (
+            not math.isfinite(price_value)
+            or price_value <= 0
+            or not math.isfinite(recorded_at)
+        ):
+            return False
+
         queued_tick = _QueuedMarketTick(
             product_id=str(product_id),
             recorded_at=recorded_at,
-            price=float(price),
-            best_bid=(float(best_bid) if best_bid is not None else None),
-            best_ask=(float(best_ask) if best_ask is not None else None),
+            price=price_value,
+            best_bid=_positive_finite_or_none(best_bid),
+            best_ask=_positive_finite_or_none(best_ask),
         )
 
         with self._throttle_lock:

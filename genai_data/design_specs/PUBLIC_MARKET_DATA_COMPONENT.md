@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29 |
+| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29; precision amendment approved on 2026-11-30 |
 | Checklist or objective | Modular-monolith checklist item 6 |
-| Last evidence review | 2026-11-29 Stage 6.3C implementation and closeout based on `fa8af35d` |
-| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C implemented, reconciled, and validated |
+| Last evidence review | 2026-11-30 separately approved `market_tick` precision implementation based on `b1e695c3` |
+| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C plus the precision amendment implemented, reconciled, and validated |
 
 ## Problem
 
@@ -82,7 +82,8 @@ approved strategy-safety behavior.
 - The dashboard receives a snapshot callable. It cannot discover or mutate the
   tracker through a global getter.
 - `DatabaseMarketDataPersistenceAdapter` owns all `market_tick` SQL, lazy DDL,
-  cursor use, and transaction boundaries.
+  conditional legacy numeric-typmod removal, cursor use, and transaction
+  boundaries. Storage preparation is isolated from the shared order cursor.
 - The recorder owns one bounded telemetry queue, one writer, one retention
   worker, its throttle, lifecycle, and process-local health counters.
 - Telemetry remains best effort and is not order, strategy, fill, or stealth
@@ -110,6 +111,8 @@ The retained persistence behavior is:
 - at most one submitted sample per second per product by default;
 - seven-day retention by default;
 - one independent transaction for DDL, each INSERT, and each retention pass;
+- a short-lived independent database connection for lazy storage preparation,
+  so a legacy-table lock wait cannot occupy the execution client's cursor;
 - a short-lived independent database connection for the startup history SELECT
   so replay cannot occupy the execution client's cursor lock;
 - missing table, unavailable database, malformed historical row, or replay
@@ -134,10 +137,43 @@ unchanged.
   telemetry disabled if worker activation fails.
 - Metrics warm-load remains asynchronous and fail-soft. Live ticker recording
   remains usable regardless of history availability.
-- The writer uses the existing shared runtime database client, preserving its
-  serialized cursor and transaction behavior. A dedicated long-lived market
-  connection is deliberately deferred because it would add connection
-  lifecycle and failure semantics not required by this stage.
+- Row writes and retention use the existing shared runtime database client,
+  preserving its serialized cursor and transaction behavior. Storage
+  preparation uses one short-lived independent client; a dedicated long-lived
+  market connection remains deferred because it would add connection lifecycle
+  and failure semantics not required here.
+
+## Separately Approved Market-Tick Precision Amendment
+
+The 2026-11-30 focused review found that the retained `NUMERIC(16,2)` schema
+irreversibly rounded a configured product whose price increment is `0.0001`.
+The separately approved correction is intentionally telemetry-only:
+
+- New `price`, `best_bid`, and `best_ask` columns use unconstrained PostgreSQL
+  `NUMERIC`; the float-origin live pricing contract is not converted to exact
+  decimal arithmetic.
+- Lazy preparation inspects the exact three PostgreSQL column typmods and runs
+  one combined `ALTER TABLE` only for a legacy fixed-scale table. Existing
+  rounded values are preserved but cannot be reconstructed.
+- Preparation uses a short-lived independent database connection. Its first
+  legacy migration may wait for a PostgreSQL table lock and drop bounded
+  telemetry, but cannot hold the shared order-persistence cursor.
+- Recorder admission rejects non-finite or non-positive prices and non-finite
+  timestamps. Invalid optional bid/ask values become null without discarding a
+  valid price observation.
+- Live and warm-loaded metrics reject non-finite evidence. Warm-load remains
+  asynchronous, timestamp-monotonic, and fail soft.
+- Required runtime bootstrap, deployment/reset behavior, order/strategy
+  authority, UI/API/protocol shapes, ticker side-effect ordering, and the
+  separate ticker-to-trading-product hydration-key question are unchanged.
+
+Implementation evidence: fake and isolated-PostgreSQL regression coverage
+proves fresh unconstrained creation, conditional legacy migration, preserved
+rounded history, four-decimal forward storage, independent preparation,
+single-owner concurrency, incompatible-schema failure, and finite-only metrics.
+The complete local non-external gate passes 2,018 tests with 17 skipped and 11
+external tests deselected. Changed-Python compilation, diff check, and the
+372-file/8,824-symbol/1,638-test/207-semantic-record graph build/check pass.
 
 ## Stage 6.1 Scope
 

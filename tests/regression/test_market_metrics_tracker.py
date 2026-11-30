@@ -94,6 +94,14 @@ def test_non_positive_price_ignored(tracker):
     assert tracker.snapshot() == {}
 
 
+def test_non_finite_price_and_timestamp_are_ignored(tracker):
+    tracker.record("BTC-USDC", float("nan"), ts=_ts_minute(0))
+    tracker.record("BTC-USDC", float("inf"), ts=_ts_minute(0))
+    tracker.record("BTC-USDC", 100.0, ts=float("nan"))
+    tracker.record("BTC-USDC", 100.0, ts=float("inf"))
+    assert tracker.snapshot() == {}
+
+
 def test_old_buckets_dont_affect_short_windows(tracker):
     # Big spike 100 minutes ago, calm price now.
     tracker.record("BTC-USDC", 1000.0, ts=_ts_minute(0))
@@ -205,6 +213,51 @@ def test_warm_load_returns_zero_on_db_error():
         market_metrics.MarketMetricsTracker(),
         _BrokenHistoryReader(),
     ) == 0
+
+
+def test_warm_load_skips_non_finite_legacy_rows():
+    from datetime import datetime, timezone
+    from decimal import Decimal
+    from business import market_metrics
+
+    now = datetime.now(timezone.utc)
+
+    class _InfiniteTimestamp:
+        def timestamp(self):
+            return float("inf")
+
+    class _HistoryReader:
+        def load_recent_market_ticks(self, lookback_minutes):
+            return [
+                {
+                    "product_id": "BTC-USDC",
+                    "ts": now,
+                    "price": Decimal("100.1234"),
+                },
+                {
+                    "product_id": "BTC-USDC",
+                    "ts": now,
+                    "price": Decimal("NaN"),
+                },
+                {
+                    "product_id": "BTC-USDC",
+                    "ts": now,
+                    "price": Decimal("Infinity"),
+                },
+                {
+                    "product_id": "BTC-USDC",
+                    "ts": _InfiniteTimestamp(),
+                    "price": Decimal("101"),
+                },
+            ]
+
+    tracker = market_metrics.MarketMetricsTracker()
+    assert market_metrics.warm_load_from_market_tick(
+        tracker,
+        _HistoryReader(),
+    ) == 1
+    snapshot = tracker.snapshot(windows_minutes=(1,), now_ts=now.timestamp())
+    assert snapshot["BTC-USDC"]["price"] == pytest.approx(100.1234)
 
 
 def test_older_replay_cannot_replace_newer_live_latest_marker():

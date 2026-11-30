@@ -109,9 +109,12 @@ existing registries, including best-effort stealth lifecycle auditing.
   manager and engine consume typed stealth, parent, exact-execution, ledger,
   and audit capabilities and never import database helpers or store a raw
   database client.
-- `database/market_data_persistence.py` owns lazy `market_tick` DDL, inserts,
-  retention, and history reads behind the market-data-owned persistence
-  contract. Metrics and recorder modules contain no SQL or database import.
+- `database/market_data_persistence.py` owns lazy `market_tick` DDL, conditional
+  removal of legacy numeric typmods, inserts, retention, and history reads
+  behind the market-data-owned persistence contract. Storage preparation and
+  history reads use separate short-lived connections; row writes and retention
+  retain the shared runtime client. Metrics and recorder modules contain no SQL
+  or database import.
 - Database-backed order records are the durable authority. `OrderEngine` and
   `StealthOrderManager` hold working execution state; dashboard payloads,
   event-stream rows, and lifecycle audit markers are projections and must not
@@ -450,7 +453,9 @@ Primary lock boundaries:
 - `MarketTickRecorder` throttle, health, and lifecycle locks plus its bounded
   queue: at most one submitted sample per product/interval, explicit
   telemetry-only loss on saturation, and sticky start/stop ownership. Its
-  worker performs database operations outside `ticker_lock`.
+  worker performs database operations outside `ticker_lock`. Lazy storage
+  preparation is serialized per adapter and uses an independent connection, so
+  a legacy-schema lock wait cannot occupy the shared order cursor.
 - `UserFeedProcessor._user_reducer_lock`: serializes private-envelope reduction
   against connection-generation changes; `_user_feed_lock` protects only the
   authenticated stream phase, generation, connection sequence, and bootstrap
@@ -801,7 +806,8 @@ without changing successful required-schema recreation into reset failure.
 
 Analytics support tables are created lazily by their telemetry paths rather
 than included in the required runtime bootstrap:
-- `market_tick` (bounded live recorder through the market persistence adapter)
+- `market_tick` (bounded live recorder through the market persistence adapter;
+  unconstrained numeric price/quote columns with conditional legacy widening)
 - `market_candle_1m` (optional exact-decimal archival candles retained for
   future analysis; no current runtime reader)
 

@@ -60,8 +60,9 @@ This is a multithreaded Coinbase trading engine with:
   param/result and notification schemas plus method-correlated producer
   validation, a response-first bootstrap notification barrier, and two current
   prototype browser consumers.
-- Instance-owned market metrics, bounded best-effort `market_tick`
-  persistence, bounded 250 ms redundant-public-event correlation, and passive
+- Instance-owned finite-only market metrics, bounded best-effort `market_tick`
+  persistence with unconstrained numeric prices and isolated legacy migration,
+  bounded 250 ms redundant-public-event correlation, and passive
   fixed-size public-replica generation/sequence/heartbeat health, with
   authenticated `market_candle_1m` candle backfill retained for future
   analysis. The candle table currently has no runtime reader. Correlation

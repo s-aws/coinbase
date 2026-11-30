@@ -645,6 +645,10 @@ capabilities and its sole supported reset caller. The record moves to enforced
 scope disclosure and empty observable debt. The manifest-wide static contract
 remains conservatively `not_enforced` until separately approved Stage 3F.
 
+The separately reviewed `market_tick` fixed-scale precision fault is now
+implemented and validated under `PUBLIC_MARKET_DATA_COMPONENT.md`. It did not
+change toolbox behavior or expand Stage 3E.
+
 ## Stage 3E Blast Radius
 
 - Runtime and supported entrypoints: no trading-runtime caller or behavior
@@ -701,9 +705,6 @@ remains conservatively `not_enforced` until separately approved Stage 3F.
 - Stage 3F: replace remaining temporary debt allowances with the final
   reduced-debt contract and require sanitized pre-side-effect target disclosure
   across every retained side-effecting tool.
-- Correct the separate `market_tick` fixed two-decimal telemetry precision
-  fault only after a focused review of its live recorder, existing-table
-  migration, startup metrics warm-load, and runtime lock/latency blast radius.
 - Review Coinbase negative maker-rate/rebate behavior against the production
   profitability model before accepting or valuing negative schedules.
 - A future CLI or operator-console command path must cross the existing typed
