@@ -558,9 +558,12 @@ The implementation establishes these contracts:
   transaction; callbacks receive only committed rows. The overlapping account
   scan skips ledger-known `entry_id` values before requesting work, so replayed
   history cannot reopen already converged orders.
-- The shared REST adapter gates all read-only calls after HTTP 429, honors a
-  bounded venue cooldown, admits one recovery probe, and performs at most two
-  retries. This policy never retries placement or cancellation mutations.
+- The shared REST adapter serializes all read-only calls through one exclusive
+  admission controller. Successful remaining/reset headers can proactively
+  close admission at budget exhaustion; missing headers impose conservative
+  inter-read spacing. HTTP 429 honors a bounded venue cooldown, admits one
+  serialized recovery probe, and performs at most two retries. This policy
+  never retries placement or cancellation mutations.
 - A terminal summary is released only after two identical complete passes at
   least two seconds apart. Exact status, fill/cancel handling, zero-fill rearm,
   terminal follow-up, lot/event/fee consumers, and operator projection all wait

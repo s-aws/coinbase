@@ -303,6 +303,15 @@ For Hotpoint persistence or decay changes, also prove that:
   and
 - cancel response classification does not claim terminal lifecycle truth.
 
+For shared Coinbase REST read-admission changes, also prove that:
+
+- recovery and ordinary reads remain mutually exclusive across worker threads;
+- successful zero-budget headers close admission until the reset delay;
+- raw header keys and SDK-normalized rate-limit attributes are equivalent;
+- missing response-budget headers impose conservative inter-read spacing; and
+- HTTP-429 retries remain bounded without extending automatic retry to
+  placement or cancellation mutations.
+
 ## Pre-Merge Checklist
 
 1. Relevant new/updated tests stay simple and outcome-oriented.
@@ -322,4 +331,4 @@ For Hotpoint persistence or decay changes, also prove that:
 
 ---
 
-Last reconciled with checkout: 2026-11-29
+Last reconciled with checkout: 2026-12-01

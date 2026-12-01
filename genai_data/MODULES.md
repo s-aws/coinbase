@@ -680,9 +680,11 @@ manifest asset count, and the expected lowercase SHA-256 manifest digest.
   `get_transaction_summary(product_type, contract_expiry_type, product_venue)`
   maps canonical enums to the real
   `/api/v3/brokerage/transaction_summary` query parameters. All wrapper-owned
-  read methods share one thread-safe HTTP-429 cooldown and single recovery
-  probe with bounded retries; order-placement and cancellation methods retain
-  their separate mutation-specific policies.
+  read methods share one exclusive admission controller. It serializes calls,
+  consumes successful-response remaining/reset headers, spaces headerless
+  responses conservatively, and admits one recovery probe after a bounded
+  HTTP-429 cooldown. Order-placement and cancellation methods retain their
+  separate mutation-specific policies.
 - `external/coinbase_websocket.py`: Coinbase WebSocket wrapper and factory.
   It creates a fresh SDK client per call, owns public/private SDK retry policy,
   removes the SDK's duplicate console handler while preserving application-root

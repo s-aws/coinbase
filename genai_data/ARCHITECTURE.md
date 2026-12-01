@@ -874,11 +874,14 @@ Authoritative execution reconciliation:
   a global pause. Recovered fills update accounting but do not replay Hotpoint
   automation.
 
-All read-only calls through the shared Coinbase REST adapter use one
-thread-safe rate-limit gate. HTTP 429 closes reader admission for the bounded
-`Retry-After`/rate-reset delay (or bounded fallback), permits one recovery
-probe, and retries at most twice. Placement and cancellation mutations do not
-inherit this retry policy.
+All read-only calls through the shared Coinbase REST adapter use one exclusive,
+thread-safe admission gate, so reconciliation workers cannot burst concurrent
+REST reads. Successful responses consume the SDK-injected remaining/reset
+headers: an exhausted budget closes admission until reset, while a response
+without usable budget headers applies conservative inter-read spacing. HTTP
+429 closes admission for the bounded `Retry-After`/rate-reset delay (or bounded
+fallback), permits one serialized recovery probe, and retries at most twice.
+Placement and cancellation mutations do not inherit this retry policy.
 
 ## Persistence Architecture
 

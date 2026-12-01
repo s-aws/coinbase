@@ -20,9 +20,12 @@ Usage:
     >>> wallets = client.get_account_wallets()
 """
 
+import math
 import threading
 import time
 import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, List, Optional, TypeVar
@@ -53,72 +56,208 @@ _LIMIT_ORDER_TRANSPORT_EXCEPTIONS = (
 )
 _READ_ONLY_RATE_LIMIT_RETRY_DELAYS_SECONDS = (1.0, 2.0)
 _READ_ONLY_RATE_LIMIT_MAX_DELAY_SECONDS = 60.0
+_READ_ONLY_MISSING_BUDGET_SPACING_SECONDS = 0.2
+_READ_ONLY_EPOCH_RESET_THRESHOLD_SECONDS = 1_000_000_000
 _READ_GATE_INIT_LOCK = threading.Lock()
 _ReadResult = TypeVar("_ReadResult")
 
 
-class _ReadOnlyRateLimitGate:
-    """Share one cooldown and one recovery probe across REST reader threads."""
+@dataclass(frozen=True)
+class _ReadAdmission:
+    """One exclusive read lease from the shared adapter gate."""
 
-    def __init__(self) -> None:
+    generation: int
+    recovery_probe: bool
+
+
+@dataclass(frozen=True)
+class _ReadRateLimitBudget:
+    """Normalized successful-response rate-limit evidence."""
+
+    remaining: Optional[float]
+    reset_delay_seconds: Optional[float]
+
+
+class _ReadOnlyRateLimitGate:
+    """Serialize reads and share proactive quota/cooldown state."""
+
+    def __init__(
+        self,
+        *,
+        missing_budget_spacing_seconds: float = (
+            _READ_ONLY_MISSING_BUDGET_SPACING_SECONDS
+        ),
+    ) -> None:
+        if missing_budget_spacing_seconds < 0:
+            raise ValueError("missing_budget_spacing_seconds cannot be negative")
         self._condition = threading.Condition()
         self._blocked_until = 0.0
+        self._next_admission_at = 0.0
+        self._missing_budget_spacing_seconds = missing_budget_spacing_seconds
         self._limited = False
-        self._probe_in_flight = False
+        self._in_flight = False
         self._generation = 0
 
-    def enter(self) -> Optional[int]:
-        """Wait for admission and return a generation token for a probe call."""
+    def enter(self) -> _ReadAdmission:
+        """Wait for one exclusive normal or post-cooldown read lease."""
 
         with self._condition:
-            while self._limited:
-                remaining = self._blocked_until - time.monotonic()
+            while True:
+                if self._in_flight:
+                    self._condition.wait()
+                    continue
+                now = time.monotonic()
+                admission_at = self._next_admission_at
+                if self._limited:
+                    admission_at = max(admission_at, self._blocked_until)
+                remaining = admission_at - now
                 if remaining > 0:
                     self._condition.wait(timeout=remaining)
                     continue
-                if self._probe_in_flight:
-                    self._condition.wait()
-                    continue
-                self._probe_in_flight = True
-                return self._generation
-            return None
+                self._generation += 1
+                self._in_flight = True
+                return _ReadAdmission(
+                    generation=self._generation,
+                    recovery_probe=self._limited,
+                )
 
-    def rate_limited(self, delay_seconds: float) -> None:
-        """Close admission and extend the shared cooldown."""
+    def rate_limited(
+        self,
+        admission: _ReadAdmission,
+        delay_seconds: float,
+    ) -> None:
+        """Release the active lease, close admission, and extend cooldown."""
 
         with self._condition:
-            self._generation += 1
+            if not self._owns_active_lease(admission):
+                return
+            self._in_flight = False
             self._limited = True
-            self._probe_in_flight = False
             self._blocked_until = max(
                 self._blocked_until,
                 time.monotonic() + max(0.0, delay_seconds),
             )
             self._condition.notify_all()
 
-    def succeeded(self, probe_generation: Optional[int]) -> None:
-        """Reopen admission only when the current recovery probe succeeds."""
+    def succeeded(
+        self,
+        admission: _ReadAdmission,
+        budget: _ReadRateLimitBudget,
+    ) -> None:
+        """Release one read and update proactive quota admission state."""
 
-        if probe_generation is None:
-            return
         with self._condition:
-            if probe_generation != self._generation:
+            if not self._owns_active_lease(admission):
                 return
-            self._limited = False
-            self._probe_in_flight = False
-            self._blocked_until = 0.0
+            self._in_flight = False
+            now = time.monotonic()
+            if admission.recovery_probe:
+                self._limited = False
+                self._blocked_until = 0.0
+
+            if budget.remaining is None:
+                self._next_admission_at = max(
+                    self._next_admission_at,
+                    now + self._missing_budget_spacing_seconds,
+                )
+            elif budget.remaining <= 0:
+                reset_delay = max(
+                    budget.reset_delay_seconds or 0.0,
+                    self._missing_budget_spacing_seconds,
+                )
+                self._limited = True
+                self._blocked_until = max(
+                    self._blocked_until,
+                    now + reset_delay,
+                )
+                self._next_admission_at = max(
+                    self._next_admission_at,
+                    self._blocked_until,
+                )
+            else:
+                self._next_admission_at = now
             self._condition.notify_all()
 
-    def abandoned(self, probe_generation: Optional[int]) -> None:
-        """Release a failed probe without discarding the active cooldown state."""
+    def abandoned(self, admission: _ReadAdmission) -> None:
+        """Release a failed read without discarding active cooldown state."""
 
-        if probe_generation is None:
-            return
         with self._condition:
-            if probe_generation != self._generation:
+            if not self._owns_active_lease(admission):
                 return
-            self._probe_in_flight = False
+            self._in_flight = False
             self._condition.notify_all()
+
+    def _owns_active_lease(self, admission: _ReadAdmission) -> bool:
+        return self._in_flight and admission.generation == self._generation
+
+
+def _bounded_rate_limit_delay(delay_seconds: float) -> float:
+    return min(
+        _READ_ONLY_RATE_LIMIT_MAX_DELAY_SECONDS,
+        max(0.0, delay_seconds),
+    )
+
+
+def _rate_limit_reset_delay(value: Any) -> Optional[float]:
+    """Normalize a relative, epoch, or HTTP-date reset value."""
+
+    if value in (None, ""):
+        return None
+    try:
+        parsed_reset = float(value)
+    except (TypeError, ValueError):
+        try:
+            reset_at = parsedate_to_datetime(str(value))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if reset_at.tzinfo is None:
+            reset_at = reset_at.replace(tzinfo=timezone.utc)
+        delay = (
+            reset_at.astimezone(timezone.utc) - datetime.now(timezone.utc)
+        ).total_seconds()
+        return _bounded_rate_limit_delay(delay)
+    if not math.isfinite(parsed_reset) or parsed_reset < 0:
+        return None
+    now = time.time()
+    # Relative reset delays are small. Epoch values remain epoch values even
+    # when clock skew or scheduling means the advertised instant just passed.
+    delay = (
+        parsed_reset - now
+        if parsed_reset >= _READ_ONLY_EPOCH_RESET_THRESHOLD_SECONDS
+        else parsed_reset
+    )
+    return _bounded_rate_limit_delay(delay)
+
+
+def _successful_rate_limit_budget(result: Any) -> _ReadRateLimitBudget:
+    """Read SDK-injected rate-limit fields without changing the payload."""
+
+    if isinstance(result, Mapping):
+        raw_remaining = result.get(
+            "rate_limit_remaining",
+            result.get("x-ratelimit-remaining"),
+        )
+        raw_reset = result.get(
+            "rate_limit_reset",
+            result.get("x-ratelimit-reset"),
+        )
+    else:
+        raw_remaining = getattr(result, "rate_limit_remaining", None)
+        raw_reset = getattr(result, "rate_limit_reset", None)
+
+    remaining: Optional[float] = None
+    if raw_remaining not in (None, ""):
+        try:
+            parsed_remaining = float(raw_remaining)
+        except (TypeError, ValueError):
+            parsed_remaining = math.nan
+        if math.isfinite(parsed_remaining):
+            remaining = max(0.0, parsed_remaining)
+
+    return _ReadRateLimitBudget(
+        remaining=remaining,
+        reset_delay_seconds=_rate_limit_reset_delay(raw_reset),
+    )
 
 
 def _rate_limit_retry_delay(error: HTTPError, fallback_seconds: float) -> float:
@@ -145,25 +284,11 @@ def _rate_limit_retry_delay(error: HTTPError, fallback_seconds: float) -> float:
                 ).total_seconds()
 
     if delay is None and headers is not None:
-        reset_value = headers.get("x-ratelimit-reset")
-        if reset_value not in (None, ""):
-            try:
-                parsed_reset = float(reset_value)
-            except (TypeError, ValueError):
-                parsed_reset = -1.0
-            if parsed_reset >= 0:
-                delay = (
-                    parsed_reset - time.time()
-                    if parsed_reset > time.time()
-                    else parsed_reset
-                )
+        delay = _rate_limit_reset_delay(headers.get("x-ratelimit-reset"))
 
     if delay is None:
         delay = fallback_seconds
-    return min(
-        _READ_ONLY_RATE_LIMIT_MAX_DELAY_SECONDS,
-        max(0.0, delay),
-    )
+    return _bounded_rate_limit_delay(delay)
 
 
 class CoinbaseRestClient:
@@ -208,18 +333,18 @@ class CoinbaseRestClient:
         *args: Any,
         **kwargs: Any,
     ) -> _ReadResult:
-        """Run one read through bounded shared 429 cooldown and probe logic."""
+        """Run one read through serialized quota admission and bounded retry."""
 
         gate = self._get_read_rate_limit_gate()
         max_attempts = len(_READ_ONLY_RATE_LIMIT_RETRY_DELAYS_SECONDS) + 1
         for attempt_number in range(1, max_attempts + 1):
-            probe_generation = gate.enter()
+            admission = gate.enter()
             try:
                 result = call(*args, **kwargs)
             except HTTPError as error:
                 response = getattr(error, "response", None)
                 if getattr(response, "status_code", None) != 429:
-                    gate.abandoned(probe_generation)
+                    gate.abandoned(admission)
                     raise
                 fallback_delay = _READ_ONLY_RATE_LIMIT_RETRY_DELAYS_SECONDS[
                     min(
@@ -228,7 +353,7 @@ class CoinbaseRestClient:
                     )
                 ]
                 retry_delay = _rate_limit_retry_delay(error, fallback_delay)
-                gate.rate_limited(retry_delay)
+                gate.rate_limited(admission, retry_delay)
                 if attempt_number >= max_attempts:
                     raise
                 logger.warning(
@@ -243,9 +368,9 @@ class CoinbaseRestClient:
                 )
                 continue
             except Exception:
-                gate.abandoned(probe_generation)
+                gate.abandoned(admission)
                 raise
-            gate.succeeded(probe_generation)
+            gate.succeeded(admission, _successful_rate_limit_budget(result))
             return result
         raise AssertionError("read-only REST retry loop exhausted unexpectedly")
     

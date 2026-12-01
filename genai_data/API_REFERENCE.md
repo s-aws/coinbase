@@ -1,11 +1,20 @@
 # API Reference
 
-Reconciled with the `prod` checkout on 2026-11-30. Current surfaces are the
+Reconciled with the `prod` checkout on 2026-12-01. Current surfaces are the
 Coinbase wrappers and the local dashboard WebSocket server. This checkout has
 no enterprise HTTP Admin API, Spot sweep/campaign CLI, account-condition guard,
 cancel/re-entry distance policy, or same-side hidden-order retreat subsystem.
 
 ## 1) Coinbase REST Wrapper (`CoinbaseRestClient`)
+
+All wrapper-owned read methods use one adapter-instance admission controller.
+Only one read may be in flight at a time. Successful SDK responses contribute
+`x-ratelimit-remaining` and `x-ratelimit-reset` evidence; an exhausted budget
+holds the next read until reset, and missing usable headers apply a 200 ms
+minimum inter-read interval. HTTP 429 uses bounded `Retry-After` or reset
+evidence (with bounded fallback delays), permits one post-cooldown recovery
+read, and makes at most two retries. Placement and cancellation calls remain
+outside this read retry policy.
 
 ### Account and portfolio
 - `get_account_wallets()`

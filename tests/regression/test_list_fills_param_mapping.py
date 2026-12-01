@@ -40,6 +40,7 @@ import ast
 import queue
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -211,36 +212,163 @@ def test_read_only_429_retries_are_bounded():
 
 
 @pytest.mark.regression
-def test_read_rate_limit_gate_allows_only_one_recovery_probe():
-    """Concurrent readers queue behind one post-cooldown recovery request."""
-    from external.coinbase_client import _ReadOnlyRateLimitGate
+def test_read_rate_limit_gate_serializes_recovery_and_following_reads():
+    """Only one recovery or normal read may hold adapter admission."""
+    from external.coinbase_client import (
+        _ReadOnlyRateLimitGate,
+        _ReadRateLimitBudget,
+    )
 
-    gate = _ReadOnlyRateLimitGate()
-    gate.rate_limited(0.01)
-    acquired: queue.Queue[int | None] = queue.Queue()
-    release_probe = threading.Event()
+    gate = _ReadOnlyRateLimitGate(missing_budget_spacing_seconds=0.0)
+    seed_admission = gate.enter()
+    gate.rate_limited(seed_admission, 0.0)
+    acquired: queue.Queue = queue.Queue()
 
     def enter_gate() -> None:
-        probe_generation = gate.enter()
-        acquired.put(probe_generation)
-        if probe_generation is not None:
-            assert release_probe.wait(timeout=1.0)
-            gate.succeeded(probe_generation)
+        admission = gate.enter()
+        release = threading.Event()
+        acquired.put((admission, release))
+        if release.wait(timeout=1.0):
+            gate.succeeded(
+                admission,
+                _ReadRateLimitBudget(
+                    remaining=10.0,
+                    reset_delay_seconds=None,
+                ),
+            )
+        else:
+            gate.abandoned(admission)
 
-    workers = [threading.Thread(target=enter_gate) for _ in range(2)]
+    workers = [threading.Thread(target=enter_gate) for _ in range(3)]
     for worker in workers:
         worker.start()
 
-    probe_generation = acquired.get(timeout=1.0)
-    assert probe_generation is not None
+    first_admission, release_first = acquired.get(timeout=1.0)
+    assert first_admission.recovery_probe is True
     with pytest.raises(queue.Empty):
         acquired.get(timeout=0.02)
 
-    release_probe.set()
-    assert acquired.get(timeout=1.0) is None
+    release_first.set()
+    second_admission, release_second = acquired.get(timeout=1.0)
+    assert second_admission.recovery_probe is False
+    gate.abandoned(first_admission)  # A stale lease cannot release this read.
+    with pytest.raises(queue.Empty):
+        acquired.get(timeout=0.02)
+
+    release_second.set()
+    third_admission, release_third = acquired.get(timeout=1.0)
+    assert third_admission.recovery_probe is False
+    release_third.set()
     for worker in workers:
         worker.join(timeout=1.0)
         assert not worker.is_alive()
+
+
+@pytest.mark.regression
+def test_successful_zero_budget_closes_admission_until_reset():
+    """A successful response can proactively close admission before a 429."""
+    from external.coinbase_client import (
+        _ReadOnlyRateLimitGate,
+        _ReadRateLimitBudget,
+    )
+
+    gate = _ReadOnlyRateLimitGate(missing_budget_spacing_seconds=0.0)
+    initial_admission = gate.enter()
+    gate.succeeded(
+        initial_admission,
+        _ReadRateLimitBudget(remaining=0.0, reset_delay_seconds=0.1),
+    )
+    acquired: queue.Queue = queue.Queue()
+    release = threading.Event()
+
+    def enter_gate() -> None:
+        admission = gate.enter()
+        acquired.put(admission)
+        if release.wait(timeout=1.0):
+            gate.succeeded(
+                admission,
+                _ReadRateLimitBudget(
+                    remaining=5.0,
+                    reset_delay_seconds=None,
+                ),
+            )
+        else:
+            gate.abandoned(admission)
+
+    worker = threading.Thread(target=enter_gate)
+    worker.start()
+    with pytest.raises(queue.Empty):
+        acquired.get(timeout=0.02)
+
+    recovery_admission = acquired.get(timeout=1.0)
+    assert recovery_admission.recovery_probe is True
+    release.set()
+    worker.join(timeout=1.0)
+    assert not worker.is_alive()
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    "response",
+    [
+        {
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": "0.25",
+        },
+        SimpleNamespace(
+            rate_limit_remaining="0",
+            rate_limit_reset="0.25",
+        ),
+    ],
+)
+def test_successful_rate_limit_budget_reads_raw_and_sdk_header_fields(response):
+    """Raw response keys and SDK-normalized attributes have one interpretation."""
+    from external.coinbase_client import _successful_rate_limit_budget
+
+    budget = _successful_rate_limit_budget(response)
+
+    assert budget.remaining == 0.0
+    assert budget.reset_delay_seconds == pytest.approx(0.25)
+
+
+@pytest.mark.regression
+def test_missing_success_headers_use_conservative_inter_read_spacing():
+    """Headerless successes retain a bounded fallback between reads."""
+    from external.coinbase_client import (
+        _ReadOnlyRateLimitGate,
+        _ReadRateLimitBudget,
+    )
+
+    gate = _ReadOnlyRateLimitGate(missing_budget_spacing_seconds=0.1)
+    initial_admission = gate.enter()
+    gate.succeeded(
+        initial_admission,
+        _ReadRateLimitBudget(remaining=None, reset_delay_seconds=None),
+    )
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def enter_gate() -> None:
+        admission = gate.enter()
+        acquired.set()
+        if release.wait(timeout=1.0):
+            gate.succeeded(
+                admission,
+                _ReadRateLimitBudget(
+                    remaining=5.0,
+                    reset_delay_seconds=None,
+                ),
+            )
+        else:
+            gate.abandoned(admission)
+
+    worker = threading.Thread(target=enter_gate)
+    worker.start()
+    assert acquired.wait(timeout=0.02) is False
+    assert acquired.wait(timeout=1.0) is True
+    release.set()
+    worker.join(timeout=1.0)
+    assert not worker.is_alive()
 
 
 @pytest.mark.regression

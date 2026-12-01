@@ -2,6 +2,32 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the read-only Coinbase REST admission
+  controller follow-up.
+- Completed objective: the shared adapter now serializes wrapper-owned reads,
+  consumes successful-response remaining/reset evidence, applies conservative
+  spacing when that evidence is absent, and admits only one post-cooldown
+  recovery read while retaining bounded HTTP-429 retries.
+- Approval: after the paused smoke test produced recurring HTTP 429 responses
+  while twenty distinct externally created orders entered exact terminal
+  reconciliation, the operator approved the proposed focused implementation
+  boundary by directing `continue` on 2026-12-01.
+- Completed implementation surface: `external/coinbase_client.py` read-only
+  admission, concurrency/rate-header regression coverage, living
+  documentation, and reviewed repository-graph evidence/indexes. The complete
+  local gate passed with 2,183 tests passed, 17 skipped, and 11 deselected.
+- Explicit non-goals: no execution-reconciliation scheduling or stable-pass
+  semantic change, no suppression of terminal observations, no worker-count
+  change, no exchange mutation retry, no schema or production-data mutation,
+  no runtime start/restart/deployment, no Coinbase smoke call, no operator UI
+  work, no `products.json` edit, and no Git push.
+- Baseline and preserved user state: implementation began from `prod` at
+  `834e3444`; the runtime remains stopped, the durable exact-reconciliation
+  queue was empty at the approved boundary, and the pre-existing
+  runtime-generated `products.json` modification remains unstaged and
+  untouched. A restart or authenticated smoke remains a separate
+  operator-approved action.
+
 - Workflow stage: `COMPLETE` for execution-ingestion and Coinbase REST
   backpressure hardening.
 - Completed objective: price-less externally created order observations now
