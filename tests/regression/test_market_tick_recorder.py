@@ -496,6 +496,84 @@ def test_database_adapter_serializes_storage_preparation() -> None:
     assert len([item for item in db.executed if "INSERT INTO" in item[0]]) == 2
 
 
+def test_history_read_waits_for_concurrent_retention_storage_preparation() -> None:
+    class _BlockingStorageDB(_FakeDB):
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = threading.Event()
+            self.release = threading.Event()
+
+        @contextmanager
+        def get_cursor(self):
+            self.entered.set()
+            assert self.release.wait(timeout=1.0)
+            yield _FakeCursor(self.executed, self.metadata_rows)
+
+    class _HistoryDB:
+        def __init__(self) -> None:
+            self.queried = threading.Event()
+            self.disconnected = False
+
+        def execute_query(self, _sql, _params):
+            self.queried.set()
+            return []
+
+        def disconnect(self) -> None:
+            self.disconnected = True
+
+    db = _FakeDB()
+    storage_db = _BlockingStorageDB()
+    history_db = _HistoryDB()
+    factory_calls = 0
+    factory_lock = threading.Lock()
+
+    def storage_db_factory():
+        nonlocal factory_calls
+        with factory_lock:
+            factory_calls += 1
+        return storage_db
+
+    adapter = DatabaseMarketDataPersistenceAdapter(
+        db,
+        history_db_factory=lambda: history_db,
+        storage_db_factory=storage_db_factory,
+    )
+    errors: list[Exception] = []
+    read_started = threading.Event()
+
+    def retain() -> None:
+        try:
+            adapter.delete_market_ticks_older_than(7)
+        except Exception as exc:
+            errors.append(exc)
+
+    def load() -> None:
+        read_started.set()
+        try:
+            adapter.load_recent_market_ticks(60)
+        except Exception as exc:
+            errors.append(exc)
+
+    retention = threading.Thread(target=retain)
+    history = threading.Thread(target=load)
+    retention.start()
+    assert storage_db.entered.wait(timeout=1.0)
+    history.start()
+    assert read_started.wait(timeout=1.0)
+    assert not history_db.queried.wait(timeout=0.05)
+    storage_db.release.set()
+    retention.join(timeout=1.0)
+    history.join(timeout=1.0)
+
+    assert not retention.is_alive()
+    assert not history.is_alive()
+    assert errors == []
+    assert factory_calls == 1
+    assert history_db.queried.is_set()
+    assert history_db.disconnected
+    assert len([item for item in db.executed if "DELETE FROM" in item[0]]) == 1
+
+
 def test_database_adapter_warm_load_uses_and_closes_fresh_connection() -> None:
     rows = [
         {
@@ -518,12 +596,20 @@ def test_database_adapter_warm_load_uses_and_closes_fresh_connection() -> None:
             self.disconnected = True
 
     history = _HistoryDB()
+    storage_db = _FakeDB()
     adapter = DatabaseMarketDataPersistenceAdapter(
         _FakeDB(),
         history_db_factory=lambda: history,
+        storage_db_factory=lambda: storage_db,
     )
 
     assert adapter.load_recent_market_ticks(60) == rows
+    assert len([
+        sql_text
+        for sql_text, _ in storage_db.executed
+        if "CREATE TABLE" in sql_text
+    ]) == 1
+    assert storage_db.disconnected
     assert "AT TIME ZONE 'UTC'" in history.queries[0][0]
     assert history.queries[0][1] == ("60",)
     assert history.disconnected
@@ -548,6 +634,27 @@ def isolated_market_tick_schema(monkeypatch):
                 )
             )
         admin_db.disconnect()
+
+
+def test_history_read_prepares_absent_market_tick_storage(
+    isolated_market_tick_schema,
+) -> None:
+    live_db = PostgresDB()
+    adapter = DatabaseMarketDataPersistenceAdapter(live_db)
+    try:
+        assert adapter.load_recent_market_ticks(60) == []
+        tables = live_db.execute_query(
+            """
+            SELECT tablename
+              FROM pg_catalog.pg_tables
+             WHERE schemaname = current_schema()
+               AND tablename = 'market_tick'
+            """
+        )
+    finally:
+        live_db.disconnect()
+
+    assert tables == [{"tablename": "market_tick"}]
 
 
 def test_database_adapter_preserves_rounded_history_and_new_precision(

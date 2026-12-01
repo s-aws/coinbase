@@ -116,7 +116,9 @@ durable projection, retry, quarantine, and exact-requeue owner for those rows.
 - `database/market_data_persistence.py` owns lazy `market_tick` DDL, conditional
   removal of legacy numeric typmods, additive execution-identity migration,
   inserts, retention, and history reads behind the market-data-owned
-  persistence contract. Storage preparation and history reads use separate
+  persistence contract. Inserts, retention, and history reads all enter one
+  locked lazy-storage preparation path, so a fresh-database warm read cannot
+  outrun table creation. Storage preparation and history reads use separate
   short-lived connections; row writes and retention retain the shared runtime
   client. Metrics and recorder modules contain no SQL or database import.
 - Database-backed order records are the durable authority. `OrderEngine` and

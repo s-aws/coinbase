@@ -75,7 +75,8 @@ irreversibly drops the target's public tables before invoking the canonical
 bootstrap and must be run only as an explicitly intended manual reset. The
 `market_tick` and `market_candle_1m` analytics tables remain owned by their
 lazy telemetry paths. `market_tick` DDL, inserts, retention, and history reads
-run through `database/market_data_persistence.py`; its lazy preparation creates
+run through `database/market_data_persistence.py`; every operation enters its
+single locked lazy-preparation path before table access. Preparation creates
 unconstrained numeric price/quote columns and conditionally widens an existing
 fixed-scale table through a short-lived independent connection. The live
 recorder uses a fixed bounded in-process queue and adds no deployment

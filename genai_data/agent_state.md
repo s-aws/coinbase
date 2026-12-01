@@ -2,6 +2,39 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved `market_tick` fresh-start
+  warm-load correction only.
+- Completed implementation objective: make the first history read enter the
+  existing locked lazy-storage preparation path before querying, so a fresh
+  runtime database cannot race the recorder's asynchronous retention worker
+  and emit `UndefinedTable` while metrics hydration starts empty.
+- Approval: after live database inspection proved that the table was created
+  moments after the failed warm read, the operator approved the focused fix on
+  2026-11-30.
+- Implemented contract: insert, retention, and history-read operations now
+  enter one adapter-owned `_storage_lock` preparation path. Preparation still
+  uses its independent connection, history replay still uses a separate
+  independent connection, failures remain best effort and retryable, and
+  `market_tick` remains optional lazy telemetry outside canonical bootstrap.
+- Completed scope: the existing market-data persistence adapter, absent-table
+  and concurrent first-read/retention regression coverage, task-relevant
+  documentation and repository-graph evidence, the complete validation gate,
+  and one task-ending commit.
+- Explicit non-goals: no canonical bootstrap or required-table change,
+  deployment/reset/setup behavior change, recorder queue/retention policy,
+  metrics replay retry, trading or Coinbase behavior, reconciliation warning
+  wording, SDK logging configuration, external-order adoption semantics,
+  `products.json` refresh handling, live database mutation, Git push, or any
+  other observed startup cleanup.
+- Completion evidence: all 19 focused market-tick regressions pass. The
+  complete local non-external gate passes 2,123 tests with 17 skipped and 11
+  external tests deselected. `git diff --check` and repository-graph
+  build/check pass. The graph records 378 files, 9,234 symbols, 1,705 indexed
+  tests, and 221 semantic records with no parse findings, fatal errors,
+  history-snapshot errors, or mismatches.
+- Baseline and preserved user state: `prod` at `5dfa45c9`; the pre-existing
+  runtime-generated `products.json` key-order change belongs to the operator
+  environment and must remain unstaged and untouched by this task.
 - Workflow stage: `COMPLETE` for modular-monolith checklist item 9,
   Stage 9.4 process-boundary reassessment and architecture closeout only.
 - Completed documentation objective: record the reviewed decision to retain

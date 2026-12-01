@@ -524,9 +524,11 @@ rather than being relabeled through current configuration. `price`, `best_bid`,
 and `best_ask` use unconstrained PostgreSQL `NUMERIC`. Existing fixed-scale
 columns are widened on first storage preparation, but values rounded by an
 earlier write cannot be reconstructed. Storage preparation uses a short-lived
-connection separate from the shared order cursor. `ts` remains a naive UTC
-`TIMESTAMP`; history and retention SQL convert current time to naive UTC before
-comparing cutoffs. Non-finite prices and timestamps are rejected before
+connection separate from the shared order cursor. Inserts, retention, and
+history reads share that one locked lazy-preparation path, including the first
+warm read against a fresh database. `ts` remains a naive UTC `TIMESTAMP`;
+history and retention SQL convert current time to naive UTC before comparing
+cutoffs. Non-finite prices and timestamps are rejected before
 persistence; invalid optional quotes are stored as null, and a positive finite
 crossed pair stores both optional quote columns as null. Warm metrics and
 lifecycle audit correlation use `trading_product_id` when present.

@@ -190,6 +190,7 @@ class DatabaseMarketDataPersistenceAdapter:
         self,
         lookback_minutes: int,
     ) -> Sequence[Mapping[str, Any]]:
+        self._ensure_market_tick_storage()
         history_db = self._history_db_factory()
         try:
             return history_db.execute_query(

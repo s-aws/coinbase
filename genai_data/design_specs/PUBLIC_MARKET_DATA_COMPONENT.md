@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29; precision, public-ticker numeric admission, product-routing/telemetry-identity, public-ticker structural-admission, and crossed-quote amendments approved on 2026-11-30 |
+| Operator approval | Stages 6.1, 6.2, 6.3A, 6.3B, and the complete Stage 6.3C boundary approved on 2026-11-29; precision, public-ticker numeric admission, product-routing/telemetry-identity, public-ticker structural-admission, crossed-quote, and fresh-database warm-load amendments approved on 2026-11-30 |
 | Checklist or objective | Modular-monolith checklist item 6 |
-| Last evidence review | 2026-11-30 crossed-quote admission, strategy, projection, telemetry, audit, compatibility, and dependency review based on `ebde308d` |
-| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C plus the precision, numeric-admission, product-routing, structural-admission, and crossed-quote amendments implemented |
+| Last evidence review | 2026-11-30 fresh-database warm-load, lazy-storage locking, telemetry, startup, deployment-schema, and regression review based on `5dfa45c9` |
+| Implementation | Stages 6.1, 6.2, 6.3A, 6.3B, and 6.3C plus the precision, numeric-admission, product-routing, structural-admission, crossed-quote, and fresh-database warm-load amendments implemented |
 
 ## Problem
 
@@ -973,6 +973,32 @@ signatures; the market-data observer and shared domain value add no debt.
 No database/schema, persistence, order identity, reconnect/retry, startup,
 operator wire/UI/CLI, deployment, bootstrap, reset, candle backfill, production
 database, exchange activity, or Git-push behavior changed.
+
+## Fresh-Database Warm-Load Amendment
+
+`market_tick` remains optional lazy telemetry outside the canonical 14-table
+deployment schema. On a fresh database, `PublicMarketDataComponent.start()`
+starts the recorder and then the metrics warm-load worker. Recorder retention
+also begins asynchronously, so the history SELECT could previously win the
+race against retention's first lazy table preparation and log
+`UndefinedTable`. The later retention sweep or first tick created the table,
+but that process's one-shot metrics hydration had already returned zero.
+
+The concrete adapter now enters its existing `_storage_lock`-guarded lazy
+preparation before every history read, matching insert and retention behavior.
+Preparation still uses its independent short-lived connection; the SELECT
+still uses a separate independent history connection; live writes and
+retention still use the shared serialized runtime client. Concurrent first
+read and retention attempts therefore perform one preparation and the read
+cannot reach PostgreSQL before it completes.
+
+Preparation failure remains best effort: `_storage_ready` is not published,
+the warm loader reports zero through its existing exception boundary, and a
+later insert or retention sweep may retry. This amendment adds no required
+table, bootstrap/reset/setup step, synchronous startup dependency, metrics
+retry loop, trading effect, or Coinbase activity. Regression coverage proves
+an actual absent-table first read and a blocked concurrent retention/read
+interleaving.
 
 ## Resolved Implementation Decision
 

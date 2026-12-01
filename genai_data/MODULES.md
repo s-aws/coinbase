@@ -584,7 +584,9 @@ startup history SELECTs. Lazy storage preparation and history replay each use
 and close a short-lived independent client, so a schema lock wait or multi-day
 read cannot occupy the execution client's cursor lock. Live row writes and
 retention retain the shared runtime database client's serialized transaction
-lock.
+lock. Every insert, retention delete, and history read first enters the same
+adapter-owned preparation lock; the first warm read on a fresh database cannot
+race the retention worker's table creation.
 
 ### `database/schema.py`
 Single ordered additive bootstrap for all required runtime trading tables.
