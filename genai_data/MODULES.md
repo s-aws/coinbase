@@ -241,6 +241,8 @@ exception policy.
 Instance-owned authenticated WebSocket pipeline.
 Responsibilities:
 - connection-generation and sequence fencing with fail-closed reconnect
+- bounded current-process desynchronization diagnostics retained across
+  successful connection generations
 - paginated snapshot accumulation and ordered private-envelope reduction
 - old-generation lifecycle draining and stale-generation rejection
 - atomic bounded admission to per-`client_order_id` FIFO lanes

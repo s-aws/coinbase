@@ -523,9 +523,12 @@ Primary lock boundaries:
 - `UserFeedProcessor._user_reducer_lock`: serializes private-envelope reduction
   against connection-generation changes; `_user_feed_lock` protects only the
   authenticated stream phase, generation, connection sequence, and bootstrap
-  accumulator state. A per-generation in-flight condition prevents a new
-  generation from hydrating while an admitted old-generation lifecycle is
-  still executing.
+  accumulator state plus the bounded current-process desynchronization
+  diagnostic. The diagnostic count and last allowlisted incident are recorded
+  before optional log emission and remain visible across successful connection
+  generations; they reset on process restart and are not durable audit
+  evidence. A per-generation in-flight condition prevents a new generation
+  from hydrating while an admitted old-generation lifecycle is still executing.
 - `UserFeedProcessor`'s keyed dispatcher: FIFO completion for the full
   live lifecycle of one `client_order_id`, while unrelated COIDs may execute
   concurrently. All live rows in one Coinbase envelope are admitted atomically;
@@ -537,7 +540,10 @@ Primary lock boundaries:
 `OrderEngine` retains thin private-name delegates for existing integrations,
 but the processor is the only implementation and state owner. Its
 `snapshot_metrics()` result is exposed through `OrderEngine.get_user_feed_metrics()`
-and included under dashboard `engine_status.user_feed`.
+and included under dashboard `engine_status.user_feed`. The snapshot includes
+the current-process desynchronization count and the last incident's UTC time,
+generation, reason, and bounded allowlisted details; it never retains an
+authenticated raw payload.
 - `StealthOrderManager._orders_cache_lock`: short structural snapshots and
   insert/clear operations for the local stealth cache; it is separate from the
   database creation lock.

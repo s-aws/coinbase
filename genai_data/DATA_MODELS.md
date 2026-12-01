@@ -235,7 +235,8 @@ Primary mutable structures:
 - orders
 - positions
 - stealth_orders
-- engine_status
+- engine_status, including bounded current-process authenticated-feed
+  desynchronization telemetry under `user_feed`
 - logs
 - market_metrics
 

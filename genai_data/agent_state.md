@@ -2,6 +2,35 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved authenticated user-feed
+  desynchronization diagnostic only.
+- Completed implementation objective: retain the first desynchronization cause
+  for each private-feed generation after the automatic fresh-snapshot recovery,
+  so the next clean application-initiated reconnect can be attributed without
+  relying on the bounded operator log ring.
+- Approval: after live logs and database observations proved three successful
+  private-feed generation recoveries but no retained cause, the operator
+  approved the observability-first change on 2026-11-30.
+- Implemented contract: `UserFeedProcessor` records one current-process
+  desynchronization count and one sticky last incident before optional log
+  emission. The incident contains UTC observation time, generation, reason,
+  and explicitly allowlisted, length-bounded details; authenticated raw payloads
+  cannot enter it. A successful next generation does not erase the incident,
+  and `engine_status.user_feed` exposes both fields through the existing status
+  path.
+- Explicit non-goals: no sequence, validation, reconnect, backoff, snapshot,
+  lifecycle, reconciliation, Coinbase subscription, database/schema,
+  deployment, UI, process-control, SDK logging, live-runtime restart, or
+  `products.json` behavior change. The diagnostic resets on process restart and
+  is not durable execution evidence.
+- Completion evidence: 149 focused authenticated-feed/startup regressions pass.
+  The complete local non-external gate passes 2,125 tests with 17 skipped and
+  11 external tests deselected. `git diff --check` and repository-graph
+  build/check pass. The graph records 378 files, 9,241 symbols, 1,707 indexed
+  tests, and 221 semantic records with no parse findings, fatal errors,
+  history-snapshot errors, or mismatches.
+- Baseline and preserved user state: `prod` at `91b35fa5`; the pre-existing
+  runtime-generated `products.json` change remains unstaged and untouched.
 - Workflow stage: `COMPLETE` for the approved `market_tick` fresh-start
   warm-load correction only.
 - Completed implementation objective: make the first history read enter the

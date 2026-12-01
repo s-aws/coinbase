@@ -142,6 +142,8 @@ def test_order_engine_exposes_one_instance_owned_user_feed_processor():
         "phase": UserFeedPhase.LIVE.value,
         "bootstrap_orders": 0,
         "generation_inflight": 0,
+        "desynchronization_count": 0,
+        "last_desynchronization": None,
         "queue_depth": 0,
         "dispatcher_pending": 0,
         "dispatcher_queues": 0,
@@ -885,12 +887,74 @@ def test_sequence_discontinuity_desynchronizes_and_requests_reconnect(
     assert reconnect_event.is_set()
     assert engine._user_last_sequence_num == 10
     assert engine.event_queue[ChannelType.USER.value].qsize() == 1
+    metrics = engine.get_user_feed_metrics()
+    assert metrics["desynchronization_count"] == 1
+    assert metrics["last_desynchronization"] == {
+        "observed_at": ANY,
+        "generation": generation,
+        "reason": expected_reason,
+        "details": {
+            "channel": ChannelType.USER.value,
+            "previous_sequence_num": 10,
+            "sequence_num": second_sequence,
+        },
+    }
     assert any(
         args.args[1].get("event") == "user_stream_desynchronized"
         and args.args[1].get("reason") == expected_reason
         for args in engine.log_message.call_args_list
         if len(args.args) >= 2 and isinstance(args.args[1], dict)
     )
+
+
+def test_last_desynchronization_survives_successful_next_generation():
+    engine, generation, _ = _private_ingress_engine()
+    processor = engine._get_user_feed_processor()
+    processor._timestamp_factory = lambda: "2026-11-30T21:28:26+00:00"
+    snapshot = [{"type": "snapshot", "orders": []}]
+
+    engine.on_user_message(
+        _wire_user_message(10, snapshot), generation=generation
+    )
+    engine.on_user_message(
+        _wire_user_message(12, snapshot), generation=generation
+    )
+    incident = engine.get_user_feed_metrics()["last_desynchronization"]
+    engine.event_queue[ChannelType.USER.value].get_nowait()
+
+    next_generation = engine._begin_user_stream_generation(threading.Event())
+    engine.on_user_message(
+        _wire_user_message(1, snapshot), generation=next_generation
+    )
+    engine.process_private_envelope(
+        engine.event_queue[ChannelType.USER.value].get_nowait()
+    )
+
+    metrics = engine.get_user_feed_metrics()
+    assert metrics["generation"] == next_generation
+    assert metrics["phase"] == UserFeedPhase.LIVE.value
+    assert metrics["desynchronization_count"] == 1
+    assert metrics["last_desynchronization"] == incident
+
+
+def test_desynchronization_details_are_allowlisted_and_bounded():
+    engine, generation, _ = _private_ingress_engine()
+    processor = engine._get_user_feed_processor()
+    processor._timestamp_factory = lambda: "2026-11-30T21:28:26+00:00"
+
+    processor._mark_user_stream_desynchronized(
+        generation=generation,
+        reason="processing_exception",
+        error="x" * 1_000,
+        client_order_ids=[f"client-{index}" for index in range(32)],
+        raw_payload={"api_key": "must-not-be-retained"},
+    )
+
+    incident = engine.get_user_feed_metrics()["last_desynchronization"]
+    assert incident["observed_at"] == "2026-11-30T21:28:26+00:00"
+    assert len(incident["details"]["error"]) == 512
+    assert len(incident["details"]["client_order_ids"]) == 16
+    assert "raw_payload" not in incident["details"]
 
 
 def test_desynchronized_generation_rejects_all_later_ingress():

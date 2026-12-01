@@ -1006,6 +1006,8 @@ def test_run_forever_readiness_publishes_operational_status_once(
             "phase": UserFeedPhase.AWAITING_SNAPSHOT.value,
             "bootstrap_orders": 0,
             "generation_inflight": 0,
+            "desynchronization_count": 0,
+            "last_desynchronization": None,
             "queue_depth": 0,
             "dispatcher_pending": 0,
             "dispatcher_queues": 0,

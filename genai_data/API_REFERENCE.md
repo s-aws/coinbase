@@ -644,7 +644,14 @@ and RuntimeController currently admits originating work; it would be false in
 a sample taken during STARTING, PAUSED, DRAINING, or STOPPED.
 The nested `user_feed` object reports generation, phase, bootstrap size,
 generation-inflight count, private queue depth, and keyed-dispatcher pending,
-queue, and active-key counts from one processor snapshot.
+queue, and active-key counts from one processor snapshot. It also reports
+`desynchronization_count` and `last_desynchronization`. The count covers first
+desynchronization transitions in the current process. The last incident is
+sticky across later successful connection generations and contains
+`observed_at`, `generation`, `reason`, and a bounded `details` object restricted
+to diagnostic channel, sequence, event, timeout, internal `client_order_id`,
+missing-field, queue, and truncated exception context. It is operational
+telemetry, resets on process restart, and is not durable execution evidence.
 `threads_active` counts only engine-private connections and workers; it is not
 a process-wide count and does not include `PublicMarketDataComponent` threads.
 `v1.runtime.status` is the live state authority after the engine stop

@@ -12,6 +12,7 @@ import threading
 from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from math import isfinite
 from queue import Full, Queue
 from time import monotonic
@@ -48,6 +49,24 @@ LIVE_USER_ORDER_REQUIRED_FIELDS = frozenset({
     "number_of_fills",
     "completion_percentage",
 })
+DESYNCHRONIZATION_DETAIL_KEYS = frozenset({
+    "channel",
+    "client_order_id",
+    "client_order_ids",
+    "error",
+    "event_type",
+    "missing_fields",
+    "previous_sequence_num",
+    "reducer_queue_channel",
+    "sequence_num",
+    "timeout_seconds",
+})
+DESYNCHRONIZATION_DETAIL_LIST_LIMIT = 16
+DESYNCHRONIZATION_DETAIL_TEXT_LIMIT = 512
+
+
+def _utc_timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 @dataclass(frozen=True)
@@ -196,9 +215,11 @@ class UserFeedProcessor:
         executor: Optional[ThreadPoolExecutor] = None,
         max_pending: int = 10_000,
         clock: Callable[[], float] = monotonic,
+        timestamp_factory: Callable[[], str] = _utc_timestamp,
     ) -> None:
         self._host = host
         self._clock = clock
+        self._timestamp_factory = timestamp_factory
         self._user_feed_lock = threading.RLock()
         self._user_reducer_lock = threading.RLock()
         self._user_generation_condition = threading.Condition(
@@ -216,6 +237,8 @@ class UserFeedProcessor:
         self._user_bootstrap_deadline_monotonic = None
         self._user_stream_reconnect_event = None
         self._user_generation_inflight: Dict[int, int] = {}
+        self._user_desynchronization_count = 0
+        self._user_last_desynchronization = None
         self._user_order_dispatcher = (
             KeyedSerialDispatcher(executor, max_pending=max_pending)
             if executor is not None
@@ -238,6 +261,10 @@ class UserFeedProcessor:
             phase = self._user_feed_phase.value
             bootstrap_orders = len(self._user_bootstrap_orders)
             generation_inflight = sum(self._user_generation_inflight.values())
+            desynchronization_count = self._user_desynchronization_count
+            last_desynchronization = deepcopy(
+                self._user_last_desynchronization
+            )
         dispatcher = self._user_order_dispatcher
         if dispatcher is None:
             pending = queues = active_keys = 0
@@ -258,11 +285,33 @@ class UserFeedProcessor:
             "phase": phase,
             "bootstrap_orders": bootstrap_orders,
             "generation_inflight": generation_inflight,
+            "desynchronization_count": desynchronization_count,
+            "last_desynchronization": last_desynchronization,
             "queue_depth": queue_depth,
             "dispatcher_pending": pending,
             "dispatcher_queues": queues,
             "dispatcher_active_keys": active_keys,
         }
+
+    @staticmethod
+    def _bounded_desynchronization_details(details: dict) -> dict:
+        """Retain only bounded, operator-safe incident context."""
+
+        bounded = {}
+        for key in sorted(DESYNCHRONIZATION_DETAIL_KEYS & details.keys()):
+            value = details[key]
+            if value is None or isinstance(value, (bool, int, float)):
+                bounded[key] = value
+            elif isinstance(value, str):
+                bounded[key] = value[:DESYNCHRONIZATION_DETAIL_TEXT_LIMIT]
+            elif isinstance(value, (list, tuple)):
+                bounded[key] = [
+                    str(item)[:DESYNCHRONIZATION_DETAIL_TEXT_LIMIT]
+                    for item in value[
+                        :DESYNCHRONIZATION_DETAIL_LIST_LIMIT
+                    ]
+                ]
+        return bounded
 
     def _begin_user_stream_generation(
         self,
@@ -325,6 +374,26 @@ class UserFeedProcessor:
             if reconnect_event is not None:
                 reconnect_event.set()
             active_generation = self._user_stream_generation
+            if changed:
+                try:
+                    observed_at = self._timestamp_factory()
+                    if not isinstance(observed_at, str):
+                        observed_at = None
+                    else:
+                        observed_at = observed_at[
+                            :DESYNCHRONIZATION_DETAIL_TEXT_LIMIT
+                        ]
+                except Exception:
+                    observed_at = None
+                self._user_desynchronization_count += 1
+                self._user_last_desynchronization = {
+                    "observed_at": observed_at,
+                    "generation": active_generation,
+                    "reason": str(reason)[:DESYNCHRONIZATION_DETAIL_TEXT_LIMIT],
+                    "details": self._bounded_desynchronization_details(
+                        details
+                    ),
+                }
 
         if changed:
             self._host.log_message(
