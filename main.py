@@ -76,6 +76,7 @@ from order import (
     configure_runtime_dependencies as configure_order_runtime_dependencies,
 )
 from operator_projection import OperatorProjectionStore
+from operator_api.static_assets import OperatorStaticAssets
 
 
 logger = logging.getLogger(__name__)
@@ -348,9 +349,11 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         },
         market_metrics_reader=market_metrics_tracker,
     )
+    static_assets = OperatorStaticAssets()
     operator_transport = OperatorWebSocketTransport(
         execution_core=execution_core,
         operator_projection=operator_projection,
+        static_assets=static_assets,
         host=settings.dashboard_host,
         port=settings.dashboard_port,
         state_publish_interval_seconds=(

@@ -1,6 +1,6 @@
 # Modules Reference
 
-Reconciled with the `prod` checkout on 2026-11-29. Current source and tests
+Reconciled with the `prod` checkout on 2026-12-01. Current source and tests
 remain the evidence for runtime behavior.
 
 This file maps current code ownership by module.
@@ -16,10 +16,14 @@ Use it to find the single canonical behavior path before editing.
 - Parent/child and stealth DB definitions/persistence: `database/order.py`
 - Automated release/runtime deployment entry points:
   `scripts/validate_release.sh`, `scripts/deploy_runtime.sh`
+- Operator-console bootstrap, validation/build, and asset verification:
+  `scripts/operator_console.sh`
 - Guarded database-only deployment entry point:
   `scripts/bootstrap_runtime_database.sh`
 - Runtime schema/fresh-state/reset orchestration: `database/schema.py`
 - Dashboard request handlers/state broadcast: `dashboard_server.py`
+- Operator-console production asset verification and same-listener HTTP
+  delivery: `operator_api/static_assets.py`
 - Transport-neutral operator commands and lifecycle guards:
   `core/execution_core.py`
 - Legacy Python order compatibility adapter: `order.py`, composed by `main.py`
@@ -69,16 +73,18 @@ Bootstraps:
   snapshot reader
 - explicit REST, metadata, product-resolution, and position readers for
   execution, dashboard, and reconciliation consumers
-- one instance-owned operator projection store and one instance-owned operator
-  WebSocket transport; execution and market-data owners receive only the narrow
-  dashboard execution projection sink
+- one verified operator static-assets adapter, one instance-owned operator
+  projection store, and one instance-owned operator WebSocket transport;
+  execution and market-data owners receive only the narrow dashboard execution
+  projection sink
 - the shared private-WebSocket, fill, and placement hook registries
 - initial non-admitting runtime state and default-on startup-pause latch
 - stealth bridge
 - order engine
 - ordered runtime stop hooks and lock-free signal intent before hydration
 - passive stealth hydration before dashboard exposure
-- fail-fast operator-listener bind while admission remains `STARTING`
+- fail-fast production-console verification and operator-listener bind while
+  admission remains `STARTING`
 - startup reconciliation
 - periodic reconciler
 - post-worker readiness publication
@@ -87,7 +93,8 @@ Bootstraps:
 It deliberately does not create or migrate the full database schema. Normal
 deployment enters through `scripts/deploy_runtime.sh`, which validates the
 release, bootstraps a fresh trading database, launches this module paused, and
-verifies dashboard health while remaining attached to the process.
+verifies both operator WebSocket and built-console health while remaining
+attached to the process.
 
 ### `order.py`
 Retained Python compatibility adapter for declarative spans and the legacy
@@ -122,10 +129,13 @@ success is on the wire, then receive targeted runtime and stealth catch-up
 projections. Correlated administrative reads remain available while barred.
 It is an embedded transport, not a process composition root: `main.py`
 constructs one `OperatorWebSocketTransport` from the listener settings,
-publish interval, `ExecutionCore`, and `OperatorProjectionStore`. The instance
-owns its event loop, retained daemon thread, listener, client/bootstrap sets,
+publish interval, `ExecutionCore`, `OperatorProjectionStore`, and a required
+`OperatorStaticAssets` adapter. The same listener serves ordinary HTTP through
+that adapter and preserves WebSocket upgrades for JSON-RPC. The instance owns
+its event loop, retained daemon thread, listener, client/bootstrap sets,
 state/ticker fanout coordination, spread window, and periodic publication
-tasks. Listener bind failure aborts startup. Bootstrap, list,
+tasks. Missing/invalid production assets or listener bind failure aborts
+startup. Bootstrap, list,
 export, catch-up, requested, runtime, and periodic stealth publications share
 the same fresh owner-read path; the 30-second task is only a safety publication
 cadence. Every mutation and runtime lifecycle operation is parsed into an
@@ -150,9 +160,21 @@ IDs, method-specific object params and results, one-request envelopes, and
 serializes success, structured error, and server-notification envelopes.
 Notification validators support regression and future client-boundary checks
 without running on every Python ticker publication. `schema.json` is the
-committed Draft 2020-12 contract consumed by Python and prepared for future
-generated TypeScript bindings. It owns no lifecycle, persistence, exchange, or
-admission behavior.
+committed Draft 2020-12 contract consumed by Python and by the deterministic
+TypeScript declaration generator. `static_assets.py` verifies the Vite
+manifest, index, and referenced production assets, then owns safe ordinary-HTTP
+responses and `/healthz` on the existing operator listener. It ignores
+WebSocket upgrades and owns no lifecycle, persistence, exchange, or admission
+behavior.
+
+### `operator_console/`
+Stage 2B TypeScript/Vite source shell. `src/protocol/contracts.ts` derives
+request/result/notification types from the tracked generated declarations;
+`src/protocol/generated/operator-api.ts` is reproducibly compiled from
+`operator_api/schema.json`. The shell intentionally contains no runtime state,
+strategy composer, interventions, or command transport yet. Its current job is
+to prove the strict toolchain, schema contract, production build, and static
+delivery foundation while the two legacy HTML clients remain operational.
 
 ### `configuration.py`
 Passive configuration model and loader. Importing it performs no environment,
@@ -604,15 +626,27 @@ runtime lifecycle producers atomically enqueue transition evidence through the
 existing execution-persistence adapter.
 
 ### `scripts/validate_release.sh`
-Read-only release gate for a clean worktree. Runs the complete local
-non-external suite, graph check, and final Git/diff checks without contacting
-Coinbase or the runtime database.
+Read-only release gate for a clean worktree. Runs the canonical locked
+operator-console validation/build, complete local non-external Python suite,
+graph check, and final Git/diff checks without contacting Coinbase or the
+runtime database.
+
+### `scripts/operator_console.sh`
+Single frontend lifecycle entry point. `preflight` enforces exact Node/npm
+versions; `bootstrap` installs the committed lockfile with ignored package
+scripts; `validate` repeats that clean install, proves deterministic/current
+schema-generated declarations, then runs lint, strict typecheck, unit tests,
+the Vite production build, and production-asset verification; `verify` checks
+the existing build without resolving packages. `setup.sh`, release validation,
+and deployment call these modes rather than duplicating frontend command
+sequences.
 
 ### `scripts/deploy_runtime.sh`
 Foreground runtime deployment owner. Rejects disabled reconciliation and an
-existing dashboard, runs release validation and database bootstrap, forces
-paused startup through `python -m main`, verifies stable `PAUSED` admin status,
-then waits on the engine for an external supervisor.
+existing dashboard, runs release validation, repeats production-asset
+verification, and performs database bootstrap. It forces paused startup through
+`python -m main`, verifies stable `PAUSED` admin status and built-console HTTP
+health, then waits on the engine for an external supervisor.
 
 ### `scripts/bootstrap_runtime_database.sh`
 Operator-facing runtime schema deployment entry point. Requires explicit
@@ -624,6 +658,11 @@ schema work to `database.schema`, and never starts the trading engine.
 Correlated `v1.runtime.status` poller used by deployment. A healthy result requires
 `PAUSED`, admission closed, no stop transition, zero in-flight work, lifecycle
 delivery running with available storage, and zero quarantined lifecycle rows.
+
+### `scripts/operator_console_healthcheck.py`
+Read-only HTTP health verifier used by deployment and static-asset regression
+coverage. It requires the console service identifier, `ok` status, a positive
+manifest asset count, and the expected lowercase SHA-256 manifest digest.
 
 ### Market-data persistence helpers
 - `database/market_candle_store.py`: explicit-database, exact-Decimal storage

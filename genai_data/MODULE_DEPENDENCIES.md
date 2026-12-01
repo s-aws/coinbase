@@ -1,6 +1,6 @@
 # Module Dependency Contract
 
-Reconciled with the current checkout on 2026-11-29. Current source and tests
+Reconciled with the current checkout on 2026-12-01. Current source and tests
 remain the evidence for runtime behavior.
 
 ## Purpose and Authority
@@ -162,15 +162,17 @@ adding an import edge, broad constructor capability, or reflection signature,
 so the frozen debt sets and totals remain unchanged.
 Stage 7.4 closes checklist item 7 after a focused production-object-graph and
 caller audit. The existing regression contract now freezes the transport's
-exact `ExecutionCore`/`OperatorProjectionStore` plus listener-setting
-constructor surface and the projection wrapper's single publisher capability.
-The empty item-7 import group remains a permanent sentinel. No handler split or
-runtime behavior change is required: `dashboard_server.py` is one inbound
-transport/serialization adapter, while application authority remains behind
-the typed core and owner-backed projection. The unused position projection,
-local-only cancellation parent-projection drift, authentication, and durable
-operator auditing remain separately tracked concerns rather than hidden
-prerequisites for this dependency-boundary closeout.
+exact `ExecutionCore`/`OperatorProjectionStore`/`OperatorStaticAssets` plus
+listener-setting constructor surface and the projection wrapper's single
+publisher capability. The static adapter is an operator-zone inbound delivery
+capability, not application authority, and adds no reverse import edge. The
+empty item-7 import group remains a permanent sentinel. No handler split is
+required: `dashboard_server.py` is one inbound transport/serialization adapter,
+while application authority remains behind the typed core and owner-backed
+projection. The unused position projection, local-only cancellation
+parent-projection drift, authentication, and durable operator auditing remain
+separately tracked concerns rather than hidden prerequisites for this
+dependency-boundary closeout.
 Stage 8.1 adds the consumer-owned `ReconciliationOrderStatusReader`. The
 canonical two-column query remains in `database.order`; the existing
 `DatabaseOrderPersistenceAdapter` delegates it through the explicit composed
@@ -233,10 +235,14 @@ extraction. See `design_specs/PROCESS_BOUNDARY_REASSESSMENT.md`.
 
 Operator Console stages 1 and 2A place `operator_api` in the operator zone. It
 owns JSON-RPC framing plus committed inbound param, method-correlated outbound
-result, and notification schemas. Lifecycle, persistence, exchange, and
-admission remain behind the existing application/domain owners. Result
-validation selects a schema using the already-decoded enum method and adds no
-reverse dependency into execution owners.
+result, and notification schemas. Stage 2B adds deterministic schema-to-
+TypeScript generation, a strict Vite source shell, and
+`operator_api.static_assets` for verified ordinary HTTP delivery on the
+existing listener. `main.py` composes the static adapter explicitly and the
+transport requires only that narrow operator-zone capability. Lifecycle,
+persistence, exchange, and admission remain behind the existing application/
+domain owners. Result validation selects a schema using the already-decoded
+enum method and adds no reverse dependency into execution owners.
 
 Public market-data Stage 6.1 classifies `business.market_data_ports`,
 `business.market_metrics`, and `business.market_tick_recorder` as market-data

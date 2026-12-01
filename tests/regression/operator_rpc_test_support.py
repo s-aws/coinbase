@@ -11,6 +11,11 @@ import dashboard_server
 from core.enums import OperatorRpcMethod
 
 
+class _StaticAssetsStub:
+    async def process_request(self, _path, _request_headers):
+        return None
+
+
 def rpc_request(
     method: OperatorRpcMethod,
     params: dict[str, Any] | None = None,
@@ -43,6 +48,7 @@ def rpc_error(payload: dict[str, Any]) -> dict[str, Any]:
 def operator_transport(
     execution_core: Any,
     operator_projection: Any | None = None,
+    static_assets: Any | None = None,
 ) -> dashboard_server.OperatorWebSocketTransport:
     """Build one unstarted, isolated transport for RPC boundary tests."""
 
@@ -50,6 +56,7 @@ def operator_transport(
     return dashboard_server.OperatorWebSocketTransport(
         execution_core=execution_core,
         operator_projection=projection,
+        static_assets=static_assets or _StaticAssetsStub(),
         host="127.0.0.1",
         port=0,
         state_publish_interval_seconds=0.01,

@@ -4,6 +4,8 @@ set -euo pipefail
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${project_root}"
 
+"${project_root}/scripts/operator_console.sh" bootstrap
+
 select_python() {
     if [[ -n "${PYTHON_BIN:-}" ]]; then
         command -v "${PYTHON_BIN}" >/dev/null 2>&1 || {
@@ -65,6 +67,7 @@ COINBASE_DB_PASSWORD="${COINBASE_TEST_DB_PASSWORD:-postgres}" \
     "${venv_dir}/bin/python3.14" -m database.schema
 
 printf '\nSetup complete.\n'
+printf 'Frontend validation: %s/scripts/operator_console.sh validate\n' "${project_root}"
 printf 'Run tests: %s/scripts/run_tests.sh\n' "${project_root}"
 printf 'Validate a clean release: %s/scripts/validate_release.sh\n' "${project_root}"
 printf 'After setting runtime DB/API variables, deploy paused: %s/scripts/deploy_runtime.sh\n' "${project_root}"

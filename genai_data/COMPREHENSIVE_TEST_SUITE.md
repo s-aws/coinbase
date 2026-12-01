@@ -1,6 +1,6 @@
 # Comprehensive Test Suite
 
-Reconciled with the `prod` checkout on 2026-11-30. Current source and tests
+Reconciled with the `prod` checkout on 2026-12-01. Current source and tests
 remain the evidence for runtime behavior.
 
 ## Overview
@@ -10,11 +10,11 @@ non-external validation gate. The suite is designed to protect
 concurrency safety, ID discipline, and stealth/follow-up lifecycle behavior
 with a simple, repeatable execution policy.
 
-## Current Inventory (2026-11-29)
+## Current Inventory (2026-12-01)
 
-- `tests/unit/`: 40 test files
+- `tests/unit/`: 45 test files
 - `tests/integration/`: 7 test files
-- `tests/regression/`: 84 test files
+- `tests/regression/`: 89 test files
 - `tests/e2e/`: 2 test files
 - `tests/external/`: 1 test file
 - `tests/` root: 2 test files
@@ -98,6 +98,10 @@ test cases unless the user explicitly requests them.
   builders, response-first bootstrap notification gating and catch-up,
   bootstrap-free health reads, browser cutover, and lossless versioned
   backup/import behavior
+- pinned frontend entrypoint/toolchain/lockfile enforcement, deterministic
+  schema-derived declarations, verified Vite production assets, safe
+  same-listener HTTP delivery, WebSocket-upgrade preservation, and console
+  health proof
 - stop-dominant initial fee refresh, coherent sampled dashboard status with
   stop-dominant publication, websocket factory composition, fresh private
   reconnect clients/generations, disconnect ownership, and retryable engine

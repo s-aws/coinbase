@@ -94,9 +94,11 @@ remain incomplete.
 The supported `python -m main` path resolves listener settings while loading
 `RuntimeSettings`, then passes them explicitly to the embedded dashboard
 transport. `dashboard_server.py` does not read the environment or construct a
-standalone runtime. `main.py` constructs one `OperatorWebSocketTransport` with
-the composed `ExecutionCore`, `OperatorProjectionStore`, host, port, and publish
-interval. The same `ExecutionCore` is installed in the legacy `order.py`
+standalone runtime. `main.py` verifies and constructs one
+`OperatorStaticAssets` adapter, then constructs one
+`OperatorWebSocketTransport` with that adapter, the composed `ExecutionCore`,
+`OperatorProjectionStore`, host, port, and publish interval. The same
+`ExecutionCore` is installed in the legacy `order.py`
 adapter; that adapter additionally receives the shared detached
 product-metadata reader. Originating calls fail closed if the facade dependency
 is absent:
@@ -112,7 +114,12 @@ does not change after loading. The composed transport binds its configured
 listener after stealth hydration and before startup reconciliation. A bind
 failure aborts startup and the normal runtime drain cleans up every component
 that was started. There is no module-level listener or direct server helper.
-Startup logs show the supplied host and port; a wildcard bind address is not a
+The built `dist/operator-console/` directory, `index.html`, Vite manifest, and
+every manifest-referenced asset are verified before binding. The listener
+serves ordinary HTTP requests and upgrades WebSocket requests on the same host
+and port. `/healthz` proves the loaded manifest digest and asset count; `/`
+serves the Stage 2B shell. Startup logs show the supplied host and port; a
+wildcard bind address is not a
 usable browser destination, and port `0` does not report its OS-assigned port.
 
 The listener uses plain `ws` and has no application authentication. A
@@ -121,16 +128,21 @@ The listener uses plain `ws` and has no application authentication. A
 resolve to a local interface, and clients must use a reachable server address.
 Keep this operator API off untrusted networks.
 
-Client endpoint selection is independent of server environment variables:
+Client endpoint selection is split by client:
+
+- the built TypeScript shell is served by the configured listener and therefore
+  uses its HTTP origin; Stage 2B intentionally exposes no protocol workflow yet;
 
 - `ui_stealth_orders_manager.html`: page hostname or `localhost`, fixed port
   `8765`, plain `ws`.
 - `ui_order_span_builder.html`: page host/port and matching `ws`/`wss` when
   served, otherwise `ws://localhost:8765`.
 
-Custom server bindings require matching client URLs or proxy routing. There
-is no shared browser endpoint setting or server-provided HTML hosting. HTTPS
-pages selecting `wss` require TLS termination outside this plain listener.
+Custom server bindings require matching legacy-client URLs or proxy routing.
+HTTPS pages selecting `wss` require TLS termination outside this plain
+listener. Static delivery adds no authentication, TLS, or remote-exposure
+permission; the whole operator listener remains loopback-only in supported
+deployment.
 
 ### Runtime toggles
 - `ENGINE_START_PAUSED`
@@ -151,6 +163,11 @@ pages selecting `wss` require TLS termination outside this plain listener.
     a correlated `v1.runtime.status` JSON-RPC request.
   - defaults to `ws://127.0.0.1:${DASHBOARD_SERVER_PORT:-8765}`.
 
+- `DEPLOYMENT_CONSOLE_HEALTHCHECK_URL`
+  - built-console HTTP health URL used only by deployment automation.
+  - defaults to
+    `http://127.0.0.1:${DASHBOARD_SERVER_PORT:-8765}/healthz`.
+
 - `DEPLOYMENT_HEALTH_TIMEOUT_SECONDS`
   - finite positive time allowed for startup to reach stable `PAUSED` health.
   - defaults to `60`.
@@ -167,6 +184,23 @@ pages selecting `wss` require TLS termination outside this plain listener.
   current RESTClient constructor; it is not proof of sandbox routing)
 
 ## 2) File-Based Configuration
+
+### Operator console toolchain and assets
+
+- `.node-version` pins Node.js `26.14.0`; `package.json` pins npm `11.21.3`
+  and every direct frontend dependency exactly.
+- `package-lock.json` is committed. Setup and validation install it with
+  `npm ci --ignore-scripts`; unpinned resolution is not a deployment path.
+- `scripts/operator_console.sh` is the single setup, validation/build, and
+  deployment-verification entrypoint.
+- `operator_api/schema.json` is the only wire-schema source.
+  `scripts/generate_operator_types.mjs` compiles its ordinary method/result/
+  notification maps twice, proves byte-identical output, and compares the
+  tracked declaration at
+  `operator_console/src/protocol/generated/operator-api.ts`.
+- TypeScript source/configuration, generated declarations, and the lockfile are
+  tracked. `node_modules/` and reproducible `dist/operator-console/` output are
+  ignored and rebuilt.
 
 ### `products.json`
 Primary product catalog and metadata source.

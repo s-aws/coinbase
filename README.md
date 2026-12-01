@@ -114,6 +114,10 @@ repository root is the current directory.
 ### 1. Prerequisites
 
 - Python 3.14 (the package requires `>=3.14`).
+- Node.js 26.14.0 and its bundled npm 11.21.3, exactly as pinned by
+  `.node-version` and `package.json`. The official Linux binary also requires
+  the platform atomic runtime (`libatomic` on RPM systems, `libatomic1` on
+  Debian/Ubuntu).
 - PostgreSQL server/client tools (`initdb`, `pg_ctl`, `pg_isready`, `psql`).
 - Coinbase Advanced Trade API credentials authorized for the account and
   products you intend to operate.
@@ -138,8 +142,10 @@ git switch prod
 ./setup.sh
 ```
 
-`setup.sh` creates the virtual environment, installs runtime and test
-dependencies, and provisions the isolated test PostgreSQL at
+`setup.sh` first rejects a missing or mismatched Node/npm toolchain, installs
+the exact frontend dependency graph with `npm ci`, creates the Python virtual
+environment, installs runtime and test dependencies, and provisions the
+isolated test PostgreSQL at
 `127.0.0.1:9876`, including its complete test schema. The editable install
 provides the runtime dependencies declared in `pyproject.toml`, including the
 Coinbase SDK, PostgreSQL driver, JSON Schema validator, and dashboard WebSocket
@@ -209,11 +215,13 @@ fails startup closed; the runtime never blindly resubmits a prepared attempt.
 ```
 
 `deploy_runtime.sh` first invokes `validate_release.sh`, which requires a clean
-worktree, runs the complete local non-external suite, checks the repository
-graph and final diff, and proves the worktree stayed clean. The deployment then
-performs the guarded database bootstrap, forces paused startup, launches the
-canonical `python -m main` path, and verifies correlated
-`v1.runtime.status` health before
+worktree, installs from the npm lockfile, checks generated protocol types,
+lints, typechecks, unit-tests and builds the console, runs the complete local
+non-external suite, checks the repository graph and final diff, and proves the
+worktree stayed clean. The deployment verifies the production asset manifest,
+then performs the guarded database bootstrap, forces paused startup, launches
+the canonical `python -m main` path, and verifies both correlated
+`v1.runtime.status` health and the built console's HTTP health before
 remaining attached to the engine. Run the launcher under a foreground process
 supervisor for durability. It never resets data, resumes trading, places orders,
 pushes Git state, or daemonizes itself.
@@ -221,9 +229,11 @@ pushes Git state, or daemonizes itself.
 `main` is the sole process composition root. It loads settings, constructs one
 REST adapter and one shared `OrderBook`, and composes the engine, stealth,
 operator projection, compatibility adapter, and reconciliation components.
-It also constructs one operator transport instance from the shared
-`ExecutionCore`, operator projection, listener settings, and publication
-interval; execution components receive only its narrow projection publisher.
+It also constructs one verified static-asset adapter and one operator transport
+instance from the shared `ExecutionCore`, operator projection, listener
+settings, and publication interval; execution components receive only its
+narrow projection publisher. The same listener serves the production console
+over HTTP and upgrades WebSocket requests for JSON-RPC.
 The listener must bind before reconciliation proceeds. `main` then owns passive
 database hydration, startup reconciliation, decision activation, background
 workers, readiness publication, runtime drain, and final transport shutdown.
@@ -237,7 +247,7 @@ Expected state progression is:
    explicit false `ENGINE_START_PAUSED` value.
 3. `RUNNING` only after an operator resumes the engine.
 
-Wait for `Trading engine startup complete (PAUSED)` before opening the primary
+Wait for `Trading engine startup complete (PAUSED)` before opening a supported
 operator page:
 
 ```bash
@@ -251,7 +261,10 @@ quarantine work prevents strategy activation instead of being skipped.
 ### 5. Connect an operator UI
 
 With the configuration above, the engine exposes its unauthenticated JSON-RPC
-operator protocol at `ws://localhost:8765`. `main` reads
+operator protocol at `ws://localhost:8765` and the built Stage 2B console shell
+at `http://localhost:8765/`. The shell intentionally has no runtime data or
+trading controls yet; the two legacy pages remain the supported workflow UIs
+until Stages 3-6 are completed and cut over. `main` reads
 `DASHBOARD_SERVER_HOST`, falling
 back to `HOSTNAME`, then `localhost`; `DASHBOARD_SERVER_PORT` defaults to
 `8765`. Settings are read when `main()` starts and are passed explicitly to the
@@ -259,8 +272,10 @@ embedded transport. Set them before launch, and do not expose this operator
 port to an untrusted network. See [dashboard configuration](genai_data/CONFIGURATION.md#dashboard-websocket-listener-dashboard_serverpy)
 for parsing rules and Python overrides.
 
-Clients select their endpoints independently; changing the server environment
-does not update browser URLs. The manager page uses the page hostname (or
+The built shell is served from the configured listener and will use that
+same-origin endpoint in later stages. The retained legacy clients still select
+their endpoints independently; changing the server environment does not update
+their browser URLs. The manager page uses the page hostname (or
 `localhost` for a local file) and fixed port `8765`. The span
 builder instead uses the page host/port when served over HTTP(S).
 For a custom listener, match the client URL to a reachable server address and
@@ -298,6 +313,18 @@ stop. The tracked HTML clients do not currently expose the
 `v1.runtime.shutdown` protocol method.
 
 ## Validation
+
+The canonical frontend gate is:
+
+```bash
+./scripts/operator_console.sh validate
+```
+
+It runs `npm ci --ignore-scripts`, verifies deterministic schema-derived
+declarations, lints, typechecks, runs unit tests, creates the ignored
+`dist/operator-console/` production build, and verifies its Vite manifest.
+Source, configuration, the npm lockfile, and generated declarations are
+tracked; `node_modules/` and reproducible `dist/` output are not.
 
 The default repository gate is the complete local non-external suite. It uses
 an isolated, user-owned PostgreSQL cluster at `127.0.0.1:9876`, stored under
@@ -376,12 +403,14 @@ and verifies terminal cleanup without retained per-order state.
 | `database/execution_persistence.py` | Concrete adapter from execution persistence ports to canonical database helpers |
 | `database/schema.py` | Canonical ordered additive schema, fresh-state, and required-table verification |
 | `scripts/validate_release.sh` | Clean-worktree full-suite, graph, and diff release gate |
+| `scripts/operator_console.sh` | Canonical pinned npm bootstrap, frontend validation/build, and production-asset verification |
 | `scripts/bootstrap_runtime_database.sh` | Guarded runtime identity/fresh-state check and schema deployment entry point |
-| `scripts/deploy_runtime.sh` | Foreground paused launcher with live dashboard health verification |
+| `scripts/deploy_runtime.sh` | Foreground paused launcher with live dashboard and console health verification |
 | `operator_projection.py` | Instance-owned bounded operator presentation state plus fresh stealth/metrics reads |
-| `dashboard_server.py` | Instance-owned embedded operator listener, JSON-RPC dispatch, bounded fanout, and state-notification adapter composed by `main.py` |
+| `dashboard_server.py` | Instance-owned embedded HTTP/WebSocket operator listener, JSON-RPC dispatch, bounded fanout, and state-notification adapter composed by `main.py` |
 | `order.py` | Legacy Python compatibility adapter; originating spans route through the shared `ExecutionCore` |
-| `operator_api/` | Strict JSON-RPC framing plus complete method-param/result and notification schemas with producer validation |
+| `operator_api/` | Strict JSON-RPC framing, verified production static delivery, and complete method-param/result and notification schemas |
+| `operator_console/` | TypeScript/Vite production shell and schema-derived client contracts; workflow implementation starts in Stage 3 |
 
 Deeper architecture, configuration, and message-contract references are
 indexed by [ai-context.md](ai-context.md). Current code, schema, configuration,

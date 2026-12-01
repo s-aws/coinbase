@@ -9,9 +9,10 @@ usage() {
 Usage:
   ./scripts/validate_release.sh
 
-Runs the complete local non-external suite, repository-graph check, and final
-Git cleanliness checks. It does not access Coinbase, mutate the runtime
-database, push Git commits, or deploy the engine.
+Runs the locked operator-console validation/build, complete local non-external
+suite, repository-graph check, and final Git cleanliness checks. It does not
+access Coinbase, mutate the runtime database, push Git commits, or deploy the
+engine.
 EOF
 }
 
@@ -61,6 +62,9 @@ if [[ -n "${upstream}" ]]; then
 else
     printf 'Tracked upstream: none\n'
 fi
+
+printf 'Validating and building the operator console...\n'
+"${project_root}/scripts/operator_console.sh" validate
 
 printf 'Running complete local non-external suite...\n'
 "${project_root}/scripts/run_tests.sh"

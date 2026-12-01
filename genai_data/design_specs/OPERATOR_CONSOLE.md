@@ -3,14 +3,14 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29 |
+| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stage 2B approved 2026-12-01 |
 | Checklist or objective | Replace the experimental browser UIs after the application command boundary is stable |
-| Last evidence review | 2026-11-29, current worktree after Execution Core item-7 boundary closeout |
-| Implementation | Stage 1 protocol normalization and Stage 2A schema completeness implemented; prerequisite Execution Core checklist item 7 complete; Stage 2B and console stages 3-6 not started |
+| Last evidence review | 2026-12-01, Stage 2B implementation worktree after complete validation and before commit |
+| Implementation | Stage 1 protocol normalization, Stage 2A schema completeness, and Stage 2B build/delivery foundation implemented; prerequisite Execution Core checklist item 7 complete; console stages 3-6 not started |
 
 > `ACCEPTED` records the reviewed target between implementation stages. Stages
-> 1 and 2A are complete; no remaining stage is active. The current HTML
-> prototypes remain the supported clients until an implementation stage is
+> 1, 2A, and 2B are complete; no later stage is active. The current HTML
+> prototypes remain the supported operational clients until stages 3-6 are
 > separately reviewed, validated, and cut over.
 
 ## Problem
@@ -41,11 +41,13 @@ would not meet that requirement.
   `OperatorWebSocketTransport` ownership of its listener, thread, event loop,
   sessions, fanout coordination, and periodic tasks; bind failure is a startup
   error and shutdown preserves ingress through `DRAINING`.
-- `ui_stealth_orders_manager.html` and `ui_order_span_builder.html` are the only
-  retained browser clients. Both are standalone HTML/JavaScript prototypes.
-- The repository currently has no `package.json`, lockfile, pinned Node
-  version, frontend build, or Node prerequisite in `setup.sh`, release
-  validation, or deployment.
+- `ui_stealth_orders_manager.html` and `ui_order_span_builder.html` are the two
+  retained operational browser clients. Both are standalone HTML/JavaScript
+  prototypes; the new Stage 2B shell is deliberately non-operational.
+- Stage 2B pins Node.js 26.14.0 and npm 11.21.3, commits exact direct
+  dependencies and `package-lock.json`, and routes setup, release validation,
+  and deployment through `scripts/operator_console.sh`. Reproducible
+  `node_modules/` and `dist/operator-console/` output remain ignored.
 - `operator_api/schema.json`, protocol enums, explicit server dispatch, both
   retained HTML clients, and `scripts/runtime_healthcheck.py` now share one
   JSON-RPC 2.0 contract. Ghost variants are removed. Backup document version 2
@@ -56,12 +58,16 @@ would not meet that requirement.
   against its originating method after JSON normalization and before success
   emission. RFC 3339 formats, stable nested payloads, and real outcome
   discriminants are covered without adding live notification validation to the
-  ticker path. The schema is structured for evaluation by a future pinned
-  generator, but no generator or Node toolchain exists yet. Stage 2B must prove
-  compatibility and deterministic output before generated declarations become
-  authoritative.
-- `scripts/deploy_runtime.sh` validates, bootstraps, and starts the Python
-  runtime, but it neither builds nor verifies browser assets.
+  ticker path. Stage 2B's pinned `json-schema-to-typescript` generator compiles
+  the ordinary schema maps twice, requires byte-identical output, and compares
+  the result with the tracked declarations consumed by the TypeScript shell.
+- `operator_api/static_assets.py` verifies `index.html`, the Vite manifest, and
+  every referenced built asset before the existing operator listener binds.
+  The same host and port serve ordinary HTTP, `/healthz`, and WebSocket
+  upgrades; no Vite development server is part of production.
+- `scripts/deploy_runtime.sh` validates and verifies browser assets before
+  startup, then requires both stable paused JSON-RPC health and matching
+  built-console HTTP health before declaring the foreground runtime healthy.
 - Execution Core Stages 5.2 and 7.2 supply the atomic originating,
   strategy-maintenance, and wind-down boundaries required before a replacement
   transport or secure CLI can safely issue commands.
@@ -131,8 +137,7 @@ The complete reviewed Stage 1 and Stage 2A protocol decisions are retained in
 
 ## Build and Deployment Contract
 
-The frontend gate must include all of the following in the same change that
-introduces TypeScript source:
+The implemented frontend gate includes all of the following:
 
 - a repository-pinned supported Node.js LTS version and documented Linux
   installation prerequisite;
@@ -153,8 +158,8 @@ introduces TypeScript source:
   changes that decision.
 
 `setup.sh` prepares development dependencies. Release validation runs frontend
-checks and a production build. Deployment repeats/reuses the canonical locked
-build before process startup, verifies that the expected asset manifest exists,
+checks and a production build. Deployment reuses the canonical verifier before
+process startup, verifies the expected asset manifest and referenced files,
 and then launches only the built production assets. The Vite development server
 is never a production dependency or deployment entrypoint.
 
@@ -217,10 +222,10 @@ radius review before source changes.
    - **Stage 2A implemented:** define ordinary schema maps for all method
      params/results and notification params, preserve current legacy payload
      facts, validate method-correlated server results, and structure the schema
-     for future generator evaluation. Stage 2B must select and prove the pinned
+     for future generator evaluation. Stage 2B selected and proved the pinned
      generator and artifact policy. Blast radius: `operator_api`, the success
      serialization call, protocol tests/docs, and graph evidence.
-   - **Stage 2B pending:** add the pinned Node/npm prerequisites,
+   - **Stage 2B implemented:** add the pinned Node/npm prerequisites,
      TypeScript/Vite source shell, locked dependency/bootstrap path, production
      static adapter, and setup/release/deployment integration. Blast radius:
      repository root configuration, scripts, `main.py`, operator transport,
@@ -255,10 +260,10 @@ radius review before source changes.
 
 ## Open Decisions
 
-No behavioral choice remains open. The exact supported Node.js LTS version and
-package versions are implementation-time supply-chain selections: the focused
-stage review must verify then-current support, pin them, and may not weaken the
-locked/reproducible deployment contract.
+No Stage 2B decision remains open. The repository pins Node.js 26.14.0, npm
+11.21.3, and exact direct package versions; the lockfile owns the complete
+transitive resolution. Stages 3-6 still require separate scope review and
+operator approval before implementation.
 
 ## Implementation Mapping
 
@@ -266,10 +271,12 @@ Stages 1 and 2A are implemented by `operator_api/`, the operator enums in
 `core/enums.py`, `dashboard_server.py`, the two retained prototype clients,
 `scripts/runtime_healthcheck.py`, and operator-protocol regression coverage.
 The living wire contract is `API_REFERENCE.md`; the committed executable schema
-is `operator_api/schema.json`. Stage 2A deliberately does not introduce the
-TypeScript generator/source tree, Node/npm prerequisites, static delivery, or
-deployment build integration. Stage 2B requires its own approved implementation
-boundary after prerequisite and package validation.
+is `operator_api/schema.json`. Stage 2B is implemented by the pinned root Node
+configuration and lockfile, `operator_console/`, the deterministic generator,
+`scripts/operator_console.sh`, `operator_api/static_assets.py`, the composed
+static adapter, the HTTP healthcheck, setup/release/deployment integration, and
+their regression coverage. The shell is intentionally non-operational; stages
+3-6 remain the boundary for runtime state, workflows, controls, and cutover.
 
 The prerequisite application boundary is also implemented: every retained
 mutation and runtime control reaches `ExecutionCore`, generic parent CRUD is

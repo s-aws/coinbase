@@ -10,7 +10,7 @@ This repo evolves quickly. Use these files for intended design and navigation,
 then verify behavioral claims against the current code, schema, configuration,
 and tests.
 
-The living references were reconciled with the `prod` checkout on 2026-11-30.
+The living references were reconciled with the `prod` checkout on 2026-12-01.
 The checkout retains current references only.
 
 ## Read Order
@@ -63,7 +63,9 @@ This is a multithreaded Coinbase trading engine with:
   `operator_api/`) over the typed Execution Core, with complete method
   param/result and notification schemas plus method-correlated producer
   validation, a response-first bootstrap notification barrier, and two current
-  prototype browser consumers.
+  prototype browser consumers. The Stage 2B TypeScript/Vite shell has a pinned,
+  locked, deterministic build and is served as verified production assets from
+  the same operator listener, but it has no operational workflows yet.
 - Instance-owned finite-only market metrics, bounded best-effort `market_tick`
   persistence with unconstrained numeric prices, additive public-source and
   exact-execution identities, target-aware warm replay, and isolated legacy
@@ -104,7 +106,11 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
   bridge/manager, Execution Core facade, order engine, runtime controller,
   hook registries, execution projection sink, and reconcilers.
 - `scripts/validate_release.sh` - clean-worktree full-suite, graph, and diff
-  gate with no live/runtime mutation.
+  gate, including the canonical locked frontend validation/build, with no
+  live/runtime mutation.
+- `scripts/operator_console.sh` - exact Node/npm preflight, locked bootstrap,
+  deterministic schema declaration generation, frontend validation/build, and
+  production-asset verification used by setup, release, and deployment.
 - `scripts/deploy_runtime.sh` - foreground deployment owner that validates the
   release, bootstraps a fresh trading database, launches `main` paused, and
   proves dashboard health before waiting on the engine.
@@ -116,9 +122,10 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
   provisioning, and destructive reset recreation.
 - `dashboard_server.py` - embedded WebSocket state hub and operator command
   transport. `main.py` explicitly constructs the instance from `ExecutionCore`,
-  the operator projection, listener settings, and publication timing, and is
-  the sole owner of its start/stop lifecycle. It is not a standalone process
-  entrypoint.
+  the operator projection, verified static-assets adapter, listener settings,
+  and publication timing, and is the sole owner of its start/stop lifecycle.
+  Ordinary HTTP and WebSocket upgrades share the listener. It is not a
+  standalone process entrypoint.
 - `core/execution_core.py` - transport-neutral query, lifecycle-control,
   originating, strategy-maintenance, and wind-down command boundary.
 - `core/order_engine.py` - event ingestion, order lifecycle, follow-up logic.
@@ -135,9 +142,11 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
 
 ## UI and Ops Entry Points
 
-- Browser UIs: `ui_stealth_orders_manager.html` and `ui_order_span_builder.html`.
-  They remain current until the accepted unified TypeScript/Vite console is
-  implemented and cut over; see `design_specs/OPERATOR_CONSOLE.md`.
+- Operational browser UIs: `ui_stealth_orders_manager.html` and
+  `ui_order_span_builder.html`. The unified TypeScript/Vite console's Stage 2B
+  foundation is implemented, but its shell contains no runtime or trading
+  controls. The legacy pages remain current until stages 3-6 achieve validated
+  parity and cutover; see `design_specs/OPERATOR_CONSOLE.md`.
 - Hotpoint replication is configured per strategy/span and defaults off; no
   global Hotpoint control surface is supported.
 - Risk utility script: `__dangerous_delete_all_tables__.py` (destructive manual
@@ -178,4 +187,4 @@ rebuilt using `codex_repo_graph/ENTRYPOINT.md`.
 
 ---
 
-Last reconciled with checkout: 2026-11-30
+Last reconciled with checkout: 2026-12-01

@@ -326,6 +326,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
         name="OperatorProjectionStore",
         return_value=operator_projection,
     )
+    static_assets = Mock(name="operator_static_assets")
+    static_assets_factory = Mock(
+        name="OperatorStaticAssets",
+        return_value=static_assets,
+    )
     manager_factory = Mock(
         name="StealthOrderManager",
         return_value=manager,
@@ -481,6 +486,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
         "OperatorProjectionStore",
         operator_projection_factory,
     )
+    monkeypatch.setattr(main, "OperatorStaticAssets", static_assets_factory)
     monkeypatch.setattr(
         main,
         "fetch_futures_positions",
@@ -536,6 +542,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
     operator_transport_factory.assert_called_once_with(
         execution_core=execution_core,
         operator_projection=operator_projection,
+        static_assets=static_assets,
         host="127.0.0.1",
         port=8765,
         state_publish_interval_seconds=1.0,
@@ -658,6 +665,7 @@ def test_dashboard_command_transport_has_no_owner_reach_through() -> None:
     assert tuple(transport_signature.parameters) == (
         "execution_core",
         "operator_projection",
+        "static_assets",
         "host",
         "port",
         "state_publish_interval_seconds",

@@ -1,6 +1,6 @@
 # System Architecture
 
-Reconciled with the `prod` checkout on 2026-11-29. Current source and tests
+Reconciled with the `prod` checkout on 2026-12-01. Current source and tests
 remain the evidence for runtime behavior.
 
 ## Overview
@@ -13,9 +13,11 @@ The runtime is centered on a single `OrderEngine` instance (`core/order_engine.p
 - `core/user_feed_processor.py`: authenticated connection-generation state,
   ordered envelope reduction, bounded keyed dispatch, and feed metrics.
 - `dashboard_server.py` + `operator_api/`: versioned operator JSON-RPC
-  transport, schema validation, explicit dispatch, and state notifications.
-  One composed transport instance owns the listener, sessions, fanout state,
-  periodic tasks, event loop, and retained thread.
+  transport, schema validation, explicit dispatch, state notifications, and
+  verified same-listener production-console delivery. One composed transport
+  instance owns the listener, sessions, fanout state, periodic tasks, event
+  loop, and retained thread; one separately composed `OperatorStaticAssets`
+  adapter owns ordinary HTTP responses.
 - `bridges/stealth_order_bridge.py` +
   `bridges/stealth_event_deadline_scheduler.py`: ordered stealth condition
   evaluation, deadline scheduling, and reveal orchestration.
@@ -132,8 +134,12 @@ durable projection, retry, quarantine, and exact-requeue owner for those rows.
   boundary: mandatory explicit variables, read-only database/user/fresh-state
   validation, bootstrap, and required-table verification.
 - `scripts/deploy_runtime.sh` composes the clean release gate, database
-  bootstrap, canonical paused runtime, and dashboard health proof while
-  remaining foreground-owned for an external supervisor.
+  bootstrap, canonical paused runtime, operator WebSocket health proof, and
+  built-console health proof while remaining foreground-owned for an external
+  supervisor.
+- `scripts/operator_console.sh` is the one pinned frontend bootstrap,
+  validation/build, and production-asset verification path reused by setup,
+  release validation, and deployment.
 - `database/database.py::PostgresDB` serializes cursor/transaction access with an RLock.
 
 4. **Audit/Reconciliation Layer**
@@ -150,8 +156,11 @@ durable projection, retry, quarantine, and exact-requeue owner for those rows.
 
 5. **Presentation Layer**
 - Named runtime, stealth-order, ticker, and spread JSON-RPC notifications for
-  the two retained HTML consumers.
-- Supported stealth strategy commands and admin lifecycle control.
+  the two retained legacy HTML consumers.
+- A verified Stage 2B TypeScript/Vite shell served from the operator listener;
+  it deliberately exposes no runtime or trading workflows yet.
+- Supported stealth strategy commands and admin lifecycle control remain in
+  the legacy consumers until later console stages provide parity and cutover.
 
 ## Enforced In-Process Boundaries
 
@@ -916,16 +925,25 @@ daemon thread, connected/bootstrap-pending sockets, bounded state/ticker
 fanout, spread window, and periodic publication tasks. `main()` reads
 `DASHBOARD_SERVER_HOST` (falling back to `HOSTNAME`, then `localhost`) and
 integer `DASHBOARD_SERVER_PORT` (default `8765`) and passes both explicitly to
-the `OperatorWebSocketTransport` constructor. The transport imports passively
-and receives the state-publish interval, `ExecutionCore`, and instance-owned
-`OperatorProjectionStore` from the composition root. Listener bind failure is
-a startup failure rather than a detached thread error. It receives no orderbook,
-bridge, manager, persistence, or runtime-controller capability and no longer
-configures `order.py` as a side effect. Direct script
-execution exits with `python -m main` guidance. Browser clients choose their
-own endpoints; changing the listener does not reconfigure clients or serve
-HTML. See
-`CONFIGURATION.md` for the endpoint matrix and local-only binding guidance.
+the `OperatorWebSocketTransport` constructor. Before that transport is
+constructed, `main.py` creates one required `OperatorStaticAssets` adapter;
+the adapter verifies `dist/operator-console/index.html`, the Vite manifest,
+and every referenced asset before the listener can bind. The transport imports
+passively and receives that adapter, the state-publish interval,
+`ExecutionCore`, and instance-owned `OperatorProjectionStore` from the
+composition root. Listener bind failure or invalid/missing production assets
+is a startup failure rather than a detached thread error. It receives no
+orderbook, bridge, manager, persistence, or runtime-controller capability and
+no longer configures `order.py` as a side effect. Direct script execution
+exits with `python -m main` guidance.
+
+The same host and port serve ordinary HTTP requests and WebSocket upgrades.
+`/` serves the verified Stage 2B shell, immutable hashed assets are served from
+the manifest, and `/healthz` reports the loaded manifest digest and asset
+count. The static adapter ignores WebSocket upgrades so the existing JSON-RPC
+protocol path is unchanged. The shell uses its same origin; legacy clients
+retain their own endpoint selection rules. See `CONFIGURATION.md` for the
+endpoint matrix and local-only binding guidance.
 
 The transport is started after passive stealth hydration and before startup
 reconciliation. It is not registered as an ordinary stop hook: operator cancel
@@ -964,11 +982,14 @@ available through `DRAINING`. The retired generic
 `v1.strategy.update_parent` method has no alias; the supported replacement
 surface is the narrow `v1.strategy.update_replacement_limit` method.
 
-The only supported browser clients are `ui_stealth_orders_manager.html` and
-`ui_order_span_builder.html`. Hotpoint replication is an off-by-default
-per-strategy field; there is no independent global kill switch or manager UI.
-Their approved replacement is the not-yet-implemented unified TypeScript/Vite
-console in `design_specs/OPERATOR_CONSOLE.md`.
+The supported operational browser clients remain
+`ui_stealth_orders_manager.html` and `ui_order_span_builder.html`. Hotpoint
+replication is an off-by-default per-strategy field; there is no independent
+global kill switch or manager UI. The approved unified TypeScript/Vite console
+now has its Stage 2B build/delivery shell, but it contains no runtime state,
+strategy creation, intervention, or trading controls. Stages 3-6 must provide
+and validate that behavior before the legacy clients are removed; see
+`design_specs/OPERATOR_CONSOLE.md`.
 
 Publication model:
 - one instance-owned operator projection store retains only bounded direct

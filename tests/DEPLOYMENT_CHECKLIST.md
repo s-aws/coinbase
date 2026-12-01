@@ -1,6 +1,6 @@
 # Change and Deployment Checklist
 
-Reconciled on 2026-11-26. Automation covers deterministic checks and the
+Reconciled on 2026-12-01. Automation covers deterministic checks and the
 non-destructive launch path. It does not grant deployment authority, perform
 code review, reset data, resume trading, or prove live Coinbase behavior.
 
@@ -28,6 +28,10 @@ The validator:
 
 - reports branch, exact `HEAD`, and local upstream divergence;
 - refuses tracked or untracked worktree changes;
+- enforces the pinned Node/npm versions, installs the committed lockfile, and
+  runs deterministic generation, lint, strict typecheck, frontend unit tests,
+  the Vite production build, and production-asset verification through
+  `scripts/operator_console.sh`;
 - runs the complete local non-external suite through `scripts/run_tests.sh`;
 - checks the repository graph without rebuilding or rewriting evidence;
 - runs `git diff --check`; and
@@ -37,6 +41,12 @@ It does not run external tests, contact Coinbase, mutate the runtime database,
 push commits, or deploy the engine.
 
 ## 3. Runtime deployment prerequisites
+
+Install the exact Node.js version in `.node-version`, use the exact npm version
+declared by `package.json`, and install the platform `libatomic` package needed
+by the official Linux Node binary. No alternate Node/npm versions are accepted
+by setup, validation, or deployment. The committed npm lockfile is the only
+dependency resolution; deployment never runs the Vite development server.
 
 Set all runtime database and Coinbase credential variables explicitly:
 
@@ -81,27 +91,33 @@ The launcher:
 1. prevents overlapping deployment launchers and refuses an already responding
    engine dashboard;
 2. runs `scripts/validate_release.sh`;
-3. runs `scripts/bootstrap_runtime_database.sh`, which requires every
+3. verifies the existing production console build again through the canonical
+   frontend entry point, without resolving a second dependency graph;
+4. runs `scripts/bootstrap_runtime_database.sh`, which requires every
    `COINBASE_DB_*` value, verifies connected database/user identity, enforces
    fresh trading state, applies `database.schema`, and verifies all required
    tables;
-4. starts the single canonical runtime entry point, `python -m main`, with
+5. starts the single canonical runtime entry point, `python -m main`, with
    startup admission paused;
-5. requires unresolved stealth placement attempts to reconcile against fully
+6. requires unresolved stealth placement attempts to reconcile against fully
    paginated Coinbase order history before stealth hydration; incomplete or
    contradictory evidence fails startup closed;
-6. polls `admin_status` until it proves `PAUSED`, admission closed, no stop in
+7. polls `admin_status` until it proves `PAUSED`, admission closed, no stop in
    progress, no pending startup-pause transition, zero in-flight work, the
    lifecycle delivery worker running with available storage, and zero
    quarantined lifecycle rows; and
-7. remains attached to the engine process and forwards launcher termination to
+8. requires `/healthz` on the same operator listener to prove the expected
+   production manifest digest and asset count; and
+9. remains attached to the engine process and forwards launcher termination to
    the engine's graceful signal path.
 
-The default health endpoint is `ws://127.0.0.1:8765`. Override it when listener
-or proxy routing differs:
+The default health endpoints are `ws://127.0.0.1:8765` and
+`http://127.0.0.1:8765/healthz`. Override them when listener or proxy routing
+differs:
 
 ```bash
 export DEPLOYMENT_HEALTHCHECK_URL="ws://127.0.0.1:9000"
+export DEPLOYMENT_CONSOLE_HEALTHCHECK_URL="http://127.0.0.1:9000/healthz"
 export DEPLOYMENT_HEALTH_TIMEOUT_SECONDS="90"
 ./scripts/deploy_runtime.sh
 ```

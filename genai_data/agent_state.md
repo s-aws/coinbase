@@ -2,6 +2,39 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for Unified Operator Console Stage 2B only.
+- Completed implementation objective: add the pinned Node/npm and locked
+  TypeScript/Vite build foundation, deterministic JSON Schema-to-TypeScript
+  generation, one canonical frontend bootstrap/validation path, and production
+  built-asset delivery through the existing operator listener before later
+  console workflows are implemented.
+- Approval: after the Stage 2B boundary was reviewed against the accepted
+  `design_specs/OPERATOR_CONSOLE.md`, the operator explicitly approved Stage 2B
+  implementation on 2026-12-01.
+- Approved scope: tracked frontend source/configuration/generated protocol
+  declarations and npm lockfile; strict lint/typecheck/unit/build gates; pinned
+  Linux Node/npm prerequisites; `setup.sh`, release, and deployment reuse of one
+  frontend script; an explicit static-asset adapter composed by `main.py` and
+  served on the existing operator listener; static-health/deployment regression
+  coverage; living documentation, repository-graph reconciliation, complete
+  local validation, and one task-ending commit.
+- Explicit non-goals: no Stage 3-6 projection, navigation, strategy-composer,
+  intervention, recovery, import/export, or cutover behavior; no deletion or
+  modification of the two supported prototype HTML clients; no operator wire,
+  order, exchange, lifecycle, database/schema/data, authentication, remote
+  exposure, deployment execution, runtime restart, `products.json`, or Git-push
+  change. Reproducible `dist/` and installed Node dependencies remain ignored
+  build artifacts.
+- Baseline and preserved user state: `prod` at `c9009da2`; the pre-existing
+  runtime-generated `products.json` modification remains unstaged and untouched.
+- Completion evidence: the exact pinned Node/npm frontend gate passes its
+  locked clean install, deterministic generated-declaration check, lint, strict
+  typecheck, Vitest run, Vite production build, and production-asset verifier.
+  The complete local non-external Python gate passes 2,148 tests with 17
+  skipped and 11 external tests deselected. Changed-Python compilation, shell
+  syntax checks, and the repository-graph build pass. The graph records 398
+  files, 11,296 symbols, 1,728 indexed tests, and 222 semantic records with no
+  parse findings, fatal errors, or history-snapshot errors.
 - Workflow stage: `COMPLETE` for the approved authenticated-order revision,
   reconnect-containment, Coinbase SDK logging, and scoped data-repair objective.
 - Completed implementation objective: preserve immutable original strategy

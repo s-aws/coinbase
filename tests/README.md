@@ -1,6 +1,6 @@
 # Test Suite
 
-Reconciled with the checkout on 2026-11-29. The required gate for every
+Reconciled with the checkout on 2026-12-01. The required gate for every
 non-agent-file change is the complete local non-external suite, including
 regression tests. Run it from the repository root on Linux:
 
@@ -9,9 +9,10 @@ regression tests. Run it from the repository root on Linux:
 ./scripts/run_tests.sh
 ```
 
-For a committed clean worktree, `./scripts/validate_release.sh` wraps that same
-suite with repository-graph, diff, and final cleanliness checks. It does not
-run external tests or deploy the runtime.
+For a committed clean worktree, `./scripts/validate_release.sh` first performs
+the canonical locked operator-console validation/build, then wraps that same
+Python suite with repository-graph, diff, and final cleanliness checks. It does
+not run external tests or deploy the runtime.
 
 `AGENTS.md` and `agent.md` control the execution policy. Focused test files,
 name filters, and single cases require an explicit user request. Run the suite
@@ -19,9 +20,22 @@ sequentially; tests share process globals, files, and a test database.
 
 ## Environment
 
-The runtime requires Python 3.14. `tests/pytest.ini` enables strict config and
-markers, reports warnings, and treats unhandled thread exceptions as errors.
+The runtime requires Python 3.14. Setup/release/frontend validation additionally
+requires the exact `.node-version` Node.js release and the exact npm version in
+`package.json`; on Linux the official Node binary also requires the platform's
+`libatomic` package. `tests/pytest.ini` enables strict config and markers,
+reports warnings, and treats unhandled thread exceptions as errors.
 `pytest-timeout` supplies the configured 30-second per-test timeout.
+
+The frontend gate is one canonical command:
+
+```bash
+./scripts/operator_console.sh validate
+```
+
+It performs a locked clean install, deterministic generated-declaration check,
+lint, strict typecheck, unit tests, production build, and asset verification.
+Do not substitute the Vite development server for this gate.
 
 `tests/conftest.py` supplies common mock/sample fixtures and forces PostgreSQL
 to the isolated `127.0.0.1:9876/postgres` target, with `postgres` user/password.
@@ -48,9 +62,9 @@ fencing and database-backed process restart recovery.
 
 | Directory | Test files | Purpose |
 | --- | ---: | --- |
-| `unit/` | 46 | Component logic, concurrency primitives, graph contracts |
+| `unit/` | 45 | Component logic, concurrency primitives, graph contracts |
 | `integration/` | 7 | Cross-module workflows and bridge wiring |
-| `regression/` | 88 | Lifecycle, persistence, deployment, architecture, UI, ID, and race boundaries |
+| `regression/` | 89 | Lifecycle, persistence, deployment, architecture, UI, ID, and race boundaries |
 | `e2e/` | 2 | In-process trading/user-message workflows |
 | `external/` | 1 | Opt-in Coinbase contracts and network smoke |
 | `tests/` root | 2 | Exception and lot-tracking integration checks |

@@ -74,7 +74,7 @@ an explicit user request.
 | [test_order_processing.py](integration/test_order_processing.py) | 13 | Integration tests for complete order processing workflows. |
 | [test_stealth_order_workflow.py](integration/test_stealth_order_workflow.py) | 6 | Integration tests for stealth order workflows. |
 
-## tests/regression (88 files)
+## tests/regression (89 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -92,7 +92,7 @@ an explicit user request.
 | [test_dashboard_startup_admission.py](regression/test_dashboard_startup_admission.py) | 9 | Dashboard admission remains fail-closed through runtime startup. |
 | [test_database_schema_bootstrap.py](regression/test_database_schema_bootstrap.py) | 19 | Complete schema provisioning, atomic lifecycle transactions/projection, and guarded fresh-runtime deployment validation. |
 | [test_db_cursor_thread_safety.py](regression/test_db_cursor_thread_safety.py) | 2 | Regression: PostgresDB.get_cursor() must serialize cursor access across threads. |
-| [test_deployment_automation.py](regression/test_deployment_automation.py) | 6 | Release/deployment composition, exclusions, and stable paused-health contracts. |
+| [test_deployment_automation.py](regression/test_deployment_automation.py) | 9 | Pinned frontend setup/release/deployment composition, exclusions, and stable paused-health contracts. |
 | [test_execution_core_contract.py](regression/test_execution_core_contract.py) | 19 | Contract and composition coverage for the transport-neutral execution boundary. |
 | [test_exception_kwargs_signature.py](regression/test_exception_kwargs_signature.py) | 11 | Regression: every exception class accepts the kwargs that real call sites use. |
 | [test_fee_manager_lifecycle.py](regression/test_fee_manager_lifecycle.py) | 5 | Fee refresh publication remains stop-dominant during engine startup. |
@@ -123,6 +123,7 @@ an explicit user request.
 | [test_operator_cancel_followups.py](regression/test_operator_cancel_followups.py) | 8 | An accepted project cancel stops new automation, not exchange accounting. |
 | [test_operator_cancel_lifecycle.py](regression/test_operator_cancel_lifecycle.py) | 15 | Intentional stealth cancellation stops automation without losing venue truth. |
 | [test_operator_protocol.py](regression/test_operator_protocol.py) | 25 | Complete operator JSON-RPC contracts, producer recovery, response-first bootstrap notification gating and catch-up, correlation, discriminants, formats, and backup versions. |
+| [test_operator_static_assets.py](regression/test_operator_static_assets.py) | 4 | Production-build verification, safe same-listener HTTP delivery, console health, and WebSocket-upgrade preservation. |
 | [test_operator_toolbox_safety.py](regression/test_operator_toolbox_safety.py) | 13 | Source-only exact Stage 1/2/3B retired-path absence plus schema-validated retained inventory, full-source digests, hardened Stage 3C-3E contracts, capability/debt baseline, sole database writer/reset caller, and known mutation/credential-output signatures. |
 | [test_operator_transport_lifecycle.py](regression/test_operator_transport_lifecycle.py) | 5 | Operator transport lifecycle, isolation, bind failure, and in-flight response shutdown contracts. |
 | [test_order_id_regression.py](regression/test_order_id_regression.py) | 3 | Regression guards for critical order ID and hierarchy behavior. |

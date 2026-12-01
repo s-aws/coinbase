@@ -127,6 +127,7 @@ def test_transport_requires_execution_core():
         dashboard_server.OperatorWebSocketTransport(
             execution_core=None,
             operator_projection=Mock(),
+            static_assets=Mock(),
             host="127.0.0.1",
             port=0,
             state_publish_interval_seconds=0.01,

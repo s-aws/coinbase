@@ -73,6 +73,11 @@ class _HealthyLifecycleDelivery:
         return {"worker_running": True, "storage_available": True}
 
 
+class _UnusedStaticAssets:
+    async def process_request(self, _path, _request_headers):
+        return None
+
+
 def _fresh_operator_projection() -> OperatorProjectionStore:
     return OperatorProjectionStore(
         stealth_reader=_EmptyStealthProjectionReader(),
@@ -97,6 +102,7 @@ def _fresh_operator_transport(
     return dashboard_server.OperatorWebSocketTransport(
         execution_core=execution_core,
         operator_projection=projection,
+        static_assets=_UnusedStaticAssets(),
         host="127.0.0.1",
         port=0,
         state_publish_interval_seconds=STATE_PUBLISH_INTERVAL_SECONDS,

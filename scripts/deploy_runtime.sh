@@ -4,6 +4,7 @@ set -euo pipefail
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python_bin="${VENV_DIR:-${project_root}/.venv}/bin/python3.14"
 healthcheck_script="${project_root}/scripts/runtime_healthcheck.py"
+console_healthcheck_script="${project_root}/scripts/operator_console_healthcheck.py"
 
 usage() {
     cat <<'EOF'
@@ -12,7 +13,8 @@ Usage:
 
 Validates a clean release, verifies and bootstraps a fresh runtime database,
 starts the canonical `python -m main` entry point with admission paused, and
-waits for the dashboard authority to report stable PAUSED health.
+waits for both the dashboard authority and built operator-console assets to
+report health.
 
 The launcher remains in the foreground after health succeeds. Run it under a
 service/container supervisor for a durable deployment. It never resets data,
@@ -65,12 +67,20 @@ fi
 
 dashboard_port="${DASHBOARD_SERVER_PORT:-8765}"
 healthcheck_url="${DEPLOYMENT_HEALTHCHECK_URL:-ws://127.0.0.1:${dashboard_port}}"
+console_healthcheck_url="${DEPLOYMENT_CONSOLE_HEALTHCHECK_URL:-http://127.0.0.1:${dashboard_port}/healthz}"
 health_timeout="${DEPLOYMENT_HEALTH_TIMEOUT_SECONDS:-60}"
 case "${healthcheck_url}" in
     ws://*|wss://*)
         ;;
     *)
         fail "DEPLOYMENT_HEALTHCHECK_URL must use ws:// or wss://"
+        ;;
+esac
+case "${console_healthcheck_url}" in
+    http://*|https://*)
+        ;;
+    *)
+        fail "DEPLOYMENT_CONSOLE_HEALTHCHECK_URL must use http:// or https://"
         ;;
 esac
 "${python_bin}" -c \
@@ -103,6 +113,7 @@ assert_no_running_dashboard() {
 
 assert_no_running_dashboard
 "${project_root}/scripts/validate_release.sh"
+"${project_root}/scripts/operator_console.sh" verify
 assert_no_running_dashboard
 "${project_root}/scripts/bootstrap_runtime_database.sh"
 
@@ -132,9 +143,14 @@ if ! "${python_bin}" "${healthcheck_script}" \
     --timeout-seconds "${health_timeout}"; then
     fail "engine did not reach stable PAUSED health"
 fi
+if ! "${python_bin}" "${console_healthcheck_script}" \
+    --url "${console_healthcheck_url}" \
+    --timeout-seconds "${health_timeout}"; then
+    fail "operator console did not expose verified production assets"
+fi
 
-printf 'Runtime is healthy and PAUSED (pid=%s, health=%s).\n' \
-    "${engine_pid}" "${healthcheck_url}"
+printf 'Runtime is healthy and PAUSED (pid=%s, health=%s, console=%s).\n' \
+    "${engine_pid}" "${healthcheck_url}" "${console_healthcheck_url}"
 printf 'Launcher remains attached; supervise this foreground process for durability.\n'
 
 set +e

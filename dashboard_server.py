@@ -72,6 +72,7 @@ from operator_api.protocol import (
     encode_notification,
     encode_success,
 )
+from operator_api.static_assets import OperatorStaticAssets
 from operator_projection import OperatorProjectionStore
 
 # Stealth-order statuses considered "active" for export. Derived from the
@@ -144,6 +145,7 @@ class OperatorWebSocketTransport:
         *,
         execution_core: ExecutionCore,
         operator_projection: OperatorProjectionStore,
+        static_assets: OperatorStaticAssets,
         host: str,
         port: int,
         state_publish_interval_seconds: float,
@@ -152,9 +154,12 @@ class OperatorWebSocketTransport:
             raise ValueError("execution_core is required")
         if operator_projection is None:
             raise ValueError("operator_projection is required")
+        if static_assets is None:
+            raise ValueError("static_assets is required")
 
         self.execution_core = execution_core
         self.operator_projection = operator_projection
+        self.static_assets = static_assets
         self.host = str(host)
         self.port = int(port)
         self.state_publish_interval_seconds = max(
@@ -2520,6 +2525,7 @@ async def _run_transport(transport: OperatorWebSocketTransport) -> None:
             connection_handler,
             transport.host,
             transport.port,
+            process_request=transport.static_assets.process_request,
         )
         transport.background_tasks = {
             asyncio.create_task(_spread_broadcast_loop(transport)),

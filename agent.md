@@ -71,7 +71,7 @@ When adding order lifecycle behavior, validate flat hierarchy explicitly.
 
 ## Runtime and Dashboard Surface
 
-Dashboard transport is plain WebSocket via `dashboard_server.py`.
+Dashboard command transport is plain WebSocket via `dashboard_server.py`.
 The supported process entrypoint is `python -m main`; `dashboard_server.py`
 does not construct or run a partial standalone runtime. `main()` loads
 `DASHBOARD_SERVER_HOST` (fallback `HOSTNAME`, then `localhost`) and integer
@@ -79,6 +79,10 @@ does not construct or run a partial standalone runtime. `main()` loads
 `OperatorWebSocketTransport`. Listener bind failure aborts startup. The
 transport remains available through runtime `DRAINING`; `main.py` stops and
 joins it only after the controller reaches `STOPPED`.
+The same listener serves the verified `dist/operator-console/` production
+build through `operator_api/static_assets.py`; ordinary HTTP requests never
+enter JSON-RPC dispatch, and WebSocket upgrades retain the existing protocol.
+Missing or invalid built assets fail composition before the listener binds.
 Client URLs are selected separately. See `genai_data/CONFIGURATION.md` for
 listener precedence and browser endpoint limits. The operator API is
 unauthenticated, so bind explicitly to loopback for local-only access.
@@ -86,6 +90,9 @@ unauthenticated, so bind explicitly to loopback for local-only access.
 ### Primary UIs and consumers
 - `ui_stealth_orders_manager.html`
 - `ui_order_span_builder.html`
+
+The TypeScript/Vite console currently provides the Stage 2B delivery shell
+only. It is not yet a trading workflow and does not replace these clients.
 
 ### Operator protocol
 

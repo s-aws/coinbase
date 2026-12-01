@@ -201,7 +201,10 @@ dispatch; failed admission desynchronizes and reconnects.
 ## 3) Operator WebSocket JSON-RPC Contract
 
 Transport is JSON-RPC 2.0 over plain WebSocket at the configured host and
-port. The supported `python -m main` entrypoint owns the embedded listener;
+port. The same listener serves the verified production console build over
+ordinary HTTP; `/healthz` returns its manifest proof, while WebSocket upgrades
+retain this protocol unchanged. The supported `python -m main` entrypoint owns
+the embedded listener;
 `dashboard_server.py` is not a standalone runtime. The API remains
 unauthenticated, so supported deployments bind it to loopback. Client endpoint
 selection remains independent of listener configuration; see
@@ -223,8 +226,11 @@ The executable protocol schema is committed at `operator_api/schema.json`.
 the fixed wire vocabulary. `dashboard_server._RPC_HANDLERS` is an explicit
 method-to-function map; reflection or method-name dispatch is not supported.
 The schema's `methodParams`, `methodResults`, and `notificationParams` maps are
-the machine-consumable per-method contracts reserved for generated client
-bindings. Generation itself is not implemented yet.
+the machine-consumable per-method contracts. The pinned
+`json-schema-to-typescript` generator compiles those maps into the tracked
+`operator_console/src/protocol/generated/operator-api.ts` declaration. The
+generator checks deterministic double-generation and tracked-artifact drift;
+the generated declaration is not a second protocol source.
 
 ### Request and response framing
 

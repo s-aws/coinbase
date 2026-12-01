@@ -1,6 +1,6 @@
 # Testing Strategy
 
-Reconciled with the `prod` checkout on 2026-11-30. Current source and tests
+Reconciled with the `prod` checkout on 2026-12-01. Current source and tests
 remain the evidence for runtime behavior.
 
 This project uses pytest with one simple default gate: the complete local
@@ -24,11 +24,11 @@ Run the complete non-external suite sequentially. Tests frequently monkeypatch
 process globals and several tests touch shared files or the test database. This
 repository does not provide a parallel test runner.
 
-## Current Inventory (2026-11-30)
+## Current Inventory (2026-12-01)
 
-- `tests/unit/`: 43 test files
+- `tests/unit/`: 45 test files
 - `tests/integration/`: 7 test files
-- `tests/regression/`: 85 test files
+- `tests/regression/`: 89 test files
 - `tests/e2e/`: 2 test files
 - `tests/external/`: 1 test file
 - `tests/` root: 2 test files
@@ -218,9 +218,12 @@ export COINBASE_ENABLE_WEBSOCKET_EXTERNAL="true"
 - refuses localhost:5432 connections unless `ALLOW_PROD_DB=1`
 
 `scripts/validate_release.sh` is the automated clean-worktree wrapper around
-the complete suite, graph check, and final Git/diff checks. It performs no live
-deployment. `tests/regression/test_deployment_automation.py` pins the excluded
-destructive/resume/push behavior and the stable `PAUSED` health contract.
+the canonical locked frontend validation/build, complete Python suite, graph
+check, and final Git/diff checks. It performs no live deployment.
+`tests/regression/test_deployment_automation.py` pins the frontend entrypoint,
+excluded destructive/resume/push behavior, and stable `PAUSED` health contract;
+`tests/regression/test_operator_static_assets.py` pins production-build and
+same-listener HTTP delivery behavior.
 
 `database/database.py` also refuses test-shaped direct script processes from connecting to localhost `5432` unless `ALLOW_PROD_DB=1`. This covers root-level scripts such as `test_*.py` that do not load `tests/conftest.py`.
 
