@@ -168,17 +168,23 @@ WebSocket upgrades and owns no lifecycle, persistence, exchange, or admission
 behavior.
 
 ### `operator_console/`
-Unified TypeScript/Vite client through Stage 3.
+Unified TypeScript/Vite client through Stage 5A.
 `src/protocol/contracts.ts` derives request/result/notification types from the
 tracked generated declarations; `src/protocol/generated/operator-api.ts` is
 reproducibly compiled from `operator_api/schema.json`. `src/protocol/session.ts`
 owns one same-origin, bootstrap-gated JSON-RPC session, correlated reads,
-visible protocol failures, health polling, and bounded reconnect without
-automatic request replay. `src/console-state.ts` owns bounded projections;
+visible protocol failures, health polling, mutation-outcome classification,
+strict result/identity validation, and bounded reconnect without automatic
+request replay. `src/console-state.ts` owns bounded projections;
 `src/view-model.ts` owns flat root/child family navigation and execution
-evidence; `src/view.ts` owns the coalesced responsive read-only presentation.
-There is no strategy composer, intervention/recovery control, or second command
-path yet. The two legacy HTML clients remain operational for mutations.
+evidence; `src/view.ts` owns the coalesced responsive presentation.
+`strategy-composer.ts` and its view own immutable reviewed single/span creation.
+`strategy-interventions.ts` and its view own projection-gated immutable reviews
+for per-order Cancel, Rehide, reprice-now, and move-revealed commands. They do
+not optimistically mutate projections or replay an unknown command. Strategy
+editing, import/export, runtime Resume, cleanup, lifecycle requeue, and shutdown
+remain outside the unified console; the two legacy HTML clients remain
+operational for supported workflows that have not migrated.
 
 ### `configuration.py`
 Passive configuration model and loader. Importing it performs no environment,

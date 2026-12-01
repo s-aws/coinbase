@@ -228,6 +228,11 @@ orphan visibility, and the `client_order_id` versus exchange-evidence boundary.
 Stage 4 tests add strict shared policy validation, canonical span-plan contract
 coverage, immutable review snapshots, exact-payload partial resume, transport
 outcome classification, admission gating, and rendered composer interactions.
+Stage 5A tests add strict Cancel/Rehide/reprice-now/move-revealed response and
+target-identity validation, sent-mutation unknown-outcome handling, lifecycle
+and projection eligibility, immutable intervention reviews, exact move payloads,
+manual resend only after a proven not-sent outcome, no retry after an unknown
+outcome, and rendered confirmation/paused-gating interactions.
 `tests/regression/test_deployment_automation.py` pins the frontend entrypoint,
 excluded destructive/resume/push behavior, and stable `PAUSED` health contract;
 `tests/regression/test_operator_static_assets.py` pins production-build and

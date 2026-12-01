@@ -261,10 +261,13 @@ console:
 xdg-open http://localhost:8765/
 ```
 
-The Stage 4 console can inspect a paused engine, but its creation composer is
-enabled only while the runtime is exactly `RUNNING` and admitting new work.
-Use the retained stealth-manager page to resume a paused engine or perform a
-mutation other than reviewed single-order/span creation.
+The Stage 5A console can inspect a paused engine. Its creation composer and
+originating Rehide, reprice-now, and move-revealed interventions are enabled
+only while the runtime is exactly `RUNNING` and admitting new work. Reviewed
+per-order Cancel is a wind-down action and remains available through `PAUSED`
+and `DRAINING` when the selected strategy still has active or unresolved
+exposure. Use the retained stealth-manager page to resume a paused engine or
+perform a workflow that has not yet migrated.
 
 Startup and periodic reconciliation are mandatory. There is no supported
 environment bypass: unresolved owned terminal, rearm, retry, effect, or
@@ -273,11 +276,12 @@ quarantine work prevents strategy activation instead of being skipped.
 ### 5. Connect an operator UI
 
 With the configuration above, the engine exposes its unauthenticated JSON-RPC
-operator protocol at `ws://localhost:8765` and the built Stage 4 console at
+operator protocol at `ws://localhost:8765` and the built Stage 5A console at
 `http://localhost:8765/`. The console shows runtime, lifecycle, market,
 strategy-family, and execution evidence and provides a review-bound composer
-for new single stealth orders and deterministic spans. The two legacy pages
-remain supported for workflows not yet migrated. `main` reads
+for new single stealth orders and deterministic spans plus reviewed per-order
+Cancel, Rehide, reprice-now, and move-revealed interventions. The two legacy
+pages remain supported for workflows not yet migrated. `main` reads
 `DASHBOARD_SERVER_HOST`, falling
 back to `HOSTNAME`, then `localhost`; `DASHBOARD_SERVER_PORT` defaults to
 `8765`. Settings are read when `main()` starts and are passed explicitly to the
@@ -296,7 +300,7 @@ port, or configure a proxy for the page's expected endpoint. A wildcard bind
 such as `0.0.0.0` is not a client destination. The server provides plain `ws`,
 so pages choosing `wss` under HTTPS need TLS termination in front of it.
 
-#### Use the Stage 4 console
+#### Use the Stage 5A console
 
 When running from a source checkout, build and verify the production assets
 before starting `python -m main`:
@@ -329,7 +333,9 @@ Use the three console views as follows:
   reveal condition, family members, active placement identity, and the bounded
   execution timeline. A terminal root remains visible when it contains an
   active child; a child whose parent projection is unavailable is surfaced at
-  the top level with an explanatory tooltip.
+  the top level with an explanatory tooltip. The selected strategy also owns a
+  reviewed intervention card; its disabled actions explain which authoritative
+  state or runtime gate is missing.
 - **Compose** builds a new single logical order or deterministic order span.
   Select the product, side, size, requested price(s), price/time-delay/spread
   reveal condition, sizing, pricing/follow-up/target/replacement behavior,
@@ -346,6 +352,28 @@ prices, sizes, parent links, reveal conditions, anchor policies, and derived
 `client_order_id` values shown in the review table. Editing any field
 invalidates that review. Single-order review labels values as requested because
 final product-grid normalization happens at the server creation boundary.
+
+Per-order interventions use the same review boundary. Select the logical order
+in **Strategies**, choose **Cancel**, **Rehide**, **Reprice now**, or **Move
+revealed**, inspect the immutable target identity and current placement
+evidence, then confirm. Move also freezes its requested price and optional
+notes. Changing the selection or receiving materially different authoritative
+strategy evidence invalidates an unsubmitted review. Every target is tracked
+by `client_order_id`; an exchange order ID shown in the review is evidence, not
+the command identity.
+
+- **Cancel** persists an automation stop and requests wind-down. It remains
+  eligible while paused or draining, but not after `STOPPED`, and can report
+  accepted-pending while exchange cancellation is unresolved.
+- **Rehide** is available only for a revealed, zero-fill strategy with no
+  pending cancellation/rearm. Acceptance records the rearm intent; the
+  projection must later prove exact cancellation and a return to `HIDDEN`.
+- **Reprice now** requires an active strategy with anchor repricing enabled and
+  no pending cancellation/rearm. A successful response may legitimately report
+  that zero placements were processed.
+- **Move revealed** freezes an explicit replacement price and applies only to a
+  revealed strategy with no pending cancellation/rearm. It is a cancel/replace
+  operation and is never automatically replayed.
 
 The final submit control is enabled only when the WebSocket is **Live**, the
 engine is `RUNNING`, admission is open, and an immutable review exists. The
@@ -364,16 +392,24 @@ console distinguishes these outcomes:
   Inspect **Strategies** using the reviewed identities before taking any
   further action.
 
+For an intervention, **Accepted; awaiting projection** means the server durably
+accepted intent but the selected projection has not yet established terminal
+exchange truth. The console does not optimistically change strategy status.
+**Request not sent** permits only a deliberate resend of the exact same frozen
+review after connectivity recovers. A rejected or unknown intervention must be
+resolved from authoritative projection evidence instead of replayed.
+
 Logical strategy and placement tracking uses `client_order_id`. The separately
 labeled exchange order ID is venue evidence only and must not be used to infer
 logical ownership. Market rows, navigation rows, logs, and execution evidence
 are deliberately bounded browser projections, not substitutes for durable
 audit history.
 
-The Stage 4 console contains no runtime Resume, cancel, Rehide, manual reprice,
-move, import/export, cleanup, or shutdown controls. Filtering, searching, and
-selecting rows are browser-local and send no mutation. Use the legacy manager
-for those supported workflows until later console stages are implemented.
+The Stage 5A console still contains no runtime Resume, strategy-edit,
+import/export, cleanup, lifecycle-requeue, or shutdown controls. Filtering,
+searching, and selecting rows are browser-local and send no mutation. Use the
+legacy manager for those supported workflows until later console stages are
+implemented.
 
 If the page does not reach **Live**, first verify the listener and built assets:
 
@@ -385,8 +421,8 @@ Then check the engine terminal for bootstrap or listener errors. For a custom
 host, port, HTTPS proxy, or TLS terminator, use the same reachable origin in
 the browser; never use a wildcard bind address such as `0.0.0.0` as the URL.
 
-For a mutation not covered by **Compose**, open one of the local HTML files
-directly:
+For a mutation not covered by **Compose** or the reviewed **Strategies**
+interventions, open one of the local HTML files directly:
 
 - `ui_stealth_orders_manager.html` — create/manage stealth orders and display
   authoritative engine state. Its **Resume Engine** button is enabled only
@@ -515,7 +551,7 @@ and verifies terminal cleanup without retained per-order state.
 | `dashboard_server.py` | Instance-owned embedded HTTP/WebSocket operator listener, JSON-RPC dispatch, bounded fanout, and state-notification adapter composed by `main.py` |
 | `order.py` | Legacy Python compatibility adapter; originating spans route through the shared `ExecutionCore` |
 | `operator_api/` | Strict JSON-RPC framing, verified production static delivery, and complete method-param/result and notification schemas |
-| `operator_console/` | Stage 4 TypeScript/Vite operator console, bounded projection state, review-bound single/span creation, and schema-derived client contracts |
+| `operator_console/` | Stage 5A TypeScript/Vite operator console, bounded projection state, review-bound single/span creation and per-order interventions, and schema-derived client contracts |
 
 Deeper architecture, configuration, and message-contract references are
 indexed by [ai-context.md](ai-context.md). Current code, schema, configuration,

@@ -453,6 +453,159 @@ describe("operator session", () => {
     session.stop();
   });
 
+  it("dispatches and validates the four Stage 5A intervention methods", async () => {
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const cancel = session.cancelStealthOrder({
+      client_order_id: CLIENT_ORDER_ID,
+    });
+    expect(parseMessage(socket.sent[1] ?? "")).toMatchObject({
+      method: "v1.stealth.cancel",
+      params: { client_order_id: CLIENT_ORDER_ID },
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 1),
+      result: {
+        outcome: "accepted_pending",
+        client_order_id: CLIENT_ORDER_ID,
+        accepted: true,
+        exchange_cancel_pending: true,
+        order: null,
+        message: "pending",
+      },
+    });
+    await expect(cancel).resolves.toMatchObject({
+      outcome: "accepted_pending",
+    });
+
+    const rehide = session.rehideStealthOrder({
+      client_order_id: CLIENT_ORDER_ID,
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 2),
+      result: {
+        outcome: "accepted_pending",
+        client_order_id: CLIENT_ORDER_ID,
+        accepted: true,
+        message: "pending",
+      },
+    });
+    await expect(rehide).resolves.toMatchObject({ accepted: true });
+
+    const reprice = session.repriceStealthOrderNow({
+      client_order_id: CLIENT_ORDER_ID,
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 3),
+      result: {
+        outcome: "succeeded",
+        client_order_id: CLIENT_ORDER_ID,
+        processed: 0,
+      },
+    });
+    await expect(reprice).resolves.toMatchObject({ processed: 0 });
+
+    const move = session.moveRevealedStealthOrder({
+      client_order_id: CLIENT_ORDER_ID,
+      new_limit_price: 89_900,
+      reason: "manual_user_move",
+      notes: "operator review",
+    });
+    expect(parseMessage(socket.sent[4] ?? "")).toMatchObject({
+      method: "v1.stealth.move_revealed",
+      params: {
+        client_order_id: CLIENT_ORDER_ID,
+        new_limit_price: 89_900,
+      },
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 4),
+      result: {
+        outcome: "succeeded",
+        client_order_id: CLIENT_ORDER_ID,
+        old_exchange_order_id: "exchange-old",
+        new_placement_client_order_id:
+          "30000000-0000-4000-8000-000000000001",
+        new_exchange_order_id: "exchange-new",
+        new_submitted_price: 89_900,
+      },
+    });
+    await expect(move).resolves.toMatchObject({
+      new_submitted_price: 89_900,
+    });
+    session.stop();
+  });
+
+  it("treats mismatched intervention identity as an unknown outcome", async () => {
+    const socket = new FakeSocket();
+    const { callbacks, records } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const pending = session.rehideStealthOrder({
+      client_order_id: CLIENT_ORDER_ID,
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 1),
+      result: {
+        outcome: "accepted_pending",
+        client_order_id: "30000000-0000-4000-8000-000000000009",
+        accepted: true,
+        message: "pending",
+      },
+    });
+
+    await expect(pending).rejects.toBeInstanceOf(OperatorOutcomeUnknownError);
+    expect(records.protocolIssues).toContain(
+      "Rehide response violated its protocol contract",
+    );
+    session.stop();
+  });
+
+  it("classifies a sent intervention timeout as outcome unknown", async () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      requestTimeoutMilliseconds: 100,
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const pending = session.moveRevealedStealthOrder({
+      client_order_id: CLIENT_ORDER_ID,
+      new_limit_price: 89_900,
+      reason: "manual_user_move",
+    });
+    const expectation = expect(pending).rejects.toBeInstanceOf(
+      OperatorOutcomeUnknownError,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await expectation;
+    session.stop();
+  });
+
   it("treats a correlated server rejection as definitive", async () => {
     const socket = new FakeSocket();
     const { callbacks } = callbackHarness();

@@ -1704,6 +1704,255 @@ progress::-moz-progress-bar {
   line-height: 1.5;
 }
 
+.intervention-card {
+  margin-top: 1.1rem;
+  padding: 1.1rem;
+  border: 1px solid rgba(109, 141, 255, 0.2);
+  border-radius: 13px;
+  background:
+    linear-gradient(145deg, rgba(109, 141, 255, 0.055), transparent 48%),
+    rgba(255, 255, 255, 0.012);
+}
+
+.intervention-heading-row,
+.intervention-review-heading,
+.intervention-outcome-heading,
+.move-editor-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.intervention-heading-row h3,
+.intervention-review-heading h4,
+.intervention-outcome-heading h4 {
+  margin: 0.3rem 0 0;
+  color: #f0f3fc;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.intervention-heading-row > div:first-child > p:last-child {
+  max-width: 570px;
+  margin: 0.45rem 0 0;
+  color: var(--muted);
+  font-size: 0.7rem;
+  line-height: 1.55;
+}
+
+.intervention-target {
+  display: flex;
+  min-width: 190px;
+  align-items: flex-end;
+  flex-direction: column;
+  gap: 0.32rem;
+  text-align: right;
+}
+
+.intervention-target strong {
+  color: #dce4f5;
+  font-size: 0.78rem;
+}
+
+.intervention-target > span:not(.badge) {
+  color: var(--faint);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 0.62rem;
+}
+
+.intervention-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin-top: 1rem;
+}
+
+.intervention-action {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.intervention-action .button,
+.move-editor-heading .button {
+  width: 100%;
+  border-color: rgba(109, 141, 255, 0.3);
+  background: rgba(109, 141, 255, 0.1);
+}
+
+.intervention-action-cancel .button {
+  border-color: rgba(255, 116, 137, 0.34);
+  color: #ffb1bd;
+  background: var(--red-soft);
+}
+
+.intervention-action > span,
+.move-editor > p {
+  min-height: 2.2em;
+  margin: 0;
+  color: var(--faint);
+  font-size: 0.61rem;
+  line-height: 1.4;
+}
+
+.move-editor {
+  margin-top: 0.9rem;
+  padding: 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.move-editor-heading strong,
+.move-editor-heading span {
+  display: block;
+}
+
+.move-editor-heading strong {
+  color: #dce4f5;
+  font-size: 0.76rem;
+}
+
+.move-editor-heading span {
+  margin-top: 0.28rem;
+  color: var(--faint);
+  font-size: 0.62rem;
+}
+
+.move-editor-heading .button {
+  width: auto;
+  min-width: 120px;
+}
+
+.move-editor-fields {
+  display: grid;
+  grid-template-columns: minmax(140px, 0.45fr) minmax(180px, 1fr);
+  gap: 0.65rem;
+  margin-top: 0.8rem;
+}
+
+.move-editor-fields label {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--muted);
+  font-size: 0.63rem;
+}
+
+.move-editor-fields small {
+  color: var(--faint);
+  font-size: inherit;
+}
+
+.move-editor-fields input {
+  width: 100%;
+  min-height: 36px;
+  padding: 0.48rem 0.58rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--surface);
+}
+
+.move-editor-fields input:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.move-editor > p {
+  min-height: 0;
+  margin-top: 0.55rem;
+}
+
+.intervention-validation {
+  margin: 0.8rem 0 0;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid rgba(255, 116, 137, 0.28);
+  border-radius: 9px;
+  color: #ffb1bd;
+  background: var(--red-soft);
+  font-size: 0.68rem;
+  line-height: 1.45;
+}
+
+.intervention-review,
+.intervention-outcome {
+  margin-top: 0.9rem;
+  padding: 0.95rem;
+  border: 1px solid rgba(244, 187, 95, 0.25);
+  border-radius: 11px;
+  background: var(--amber-soft);
+}
+
+.intervention-review-facts,
+.intervention-outcome-evidence {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem;
+  margin: 0.8rem 0 0;
+}
+
+.intervention-review-facts > div,
+.intervention-outcome-evidence > div {
+  min-width: 0;
+  padding: 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(8, 11, 18, 0.38);
+}
+
+.intervention-review-facts dt,
+.intervention-outcome-evidence dt {
+  color: var(--faint);
+  font-size: 0.58rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.intervention-review-facts dd,
+.intervention-outcome-evidence dd {
+  margin: 0.28rem 0 0;
+  color: #dce4f5;
+  font-size: 0.67rem;
+  overflow-wrap: anywhere;
+}
+
+.intervention-warning,
+#intervention-outcome-target,
+#intervention-outcome-detail {
+  margin: 0.75rem 0 0;
+  color: #d8bf8b;
+  font-size: 0.68rem;
+  line-height: 1.5;
+}
+
+.intervention-review-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.55rem;
+  margin-top: 0.85rem;
+}
+
+.intervention-outcome {
+  border-color: var(--line-strong);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+#intervention-outcome-target {
+  color: var(--faint);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  overflow-wrap: anywhere;
+}
+
+#intervention-outcome-detail {
+  color: var(--muted);
+}
+
+#intervention-outcome-dismiss {
+  margin-top: 0.85rem;
+}
+
 .console-footer {
   display: flex;
   width: min(100%, 1600px);
@@ -1858,6 +2107,31 @@ progress::-moz-progress-bar {
   .progress-labels {
     flex-direction: column;
     gap: 0.35rem;
+  }
+
+  .intervention-heading-row,
+  .move-editor-heading,
+  .intervention-review-heading,
+  .intervention-outcome-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .intervention-target {
+    min-width: 0;
+    align-items: flex-start;
+    text-align: left;
+  }
+
+  .intervention-actions,
+  .move-editor-fields,
+  .intervention-review-facts,
+  .intervention-outcome-evidence {
+    grid-template-columns: 1fr;
+  }
+
+  .move-editor-heading .button {
+    width: 100%;
   }
 
   .composer-section-heading,

@@ -331,7 +331,7 @@ export class OperatorConsoleView {
               <div>
                 <p class="eyebrow">Strategy monitor</p>
                 <h1 id="strategies-title">Active execution tree</h1>
-                <p>Navigate logical orders and inspect exchange evidence without changing state.</p>
+                <p>Navigate logical orders, inspect exchange evidence, and review explicit per-order interventions.</p>
               </div>
               <div class="strategy-summary" aria-label="Strategy counts">
                 <span><strong id="strategy-active-total">0</strong> active</span>
@@ -401,6 +401,8 @@ export class OperatorConsoleView {
                     </div>
                   </section>
 
+                  <div id="strategy-interventions-root"></div>
+
                   <section class="detail-section" aria-labelledby="family-heading">
                     <div class="section-heading-row">
                       <div>
@@ -446,8 +448,8 @@ export class OperatorConsoleView {
         </main>
 
         <footer class="console-footer">
-          <span>Unified Operator Console · Stage 4</span>
-          <span>Reviewed creation commands · Legacy trading pages remain supported</span>
+          <span>Unified Operator Console · Stage 5A</span>
+          <span>Reviewed creation and per-order interventions · Legacy trading pages remain supported</span>
         </footer>
       </div>
     `;

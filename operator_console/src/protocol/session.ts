@@ -5,10 +5,14 @@ import type {
   RuntimeStatusResult,
   SessionBootstrapResult,
   SpreadNotificationParams,
+  StealthCancelResult,
   StealthCreateResult,
   StealthCreateSpanResult,
+  StealthMoveRevealedResult,
   StealthOrdersProjection,
   StealthPlanSpanResult,
+  StealthRehideResult,
+  StealthRepriceNowResult,
   TickerNotificationParams,
 } from "./generated/operator-api";
 import type {
@@ -24,6 +28,10 @@ export const OPERATOR_METHODS = {
   createStealthOrder: "v1.stealth.create",
   planStealthSpan: "v1.stealth.plan_span",
   createStealthSpan: "v1.stealth.create_span",
+  cancelStealthOrder: "v1.stealth.cancel",
+  rehideStealthOrder: "v1.stealth.rehide",
+  repriceStealthOrderNow: "v1.stealth.reprice_now",
+  moveRevealedStealthOrder: "v1.stealth.move_revealed",
 } as const satisfies Readonly<Record<string, OperatorMethod>>;
 
 export const OPERATOR_NOTIFICATIONS = {
@@ -266,10 +274,71 @@ function isStealthCreateSpanResult(
   );
 }
 
+function isStealthCancelResult(value: unknown): value is StealthCancelResult {
+  if (
+    !isRecord(value) ||
+    value.accepted !== true ||
+    typeof value.client_order_id !== "string" ||
+    typeof value.exchange_cancel_pending !== "boolean" ||
+    typeof value.message !== "string" ||
+    (value.order !== null && !isRecord(value.order))
+  ) {
+    return false;
+  }
+  return (
+    (value.outcome === "succeeded" && !value.exchange_cancel_pending) ||
+    (value.outcome === "accepted_pending" && value.exchange_cancel_pending)
+  );
+}
+
+function isStealthRehideResult(value: unknown): value is StealthRehideResult {
+  return (
+    isRecord(value) &&
+    value.outcome === "accepted_pending" &&
+    value.accepted === true &&
+    typeof value.client_order_id === "string" &&
+    typeof value.message === "string"
+  );
+}
+
+function isStealthRepriceNowResult(
+  value: unknown,
+): value is StealthRepriceNowResult {
+  return (
+    isRecord(value) &&
+    value.outcome === "succeeded" &&
+    typeof value.client_order_id === "string" &&
+    typeof value.processed === "number" &&
+    Number.isInteger(value.processed) &&
+    value.processed >= 0
+  );
+}
+
+function isStealthMoveRevealedResult(
+  value: unknown,
+): value is StealthMoveRevealedResult {
+  return (
+    isRecord(value) &&
+    value.outcome === "succeeded" &&
+    typeof value.client_order_id === "string" &&
+    typeof value.old_exchange_order_id === "string" &&
+    typeof value.new_placement_client_order_id === "string" &&
+    (value.new_exchange_order_id === null ||
+      typeof value.new_exchange_order_id === "string") &&
+    typeof value.new_submitted_price === "number" &&
+    Number.isFinite(value.new_submitted_price) &&
+    value.new_submitted_price > 0
+  );
+}
+
 function isMutationMethod(method: OperatorMethod): boolean {
   return (
     method === OPERATOR_METHODS.createStealthOrder ||
-    method === OPERATOR_METHODS.createStealthSpan
+    method === OPERATOR_METHODS.createStealthSpan ||
+    method === OPERATOR_METHODS.cancelStealthOrder ||
+    method === OPERATOR_METHODS.rehideStealthOrder ||
+    method === OPERATOR_METHODS.repriceStealthOrderNow ||
+    method === OPERATOR_METHODS.moveRevealedStealthOrder
   );
 }
 
@@ -682,6 +751,81 @@ export class OperatorSession {
       );
     }
     return result;
+  }
+
+  public async cancelStealthOrder(
+    params: ParamsFor<"v1.stealth.cancel">,
+  ): Promise<StealthCancelResult> {
+    const result = await this.#request(OPERATOR_METHODS.cancelStealthOrder, params);
+    if (
+      !isStealthCancelResult(result) ||
+      result.client_order_id !== params.client_order_id
+    ) {
+      throw this.#unknownMutationResult(
+        OPERATOR_METHODS.cancelStealthOrder,
+        "Cancel response violated its protocol contract",
+      );
+    }
+    return result;
+  }
+
+  public async rehideStealthOrder(
+    params: ParamsFor<"v1.stealth.rehide">,
+  ): Promise<StealthRehideResult> {
+    const result = await this.#request(OPERATOR_METHODS.rehideStealthOrder, params);
+    if (
+      !isStealthRehideResult(result) ||
+      result.client_order_id !== params.client_order_id
+    ) {
+      throw this.#unknownMutationResult(
+        OPERATOR_METHODS.rehideStealthOrder,
+        "Rehide response violated its protocol contract",
+      );
+    }
+    return result;
+  }
+
+  public async repriceStealthOrderNow(
+    params: ParamsFor<"v1.stealth.reprice_now">,
+  ): Promise<StealthRepriceNowResult> {
+    const result = await this.#request(
+      OPERATOR_METHODS.repriceStealthOrderNow,
+      params,
+    );
+    if (
+      !isStealthRepriceNowResult(result) ||
+      result.client_order_id !== params.client_order_id
+    ) {
+      throw this.#unknownMutationResult(
+        OPERATOR_METHODS.repriceStealthOrderNow,
+        "Reprice response violated its protocol contract",
+      );
+    }
+    return result;
+  }
+
+  public async moveRevealedStealthOrder(
+    params: ParamsFor<"v1.stealth.move_revealed">,
+  ): Promise<StealthMoveRevealedResult> {
+    const result = await this.#request(
+      OPERATOR_METHODS.moveRevealedStealthOrder,
+      params,
+    );
+    if (
+      !isStealthMoveRevealedResult(result) ||
+      result.client_order_id !== params.client_order_id
+    ) {
+      throw this.#unknownMutationResult(
+        OPERATOR_METHODS.moveRevealedStealthOrder,
+        "Move response violated its protocol contract",
+      );
+    }
+    return result;
+  }
+
+  #unknownMutationResult(method: OperatorMethod, issue: string): Error {
+    this.#protocolIssue(issue);
+    return new OperatorOutcomeUnknownError(method, issue);
   }
 
   #request<Method extends OperatorMethod>(

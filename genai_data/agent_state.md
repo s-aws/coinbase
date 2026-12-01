@@ -2,6 +2,44 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for approved unified operator-console Stage 5A.
+- Completed objective: the Strategies view now provides immutable reviewed
+  per-order Cancel, Rehide, reprice-now, and move-revealed interventions through
+  the existing typed operator protocol and `ExecutionCore` behavior path.
+- Approval: after a read-only blast-radius review separated per-order
+  interventions from later recovery, maintenance, and destructive work, the
+  operator explicitly approved Stage 5A on 2026-12-01.
+- Implemented contract: every command targets `client_order_id`; the review
+  freezes the selected projection fingerprint and any move fields; an
+  unsubmitted review invalidates when selection or authoritative evidence
+  changes; Cancel retains wind-down availability through `PAUSED` and
+  `DRAINING`; Rehide, reprice-now, and move-revealed require `RUNNING`
+  admission; accepted-pending remains distinct from terminal exchange truth;
+  projection state is never changed optimistically; and only a proven
+  pre-send failure permits deliberate resend of the exact frozen review.
+  Unknown sent outcomes cannot be replayed.
+- Explicit non-goals: no strategy maintenance or import/export (Stage 5B), no
+  runtime Resume or lifecycle requeue (Stage 5C), no destructive Clear All
+  (Stage 5D), no browser pause/shutdown control, no legacy-client removal
+  before Stage 6, no backend/schema/database/exchange behavior change, no live
+  Coinbase call, no runtime restart/deployment, no `products.json` edit, and no
+  Git push.
+- Baseline and preserved state: implementation began from `prod` at `e4a00ad6`.
+  The pre-existing runtime-generated `products.json` modification remains
+  unstaged and untouched. PID 362702 remains healthy on port 8765 and was not
+  restarted; it continues serving its cached manifest
+  `105e2c8c484c5ab94f302e60ee7bed06cf7e92d772730796321ac1b2a84e8b0b`
+  until a separately approved restart loads the newly built assets.
+- Completion evidence: the canonical frontend gate passes deterministic
+  protocol generation, lint, strict typecheck, all 37 Vitest cases, production
+  build, and two-asset verification with manifest
+  `dbc5970134282f085b13edf96fedafb3d5481da9f3c6e6e83365e3b861589c8a`.
+  The mandatory regression gate passes 1,348 tests; the complete local Python
+  gate passes 2,203 tests with 11 external tests deselected. Repository-graph
+  validation records 416 files, 12,113 symbols, 1,751 indexed tests, and 222
+  semantic records with no parse findings, fatal errors, or history-snapshot
+  errors.
+
 - Workflow stage: `COMPLETE` for the approved self-contained pinned Node.js
   setup correction.
 - Completed objective: `setup.sh` now provisions the exact `.node-version` and
