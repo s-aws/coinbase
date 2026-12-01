@@ -35,6 +35,7 @@
         "v1.stealth.export",
         "v1.stealth.import",
         "v1.stealth.create",
+        "v1.stealth.plan_span",
         "v1.stealth.create_span",
         "v1.stealth.cancel",
         "v1.stealth.rehide",
@@ -79,6 +80,8 @@
       "enum": ["PENDING", "LEASED", "RETRY", "DELIVERED", "QUARANTINED"]
     },
     "orderSide": {"enum": ["BUY", "SELL"]},
+    "direction": {"enum": ["above", "below"]},
+    "revealConditionOperator": {"enum": ["AND", "OR"]},
     "followUpRevealDirection": {"enum": ["same", "opposite"]},
     "targetMovementType": {"enum": ["P", "A"]},
     "stealthSpanCreationMode": {
@@ -99,11 +102,199 @@
       "type": "object",
       "additionalProperties": false
     },
-    "revealCondition": {
+    "priceRevealCondition": {
+      "type": "object",
+      "required": ["type", "price_threshold", "direction"],
+      "properties": {
+        "type": {"const": "price"},
+        "price_threshold": {"type": "number", "exclusiveMinimum": 0},
+        "direction": {"$ref": "#/$defs/direction"},
+        "hold_duration_seconds": {"type": "integer", "minimum": 0},
+        "reveal_pricing_policy": {"$ref": "#/$defs/revealPricingPolicy"}
+      },
+      "additionalProperties": false
+    },
+    "timeDelayRevealCondition": {
       "type": "object",
       "required": ["type"],
-      "properties": {"type": {"type": "string", "minLength": 1}},
-      "additionalProperties": true
+      "properties": {
+        "type": {"const": "time_delay"},
+        "delay_seconds": {"type": "integer", "minimum": 0},
+        "jitter_seconds": {"type": "integer", "minimum": 0},
+        "reveal_pricing_policy": {"$ref": "#/$defs/revealPricingPolicy"}
+      },
+      "additionalProperties": false
+    },
+    "spreadRevealCondition": {
+      "type": "object",
+      "required": ["type", "max_spread"],
+      "properties": {
+        "type": {"const": "spread"},
+        "max_spread": {"type": "number", "exclusiveMinimum": 0},
+        "hold_duration_seconds": {"type": "integer", "minimum": 0},
+        "reveal_pricing_policy": {"$ref": "#/$defs/revealPricingPolicy"}
+      },
+      "additionalProperties": false
+    },
+    "cumulativeVolumeRevealCondition": {
+      "type": "object",
+      "required": [
+        "type",
+        "product_id",
+        "price_level",
+        "volume_threshold"
+      ],
+      "properties": {
+        "type": {"const": "cumulative_volume"},
+        "product_id": {"type": "string", "minLength": 1},
+        "price_level": {"type": "number", "exclusiveMinimum": 0},
+        "volume_threshold": {"type": "number", "exclusiveMinimum": 0},
+        "lookback_seconds": {"type": "integer", "minimum": 1},
+        "reveal_pricing_policy": {"$ref": "#/$defs/revealPricingPolicy"}
+      },
+      "additionalProperties": false
+    },
+    "productRatioRevealCondition": {
+      "type": "object",
+      "required": [
+        "type",
+        "product_a",
+        "product_b",
+        "ratio_threshold",
+        "direction"
+      ],
+      "properties": {
+        "type": {"const": "product_ratio"},
+        "product_a": {"type": "string", "minLength": 1},
+        "product_b": {"type": "string", "minLength": 1},
+        "ratio_threshold": {"type": "number", "exclusiveMinimum": 0},
+        "direction": {"$ref": "#/$defs/direction"},
+        "reveal_pricing_policy": {"$ref": "#/$defs/revealPricingPolicy"}
+      },
+      "additionalProperties": false
+    },
+    "compositeRevealCondition": {
+      "type": "object",
+      "required": ["type", "operator", "conditions"],
+      "properties": {
+        "type": {"const": "composite"},
+        "operator": {"$ref": "#/$defs/revealConditionOperator"},
+        "conditions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/revealCondition"}
+        },
+        "reveal_pricing_policy": {"$ref": "#/$defs/revealPricingPolicy"}
+      },
+      "additionalProperties": false
+    },
+    "revealCondition": {
+      "oneOf": [
+        {"$ref": "#/$defs/priceRevealCondition"},
+        {"$ref": "#/$defs/timeDelayRevealCondition"},
+        {"$ref": "#/$defs/spreadRevealCondition"},
+        {"$ref": "#/$defs/cumulativeVolumeRevealCondition"},
+        {"$ref": "#/$defs/productRatioRevealCondition"},
+        {"$ref": "#/$defs/compositeRevealCondition"}
+      ]
+    },
+    "fixedSizingStrategy": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {"type": {"const": "fixed"}},
+      "additionalProperties": false
+    },
+    "adaptiveSizingStrategy": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"const": "adaptive"},
+        "base_size": {"type": "number", "exclusiveMinimum": 0},
+        "reveal_multiplier": {"type": "number", "exclusiveMinimum": 0},
+        "max_reveal_percentage": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "volume_window": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    },
+    "trancheSizingStrategy": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"const": "tranche"},
+        "tranches": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          }
+        },
+        "iceberg_mode": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "sizingStrategy": {
+      "oneOf": [
+        {"$ref": "#/$defs/fixedSizingStrategy"},
+        {"$ref": "#/$defs/adaptiveSizingStrategy"},
+        {"$ref": "#/$defs/trancheSizingStrategy"}
+      ]
+    },
+    "anchorRepricingPolicy": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["enabled"],
+          "properties": {"enabled": {"const": false}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["enabled", "target_distance"],
+          "properties": {
+            "enabled": {"const": true},
+            "reference_price_source": {
+              "enum": ["last_trade", "midpoint", "top_of_book"]
+            },
+            "distance_type": {"enum": ["P", "A"]},
+            "target_distance": {"type": "number", "exclusiveMinimum": 0},
+            "max_distance": {"type": "number", "minimum": 0},
+            "update_mode": {"enum": ["adaptive", "fixed"]},
+            "fixed_interval_seconds": {"type": "integer", "minimum": 1},
+            "allow_revealed_reprice": {"type": "boolean"},
+            "min_price_change": {"type": "number", "minimum": 0},
+            "hysteresis_bps": {"type": "number", "minimum": 0},
+            "min_reprice_interval_seconds": {"type": "integer", "minimum": 0},
+            "max_reprices_per_hour": {"type": "integer", "minimum": 1},
+            "post_only_required": {"type": "boolean"},
+            "converge_to_target": {"type": "boolean"},
+            "inherit_to_follow_ups": {"type": "boolean"},
+            "slide_mode": {"type": "boolean"},
+            "max_step_per_reprice": {"type": "number", "minimum": 0},
+            "volatility_sensitivity": {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 2
+            },
+            "max_reprice_window_seconds": {"type": "integer", "minimum": 1},
+            "require_minimum_volume": {"type": "number", "minimum": 0},
+            "enable_spread_monitoring": {"type": "boolean"},
+            "max_spread_bps": {"type": "number", "minimum": 0},
+            "follow_up_retreat_distance": {"type": "number", "minimum": 0},
+            "follow_up_retreat_jitter": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "createOrderParams": {
       "type": "object",
@@ -123,7 +314,7 @@
         "limit_price": {"type": "number", "exclusiveMinimum": 0},
         "reveal_condition": {"$ref": "#/$defs/revealCondition"},
         "reveal_pricing_policy": {"$ref": "#/$defs/revealPricingPolicy"},
-        "sizing_strategy": {"type": "object"},
+        "sizing_strategy": {"$ref": "#/$defs/sizingStrategy"},
         "parent_client_order_id": {
           "oneOf": [{"$ref": "#/$defs/clientOrderId"}, {"type": "null"}]
         },
@@ -132,7 +323,12 @@
         "max_order_replacements": {"type": ["integer", "null"], "minimum": 0},
         "target_movement": {"type": "number", "minimum": 0},
         "target_movement_type": {"$ref": "#/$defs/targetMovementType"},
-        "anchor_repricing_policy": {"type": ["object", "null"]},
+        "anchor_repricing_policy": {
+          "oneOf": [
+            {"$ref": "#/$defs/anchorRepricingPolicy"},
+            {"type": "null"}
+          ]
+        },
         "enable_hotpoint_replication": {"type": "boolean"}
       },
       "additionalProperties": false
@@ -152,7 +348,7 @@
         "reveal_condition"
       ],
       "properties": {
-        "span_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "span_id": {"$ref": "#/$defs/requestId"},
         "product_id": {"type": "string", "minLength": 1},
         "side": {"$ref": "#/$defs/orderSide"},
         "total_size": {"type": "number", "exclusiveMinimum": 0},
@@ -163,13 +359,18 @@
         "creation_mode": {"$ref": "#/$defs/stealthSpanCreationMode"},
         "reveal_condition": {"$ref": "#/$defs/revealCondition"},
         "reveal_pricing_policy": {"$ref": "#/$defs/revealPricingPolicy"},
-        "sizing_strategy": {"type": "object"},
+        "sizing_strategy": {"$ref": "#/$defs/sizingStrategy"},
         "follow_up_reveal_direction": {"$ref": "#/$defs/followUpRevealDirection"},
         "notes": {"type": ["string", "null"]},
         "max_order_replacements": {"type": ["integer", "null"], "minimum": 0},
         "target_movement": {"type": "number", "minimum": 0},
         "target_movement_type": {"$ref": "#/$defs/targetMovementType"},
-        "anchor_repricing_policy": {"type": ["object", "null"]},
+        "anchor_repricing_policy": {
+          "oneOf": [
+            {"$ref": "#/$defs/anchorRepricingPolicy"},
+            {"type": "null"}
+          ]
+        },
         "enable_hotpoint_replication": {"type": "boolean"}
       },
       "additionalProperties": false
@@ -243,6 +444,7 @@
         "v1.stealth.export",
         "v1.stealth.import",
         "v1.stealth.create",
+        "v1.stealth.plan_span",
         "v1.stealth.create_span",
         "v1.stealth.cancel",
         "v1.stealth.rehide",
@@ -284,6 +486,7 @@
         "additionalProperties": false
       },
       "v1.stealth.create": {"$ref": "#/$defs/createOrderParams"},
+      "v1.stealth.plan_span": {"$ref": "#/$defs/createSpanParams"},
       "v1.stealth.create_span": {"$ref": "#/$defs/createSpanParams"},
       "v1.stealth.cancel": {
         "type": "object",
@@ -859,8 +1062,10 @@
         "side": {"$ref": "#/$defs/orderSide"},
         "size": {"type": "number", "exclusiveMinimum": 0},
         "price": {"type": "number", "exclusiveMinimum": 0},
-        "reveal_condition": {"type": "object"},
-        "anchor_repricing_policy": {"type": "object"},
+        "reveal_condition": {"$ref": "#/$defs/revealCondition"},
+        "anchor_repricing_policy": {
+          "$ref": "#/$defs/anchorRepricingPolicy"
+        },
         "status": {"$ref": "#/$defs/stealthSpanOrderResultStatus"},
         "error": {"type": "string"}
       },
@@ -876,6 +1081,60 @@
           "required": ["error"]
         }
       ],
+      "additionalProperties": false
+    },
+    "stealthSpanPlannedOrder": {
+      "type": "object",
+      "required": [
+        "index",
+        "client_order_id",
+        "parent_order_id",
+        "product_id",
+        "side",
+        "size",
+        "price",
+        "reveal_condition",
+        "anchor_repricing_policy"
+      ],
+      "properties": {
+        "index": {"type": "integer", "minimum": 0},
+        "client_order_id": {"$ref": "#/$defs/clientOrderId"},
+        "parent_order_id": {"type": ["string", "null"]},
+        "product_id": {"type": "string"},
+        "side": {"$ref": "#/$defs/orderSide"},
+        "size": {"type": "number", "exclusiveMinimum": 0},
+        "price": {"type": "number", "exclusiveMinimum": 0},
+        "reveal_condition": {"$ref": "#/$defs/revealCondition"},
+        "anchor_repricing_policy": {
+          "$ref": "#/$defs/anchorRepricingPolicy"
+        }
+      },
+      "additionalProperties": false
+    },
+    "stealthSpanPlan": {
+      "type": "object",
+      "required": [
+        "span_id",
+        "creation_mode",
+        "size_distribution",
+        "requested_count",
+        "requested_total_size",
+        "effective_total_size",
+        "orders"
+      ],
+      "properties": {
+        "span_id": {"$ref": "#/$defs/requestId"},
+        "creation_mode": {"$ref": "#/$defs/stealthSpanCreationMode"},
+        "size_distribution": {"$ref": "#/$defs/stealthSpanSizeDistribution"},
+        "requested_count": {"type": "integer", "minimum": 1},
+        "requested_total_size": {"type": "number", "exclusiveMinimum": 0},
+        "effective_total_size": {"type": "number", "exclusiveMinimum": 0},
+        "orders": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/stealthSpanPlannedOrder"}
+        }
+      },
       "additionalProperties": false
     },
     "stealthSpanResult": {
@@ -894,7 +1153,7 @@
         "orders"
       ],
       "properties": {
-        "span_id": {"type": "string"},
+        "span_id": {"$ref": "#/$defs/requestId"},
         "status": {"enum": ["success", "partial"]},
         "creation_mode": {"$ref": "#/$defs/stealthSpanCreationMode"},
         "size_distribution": {"$ref": "#/$defs/stealthSpanSizeDistribution"},
@@ -1144,6 +1403,15 @@
       },
       "additionalProperties": false
     },
+    "stealthPlanSpanResult": {
+      "type": "object",
+      "required": ["outcome", "span"],
+      "properties": {
+        "outcome": {"const": "succeeded"},
+        "span": {"$ref": "#/$defs/stealthSpanPlan"}
+      },
+      "additionalProperties": false
+    },
     "stealthCreateSpanResult": {
       "type": "object",
       "required": ["outcome", "span"],
@@ -1337,6 +1605,7 @@
         "v1.stealth.export",
         "v1.stealth.import",
         "v1.stealth.create",
+        "v1.stealth.plan_span",
         "v1.stealth.create_span",
         "v1.stealth.cancel",
         "v1.stealth.rehide",
@@ -1358,6 +1627,7 @@
         "v1.stealth.export": {"$ref": "#/$defs/stealthExportResult"},
         "v1.stealth.import": {"$ref": "#/$defs/stealthImportResult"},
         "v1.stealth.create": {"$ref": "#/$defs/stealthCreateResult"},
+        "v1.stealth.plan_span": {"$ref": "#/$defs/stealthPlanSpanResult"},
         "v1.stealth.create_span": {"$ref": "#/$defs/stealthCreateSpanResult"},
         "v1.stealth.cancel": {"$ref": "#/$defs/stealthCancelResult"},
         "v1.stealth.rehide": {"$ref": "#/$defs/stealthRehideResult"},

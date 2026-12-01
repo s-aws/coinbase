@@ -505,6 +505,21 @@ class RevealConditionType(str, Enum):
     COMPOSITE = "composite"
 
 
+class RevealConditionOperator(str, Enum):
+    """Boolean operator for a composite reveal condition."""
+
+    AND = "AND"
+    OR = "OR"
+
+
+class RevealSizingStrategyType(str, Enum):
+    """Supported reveal-slice sizing policies for managed orders."""
+
+    FIXED = "fixed"
+    ADAPTIVE = "adaptive"
+    TRANCHE = "tranche"
+
+
 class StealthWakePurpose(str, Enum):
     """Reason the centralized stealth scheduler should reconsider an order."""
 
@@ -812,6 +827,7 @@ class OperatorRpcMethod(str, Enum):
     STEALTH_EXPORT = "v1.stealth.export"
     STEALTH_IMPORT = "v1.stealth.import"
     STEALTH_CREATE = "v1.stealth.create"
+    STEALTH_PLAN_SPAN = "v1.stealth.plan_span"
     STEALTH_CREATE_SPAN = "v1.stealth.create_span"
     STEALTH_CANCEL = "v1.stealth.cancel"
     STEALTH_REHIDE = "v1.stealth.rehide"

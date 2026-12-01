@@ -157,10 +157,11 @@ durable projection, retry, quarantine, and exact-requeue owner for those rows.
 5. **Presentation Layer**
 - Named runtime, stealth-order, ticker, and spread JSON-RPC notifications for
   the retained legacy HTML consumers and unified console.
-- A verified Stage 3 TypeScript/Vite read-only console served from the operator
-  listener. One same-origin session projects runtime, lifecycle-delivery,
-  market, strategy-family, and execution evidence into bounded client state.
-- Supported stealth strategy commands and admin lifecycle control remain in
+- A verified Stage 4 TypeScript/Vite console served from the operator listener.
+  One same-origin session projects runtime, lifecycle-delivery, market,
+  strategy-family, and execution evidence into bounded client state and offers
+  review-bound single-order/span creation.
+- Interventions, recovery, import/export, and admin lifecycle control remain in
   the legacy consumers until later console stages provide parity and cutover.
 
 ## Enforced In-Process Boundaries
@@ -939,7 +940,7 @@ no longer configures `order.py` as a side effect. Direct script execution
 exits with `python -m main` guidance.
 
 The same host and port serve ordinary HTTP requests and WebSocket upgrades.
-`/` serves the verified Stage 3 console, immutable hashed assets are served
+`/` serves the verified Stage 4 console, immutable hashed assets are served
 from the manifest, and `/healthz` reports the loaded manifest digest and asset
 count. The static adapter ignores WebSocket upgrades so the existing JSON-RPC
 protocol path is unchanged. The console opens one WebSocket against its same
@@ -958,9 +959,10 @@ narrow publication wrapper that does not expose transport commands or lifecycle.
 
 `dashboard_server.py` accepts only the methods declared by
 `OperatorRpcMethod` and `operator_api/schema.json`. One explicit dispatch map
-covers bootstrap, runtime control, single/span creation, managed
-cancel/Rehide/move/reprice, import/export, price/target/replacement-limit updates,
-active-order reads, and guarded cleanup. Caller UUIDs correlate exactly one
+includes a read-only canonical span-plan query and covers bootstrap, runtime
+control, single/span creation, managed cancel/Rehide/move/reprice,
+import/export, price/target/replacement-limit updates, active-order reads, and
+guarded cleanup. Caller UUIDs correlate exactly one
 terminal response; they do not provide generic idempotent replay. The adapter
 passes the originating method to `operator_api.protocol` so only a
 method-schema-valid handler result can be emitted as success. Notification
@@ -983,16 +985,19 @@ available through `DRAINING`. The retired generic
 `v1.strategy.update_parent` method has no alias; the supported replacement
 surface is the narrow `v1.strategy.update_replacement_limit` method.
 
-The supported mutation-capable browser clients remain
+The retained mutation-capable browser clients remain
 `ui_stealth_orders_manager.html` and `ui_order_span_builder.html`. Hotpoint
 replication is an off-by-default per-strategy field; there is no independent
 global kill switch or manager UI. The unified TypeScript/Vite console now
-implements Stage 3 read projections and navigation: runtime/admission and
-lifecycle-delivery health, bounded market/log/in-flight state, active/all flat
-strategy families, and correlated execution evidence. It intentionally has no
-strategy creation, intervention, recovery, import/export, or runtime-control
-actions. Stages 4-6 must provide and validate parity and cutover before either
-legacy client is removed; see `design_specs/OPERATOR_CONSOLE.md`.
+implements Stage 4 read projections, navigation, and reviewed creation:
+runtime/admission and lifecycle-delivery health, bounded market/log/in-flight
+state, active/all flat
+strategy families, correlated execution evidence, a strict single-order
+composer, and deterministic spans previewed by the same canonical Python
+planner used for creation. It intentionally has no intervention, recovery,
+import/export, or runtime-control actions. Stages 5-6 must provide and validate
+parity and cutover before either legacy client is removed; see
+`design_specs/OPERATOR_CONSOLE.md`.
 
 Publication model:
 - one instance-owned operator projection store retains only bounded direct

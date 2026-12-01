@@ -53,6 +53,10 @@ from operator_api.protocol import (
     validate_method_result,
     validate_notification_params,
 )
+
+
+SPAN_ID = "925eb58d-2d50-43ba-9504-af6a83ff48d8"
+SPAN_ORDER_ID = "5ec180ec-57d5-5d6a-8e5b-4f35ac29644f"
 from operator_projection import OperatorProjectionStore
 from tests.regression.operator_rpc_test_support import (
     operator_transport,
@@ -237,7 +241,12 @@ def _result_fixtures():
         "side": "BUY",
         "total_size": 1.0,
         "limit_price": 100.0,
-        "reveal_condition": {"type": "price", "price_threshold": 99.0},
+        "reveal_condition": {
+            "type": "price",
+            "price_threshold": 99.0,
+            "direction": "below",
+            "hold_duration_seconds": 0,
+        },
     }
     return {
         OperatorRpcMethod.SESSION_BOOTSTRAP: {
@@ -320,10 +329,37 @@ def _result_fixtures():
             "client_order_id": "logical-order",
             "order": _operator_order(),
         },
+        OperatorRpcMethod.STEALTH_PLAN_SPAN: {
+            "outcome": "succeeded",
+            "span": {
+                "span_id": SPAN_ID,
+                "creation_mode": "independent_parents",
+                "size_distribution": "equal",
+                "requested_count": 1,
+                "requested_total_size": 1.0,
+                "effective_total_size": 1.0,
+                "orders": [{
+                    "index": 0,
+                    "client_order_id": SPAN_ORDER_ID,
+                    "parent_order_id": None,
+                    "product_id": "BTC-USD",
+                    "side": "BUY",
+                    "size": 1.0,
+                    "price": 100.0,
+                    "reveal_condition": {
+                        "type": "price",
+                        "price_threshold": 99.0,
+                        "direction": "below",
+                        "hold_duration_seconds": 0,
+                    },
+                    "anchor_repricing_policy": {"enabled": False},
+                }],
+            },
+        },
         OperatorRpcMethod.STEALTH_CREATE_SPAN: {
             "outcome": "succeeded",
             "span": {
-                "span_id": "span-1",
+                "span_id": SPAN_ID,
                 "status": "success",
                 "creation_mode": "independent_parents",
                 "size_distribution": "equal",
@@ -335,14 +371,19 @@ def _result_fixtures():
                 "failed_count": 0,
                 "orders": [{
                     "index": 0,
-                    "client_order_id": "span-1-0",
+                    "client_order_id": SPAN_ORDER_ID,
                     "parent_order_id": None,
                     "product_id": "BTC-USD",
                     "side": "BUY",
                     "size": 1.0,
                     "price": 100.0,
-                    "reveal_condition": {"type": "price"},
-                    "anchor_repricing_policy": {},
+                    "reveal_condition": {
+                        "type": "price",
+                        "price_threshold": 99.0,
+                        "direction": "below",
+                        "hold_duration_seconds": 0,
+                    },
+                    "anchor_repricing_policy": {"enabled": False},
                     "status": "created",
                 }],
             },
@@ -514,7 +555,11 @@ def test_unknown_method_error_envelope_matches_committed_schema():
                 "side": "BUY",
                 "total_size": 1.0,
                 "limit_price": 100.0,
-                "reveal_condition": {"type": "price"},
+                "reveal_condition": {
+                    "type": "price",
+                    "price_threshold": 99.0,
+                    "direction": "below",
+                },
             }],
         },
         {"version": 1, "count": 0, "orders": []},

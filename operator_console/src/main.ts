@@ -1,10 +1,12 @@
 import "./styles.css";
 
-import { ConsoleStore } from "./console-state";
+import { ConsoleStore, type ConsoleState, type ConsoleView } from "./console-state";
 import {
   buildOperatorWebSocketUrl,
   OperatorSession,
 } from "./protocol/session";
+import { StrategyComposerController } from "./strategy-composer";
+import { StrategyComposerView } from "./strategy-composer-view";
 import { OperatorConsoleView } from "./view";
 import { buildOperatorConsoleViewModel } from "./view-model";
 
@@ -15,35 +17,6 @@ if (root === null) {
 }
 
 const store = new ConsoleStore();
-const view = new OperatorConsoleView(root, {
-  onSelectOrder: (clientOrderId) => {
-    store.dispatch({ type: "select-order", clientOrderId });
-  },
-  onViewChange: (nextView) => {
-    store.dispatch({ type: "set-view", view: nextView });
-    const nextHash = nextView === "strategies" ? "#strategies" : "#overview";
-    if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, "", nextHash);
-    }
-  },
-  onStrategyScopeChange: (scope) => {
-    store.dispatch({ type: "set-strategy-scope", scope });
-  },
-  onStrategyQueryChange: (query) => {
-    store.dispatch({ type: "set-strategy-query", query });
-  },
-});
-
-const render = (): void => {
-  view.scheduleRender(buildOperatorConsoleViewModel(store.getState()));
-};
-
-store.subscribe(render);
-
-if (window.location.hash === "#strategies") {
-  store.dispatch({ type: "set-view", view: "strategies" });
-}
-view.renderImmediately(buildOperatorConsoleViewModel(store.getState()));
 
 const session = new OperatorSession({
   url: buildOperatorWebSocketUrl(window.location),
@@ -82,10 +55,112 @@ const session = new OperatorSession({
   },
 });
 
+function hashForView(view: ConsoleView): string {
+  switch (view) {
+    case "strategies":
+      return "#strategies";
+    case "compose":
+      return "#compose";
+    case "overview":
+      return "#overview";
+  }
+}
+
+function viewFromHash(hash: string): ConsoleView {
+  if (hash === "#strategies") {
+    return "strategies";
+  }
+  if (hash === "#compose") {
+    return "compose";
+  }
+  return "overview";
+}
+
+const view = new OperatorConsoleView(root, {
+  onSelectOrder: (clientOrderId) => {
+    store.dispatch({ type: "select-order", clientOrderId });
+  },
+  onViewChange: (nextView) => {
+    store.dispatch({ type: "set-view", view: nextView });
+    const nextHash = hashForView(nextView);
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, "", nextHash);
+    }
+  },
+  onStrategyScopeChange: (scope) => {
+    store.dispatch({ type: "set-strategy-scope", scope });
+  },
+  onStrategyQueryChange: (query) => {
+    store.dispatch({ type: "set-strategy-query", query });
+  },
+});
+
+const composerRoot = root.querySelector<HTMLElement>("#strategy-composer-root");
+if (composerRoot === null) {
+  throw new Error("Strategy composer mount point is missing");
+}
+
+const composer = new StrategyComposerController(session);
+const composerView = new StrategyComposerView(composerRoot, {
+  onFieldChange: (field, value) => {
+    composer.updateDraftField(field, value);
+  },
+  onReview: () => {
+    void composer.review();
+  },
+  onSubmit: () => {
+    void composer.submitReviewed();
+  },
+  onResume: () => {
+    void composer.resumePartialSpan();
+  },
+  onEdit: () => {
+    composer.editReviewed();
+  },
+  onStartNew: () => {
+    composer.startNew();
+  },
+});
+
+function updateComposerEnvironment(state: ConsoleState): void {
+  const products = state.products;
+  const productIds =
+    products === null
+      ? []
+      : [...new Set([...products.derivatives, ...products.spot])];
+  composer.updateEnvironment({
+    productIds,
+    defaultProductId: products?.default_spot_product_id ?? productIds[0] ?? null,
+    connectionReady: state.connection.phase === "ready",
+    engineState: state.runtime?.engine_state ?? null,
+    isAdmitting: state.runtime?.is_admitting ?? false,
+  });
+}
+
+const renderConsole = (): void => {
+  const state = store.getState();
+  updateComposerEnvironment(state);
+  view.scheduleRender(buildOperatorConsoleViewModel(state));
+  composerView.render(composer.getState());
+};
+
+store.subscribe(renderConsole);
+composer.subscribe((state) => {
+  composerView.render(state);
+});
+
+const initialView = viewFromHash(window.location.hash);
+if (initialView !== "overview") {
+  store.dispatch({ type: "set-view", view: initialView });
+}
+updateComposerEnvironment(store.getState());
+view.renderImmediately(buildOperatorConsoleViewModel(store.getState()));
+composerView.render(composer.getState());
+
 window.addEventListener("hashchange", () => {
   store.dispatch({
     type: "set-view",
-    view: window.location.hash === "#strategies" ? "strategies" : "overview",
+    view: viewFromHash(window.location.hash),
   });
 });
 

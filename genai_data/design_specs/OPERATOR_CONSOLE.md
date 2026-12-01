@@ -3,16 +3,17 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stages 2B and 3 approved 2026-12-01 |
+| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stages 2B, 3, and 4 approved 2026-12-01 |
 | Checklist or objective | Replace the experimental browser UIs after the application command boundary is stable |
-| Last evidence review | 2026-12-01, Stage 3 implementation worktree after complete frontend validation and before repository-wide validation |
-| Implementation | Stages 1, 2A, 2B, and 3 implemented; prerequisite Execution Core checklist item 7 complete; console stages 4-6 not started |
+| Last evidence review | 2026-12-01, Stage 4 complete after frontend, complete local Python, mandatory regression, and repository-graph validation |
+| Implementation | Stages 1, 2A, 2B, 3, and 4 implemented; prerequisite Execution Core checklist item 7 complete; console stages 5-6 not started |
 
 > `ACCEPTED` records the reviewed target between implementation stages. Stages
-> 1, 2A, 2B, and 3 are complete; no later stage is active. The unified console
-> is a read-only monitoring surface. The current HTML prototypes remain the
-> supported mutation clients until stages 4-6 are separately reviewed,
-> validated, and cut over.
+> 1, 2A, 2B, 3, and 4 are complete; no later stage is active. The unified
+> console provides monitoring plus review-bound single-order/span creation.
+> The current HTML prototypes remain supported for interventions and workflows
+> not yet migrated until stages 5-6 are separately reviewed, validated, and
+> cut over.
 
 ## Problem
 
@@ -44,9 +45,9 @@ would not meet that requirement.
   error and shutdown preserves ingress through `DRAINING`.
 - `ui_stealth_orders_manager.html` and `ui_order_span_builder.html` are the two
   retained mutation-capable browser clients. Both are standalone
-  HTML/JavaScript prototypes. The Stage 3 unified console now provides
-  read-only runtime, strategy-family, market, lifecycle-delivery, and execution
-  evidence views without duplicating a command path.
+  HTML/JavaScript prototypes. The Stage 4 unified console provides runtime,
+  strategy-family, market, lifecycle-delivery, and execution evidence views
+  plus reviewed single-order/span creation through the existing command path.
 - Stage 2B pins Node.js 26.14.0 and npm 11.21.3, commits exact direct
   dependencies and `package-lock.json`, and routes setup, release validation,
   and deployment through `scripts/operator_console.sh`. Reproducible
@@ -56,8 +57,8 @@ would not meet that requirement.
   JSON-RPC 2.0 contract. Ghost variants are removed. Backup document version 2
   preserves `enable_hotpoint_replication`; version 1 has an explicit lossy-field
   migration warning.
-- Stage 2A makes method params, all 18 method results, and all four notification
-  payloads machine-consumable schema maps. Python validates each handler result
+- The executable schema now provides machine-consumable param/result maps for
+  all 20 methods plus all four notification payloads. Python validates each handler result
   against its originating method after JSON normalization and before success
   emission. RFC 3339 formats, stable nested payloads, and real outcome
   discriminants are covered without adding live notification validation to the
@@ -239,8 +240,11 @@ radius review before source changes.
    failures, bounded client state, and reconnect without command replay. Blast
    radius: `operator_console/`, frontend tests, and living documentation only;
    no backend or schema expansion was required.
-4. **Strategy composer:** single managed-limit and span workflows with shared
-   validation and review-before-submit.
+4. **Strategy composer — implemented:** one single managed-limit/span composer
+   with strict shared reveal/sizing/anchor validation, canonical read-only span
+   planning, immutable review identities and payloads, runtime admission gating,
+   explicit partial-span resume, and no automatic replay after an unknown
+   transport outcome.
 5. **Interventions and recovery:** cancel, Rehide, reprice, move, import/export,
    partial/uncertain outcome presentation, and audit evidence.
 6. **Cutover:** feature-parity review, production static health, delete both
@@ -267,10 +271,10 @@ radius review before source changes.
 
 ## Open Decisions
 
-No Stage 2B or Stage 3 decision remains open. The repository pins Node.js
-26.14.0, npm 11.21.3, and exact direct package versions; the lockfile owns the
-complete transitive resolution. Stages 4-6 still require separate scope review
-and operator approval before implementation.
+No Stage 2B, Stage 3, or Stage 4 decision remains open. The repository pins
+Node.js 26.14.0, npm 11.21.3, and exact direct package versions; the lockfile
+owns the complete transitive resolution. Stages 5-6 still require separate
+scope review and operator approval before implementation.
 
 ## Implementation Mapping
 
@@ -285,9 +289,12 @@ static adapter, the HTTP healthcheck, setup/release/deployment integration, and
 their regression coverage. Stage 3 is implemented by `console-state.ts`,
 `protocol/session.ts`, `view-model.ts`, and `view.ts` plus focused Vitest
 coverage. It reads the existing bootstrap and four notification variants,
-retains bounded presentation state, and exposes no mutation controls. Stages
-4-6 remain the separately gated boundary for composition,
-interventions/recovery, and cutover.
+retains bounded presentation state, and exposes no mutation controls. Stage 4
+is implemented by the strict creation-policy validator, canonical span-plan
+query, schema/generated declarations, `strategy-composer.ts`,
+`strategy-composer-view.ts`, session outcome classification, and focused Python,
+TypeScript, protocol, and DOM coverage. Stages 5-6 remain the separately gated
+boundary for interventions/recovery and cutover.
 
 The prerequisite application boundary is also implemented: every retained
 mutation and runtime control reaches `ExecutionCore`, generic parent CRUD is

@@ -32,9 +32,35 @@ export type ClientOrderId = string;
 export type OrderSide = "BUY" | "SELL";
 /**
  * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "revealCondition".
+ */
+export type RevealCondition =
+  | PriceRevealCondition
+  | TimeDelayRevealCondition
+  | SpreadRevealCondition
+  | CumulativeVolumeRevealCondition
+  | ProductRatioRevealCondition
+  | CompositeRevealCondition;
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "direction".
+ */
+export type Direction = "above" | "below";
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
  * via the `definition` "revealPricingPolicy".
  */
 export type RevealPricingPolicy = "configured_limit" | "top_of_book" | "midpoint" | null;
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "revealConditionOperator".
+ */
+export type RevealConditionOperator = "AND" | "OR";
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "sizingStrategy".
+ */
+export type SizingStrategy = FixedSizingStrategy | AdaptiveSizingStrategy | TrancheSizingStrategy;
 /**
  * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
  * via the `definition` "followUpRevealDirection".
@@ -45,6 +71,40 @@ export type FollowUpRevealDirection = "same" | "opposite";
  * via the `definition` "targetMovementType".
  */
 export type TargetMovementType = "P" | "A";
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "anchorRepricingPolicy".
+ */
+export type AnchorRepricingPolicy =
+  | {
+      enabled: false;
+    }
+  | {
+      enabled: true;
+      reference_price_source?: "last_trade" | "midpoint" | "top_of_book";
+      distance_type?: "P" | "A";
+      target_distance: number;
+      max_distance?: number;
+      update_mode?: "adaptive" | "fixed";
+      fixed_interval_seconds?: number;
+      allow_revealed_reprice?: boolean;
+      min_price_change?: number;
+      hysteresis_bps?: number;
+      min_reprice_interval_seconds?: number;
+      max_reprices_per_hour?: number;
+      post_only_required?: boolean;
+      converge_to_target?: boolean;
+      inherit_to_follow_ups?: boolean;
+      slide_mode?: boolean;
+      max_step_per_reprice?: number;
+      volatility_sensitivity?: number;
+      max_reprice_window_seconds?: number;
+      require_minimum_volume?: number;
+      enable_spread_monitoring?: boolean;
+      max_spread_bps?: number;
+      follow_up_retreat_distance?: number;
+      follow_up_retreat_jitter?: number;
+    };
 /**
  * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
  * via the `definition` "stealthSpanSizeDistribution".
@@ -75,6 +135,7 @@ export type OperatorMethod =
   | "v1.stealth.export"
   | "v1.stealth.import"
   | "v1.stealth.create"
+  | "v1.stealth.plan_span"
   | "v1.stealth.create_span"
   | "v1.stealth.cancel"
   | "v1.stealth.rehide"
@@ -130,12 +191,8 @@ export type StealthSpanOrderResult = {
   side: OrderSide;
   size: number;
   price: number;
-  reveal_condition: {
-    [k: string]: unknown;
-  };
-  anchor_repricing_policy: {
-    [k: string]: unknown;
-  };
+  reveal_condition: RevealCondition;
+  anchor_repricing_policy: AnchorRepricingPolicy;
   status: StealthSpanOrderResultStatus;
   error?: string;
 } & StealthSpanOrderResult1;
@@ -279,6 +336,7 @@ export interface MethodParams {
     document: StealthBackupImportDocument;
   };
   "v1.stealth.create": CreateOrderParams;
+  "v1.stealth.plan_span": CreateSpanParams;
   "v1.stealth.create_span": CreateSpanParams;
   "v1.stealth.cancel": {
     client_order_id: ClientOrderId;
@@ -341,27 +399,113 @@ export interface CreateOrderParams {
   limit_price: number;
   reveal_condition: RevealCondition;
   reveal_pricing_policy?: RevealPricingPolicy;
-  sizing_strategy?: {
-    [k: string]: unknown;
-  };
+  sizing_strategy?: SizingStrategy;
   parent_client_order_id?: ClientOrderId | null;
   follow_up_reveal_direction?: FollowUpRevealDirection;
   notes?: string | null;
   max_order_replacements?: number | null;
   target_movement?: number;
   target_movement_type?: TargetMovementType;
-  anchor_repricing_policy?: {
-    [k: string]: unknown;
-  } | null;
+  anchor_repricing_policy?: AnchorRepricingPolicy | null;
   enable_hotpoint_replication?: boolean;
 }
 /**
  * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
- * via the `definition` "revealCondition".
+ * via the `definition` "priceRevealCondition".
  */
-export interface RevealCondition {
-  type: string;
-  [k: string]: unknown;
+export interface PriceRevealCondition {
+  type: "price";
+  price_threshold: number;
+  direction: Direction;
+  hold_duration_seconds?: number;
+  reveal_pricing_policy?: RevealPricingPolicy;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "timeDelayRevealCondition".
+ */
+export interface TimeDelayRevealCondition {
+  type: "time_delay";
+  delay_seconds?: number;
+  jitter_seconds?: number;
+  reveal_pricing_policy?: RevealPricingPolicy;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "spreadRevealCondition".
+ */
+export interface SpreadRevealCondition {
+  type: "spread";
+  max_spread: number;
+  hold_duration_seconds?: number;
+  reveal_pricing_policy?: RevealPricingPolicy;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "cumulativeVolumeRevealCondition".
+ */
+export interface CumulativeVolumeRevealCondition {
+  type: "cumulative_volume";
+  product_id: string;
+  price_level: number;
+  volume_threshold: number;
+  lookback_seconds?: number;
+  reveal_pricing_policy?: RevealPricingPolicy;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "productRatioRevealCondition".
+ */
+export interface ProductRatioRevealCondition {
+  type: "product_ratio";
+  product_a: string;
+  product_b: string;
+  ratio_threshold: number;
+  direction: Direction;
+  reveal_pricing_policy?: RevealPricingPolicy;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "compositeRevealCondition".
+ */
+export interface CompositeRevealCondition {
+  type: "composite";
+  operator: RevealConditionOperator;
+  /**
+   * @minItems 1
+   */
+  conditions: [RevealCondition, ...RevealCondition[]];
+  reveal_pricing_policy?: RevealPricingPolicy;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "fixedSizingStrategy".
+ */
+export interface FixedSizingStrategy {
+  type: "fixed";
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "adaptiveSizingStrategy".
+ */
+export interface AdaptiveSizingStrategy {
+  type: "adaptive";
+  base_size?: number;
+  reveal_multiplier?: number;
+  max_reveal_percentage?: number;
+  volume_window?: number;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "trancheSizingStrategy".
+ */
+export interface TrancheSizingStrategy {
+  type: "tranche";
+  /**
+   * @minItems 1
+   */
+  tranches?: [number, ...number[]];
+  iceberg_mode?: boolean;
 }
 /**
  * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
@@ -397,7 +541,7 @@ export interface StealthBackupLegacyUnversioned {
  * via the `definition` "createSpanParams".
  */
 export interface CreateSpanParams {
-  span_id: string;
+  span_id: RequestId;
   product_id: string;
   side: OrderSide;
   total_size: number;
@@ -408,17 +552,13 @@ export interface CreateSpanParams {
   creation_mode: StealthSpanCreationMode;
   reveal_condition: RevealCondition;
   reveal_pricing_policy?: RevealPricingPolicy;
-  sizing_strategy?: {
-    [k: string]: unknown;
-  };
+  sizing_strategy?: SizingStrategy;
   follow_up_reveal_direction?: FollowUpRevealDirection;
   notes?: string | null;
   max_order_replacements?: number | null;
   target_movement?: number;
   target_movement_type?: TargetMovementType;
-  anchor_repricing_policy?: {
-    [k: string]: unknown;
-  } | null;
+  anchor_repricing_policy?: AnchorRepricingPolicy | null;
   enable_hotpoint_replication?: boolean;
 }
 /**
@@ -436,6 +576,7 @@ export interface MethodResults {
   "v1.stealth.export": StealthExportResult;
   "v1.stealth.import": StealthImportResult;
   "v1.stealth.create": StealthCreateResult;
+  "v1.stealth.plan_span": StealthPlanSpanResult;
   "v1.stealth.create_span": StealthCreateSpanResult;
   "v1.stealth.cancel": StealthCancelResult;
   "v1.stealth.rehide": StealthRehideResult;
@@ -840,10 +981,49 @@ export interface StealthCreateResult {
 }
 /**
  * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "stealthPlanSpanResult".
+ */
+export interface StealthPlanSpanResult {
+  outcome: "succeeded";
+  span: StealthSpanPlan;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "stealthSpanPlan".
+ */
+export interface StealthSpanPlan {
+  span_id: RequestId;
+  creation_mode: StealthSpanCreationMode;
+  size_distribution: StealthSpanSizeDistribution;
+  requested_count: number;
+  requested_total_size: number;
+  effective_total_size: number;
+  /**
+   * @minItems 1
+   */
+  orders: [StealthSpanPlannedOrder, ...StealthSpanPlannedOrder[]];
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "stealthSpanPlannedOrder".
+ */
+export interface StealthSpanPlannedOrder {
+  index: number;
+  client_order_id: ClientOrderId;
+  parent_order_id: string | null;
+  product_id: string;
+  side: OrderSide;
+  size: number;
+  price: number;
+  reveal_condition: RevealCondition;
+  anchor_repricing_policy: AnchorRepricingPolicy;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
  * via the `definition` "stealthSpanResult".
  */
 export interface StealthSpanResult {
-  span_id: string;
+  span_id: RequestId;
   status: "success" | "partial";
   creation_mode: StealthSpanCreationMode;
   size_distribution: StealthSpanSizeDistribution;

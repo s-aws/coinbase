@@ -2386,6 +2386,24 @@ class StealthOrderBridge:
         )
         return mismatches
 
+    def _build_stealth_order_span_plan(self, span_request: Mapping[str, Any]):
+        """Build the canonical plan shared by preview and materialization."""
+
+        from business.stealth_order_span import plan_stealth_order_span
+
+        return plan_stealth_order_span(
+            span_request,
+            metadata_reader=self.stealth_manager.get_product_metadata,
+        )
+
+    def plan_stealth_order_span(
+        self,
+        span_request: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        """Return a validated deterministic span plan without writing state."""
+
+        return self._build_stealth_order_span_plan(span_request).to_dict()
+
     def create_stealth_order_span(self, span_request: Mapping[str, Any]) -> Dict[str, Any]:
         """Create one validated, deterministic, resumable order span.
 
@@ -2396,12 +2414,7 @@ class StealthOrderBridge:
         evaluated, revealed, or cancelled midway through the batch.
         """
 
-        from business.stealth_order_span import plan_stealth_order_span
-
-        plan = plan_stealth_order_span(
-            span_request,
-            metadata_reader=self.stealth_manager.get_product_metadata,
-        )
+        plan = self._build_stealth_order_span_plan(span_request)
         results = []
         created_count = 0
         existing_count = 0

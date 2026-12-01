@@ -226,6 +226,7 @@ export class OperatorConsoleView {
           <nav class="top-navigation" aria-label="Console views">
             <button type="button" data-view="overview">Overview</button>
             <button type="button" data-view="strategies">Strategies</button>
+            <button type="button" data-view="compose">Compose</button>
           </nav>
           <div class="session-cluster" aria-live="polite">
             <div class="connection-badge" id="connection-badge">
@@ -430,11 +431,23 @@ export class OperatorConsoleView {
               </section>
             </div>
           </section>
+
+          <section class="view compose-view" id="compose-view" aria-labelledby="compose-title" hidden>
+            <div class="page-heading compose-heading">
+              <div>
+                <p class="eyebrow">Strategy composer</p>
+                <h1 id="compose-title">Review before anything moves</h1>
+                <p>Build one logical order or a server-planned span. Every submission is bound to an immutable reviewed request and explicit identity.</p>
+              </div>
+              <span class="admission-chip" id="compose-admission-chip">Admission required</span>
+            </div>
+            <div id="strategy-composer-root"></div>
+          </section>
         </main>
 
         <footer class="console-footer">
-          <span>Unified Operator Console · Stage 3</span>
-          <span>Read projections only · Legacy trading pages remain supported</span>
+          <span>Unified Operator Console · Stage 4</span>
+          <span>Reviewed creation commands · Legacy trading pages remain supported</span>
         </footer>
       </div>
     `;
@@ -448,7 +461,7 @@ export class OperatorConsoleView {
       const viewButton = event.target.closest<HTMLButtonElement>("[data-view]");
       if (viewButton !== null) {
         const view = viewButton.dataset.view;
-        if (view === "overview" || view === "strategies") {
+        if (view === "overview" || view === "strategies" || view === "compose") {
           this.#callbacks.onViewChange(view);
         }
         return;
@@ -505,8 +518,21 @@ export class OperatorConsoleView {
   #renderNavigation(model: OperatorConsoleViewModel): void {
     const overviewView = requiredElement(this.#root, "#overview-view");
     const strategiesView = requiredElement(this.#root, "#strategies-view");
+    const composeView = requiredElement(this.#root, "#compose-view");
     overviewView.hidden = model.state.view !== "overview";
     strategiesView.hidden = model.state.view !== "strategies";
+    composeView.hidden = model.state.view !== "compose";
+    const admissionChip = requiredElement(this.#root, "#compose-admission-chip");
+    const admissionOpen =
+      model.state.connection.phase === "ready" &&
+      model.state.runtime?.engine_state === "RUNNING" &&
+      model.state.runtime.is_admitting;
+    admissionChip.className = `admission-chip ${
+      admissionOpen ? "admission-open" : "admission-closed"
+    }`;
+    admissionChip.textContent = admissionOpen
+      ? "Admission open"
+      : "Admission required";
     for (const button of this.#root.querySelectorAll<HTMLButtonElement>(
       "[data-view]",
     )) {

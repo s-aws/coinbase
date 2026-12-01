@@ -313,6 +313,7 @@ before high-volume or remote clients are supported.
 | `v1.stealth.export` | Lossless active-root backup document |
 | `v1.stealth.import` | Creation-only, per-entry import |
 | `v1.stealth.create` | Create one managed logical limit order |
+| `v1.stealth.plan_span` | Read-only canonical validation and materialization of one deterministic span |
 | `v1.stealth.create_span` | Create/resume one deterministic span |
 | `v1.stealth.cancel` | Stop automation and request managed withdrawal |
 | `v1.stealth.rehide` | Re-arm the same zero-fill revealed strategy |
@@ -354,8 +355,8 @@ Children remain independent execution units, not independent strategy
 definitions.
 
 All current clients must complete `v1.session.bootstrap` before enabling
-mutations. The server is still authoritative for races. Hotpoint replication
-has no standalone command: it is the off-by-default
+mutations or the span-planning UI. The server is still authoritative for races.
+Hotpoint replication has no standalone command: it is the off-by-default
 `enable_hotpoint_replication` field on create/span/import.
 
 ### Server notifications
@@ -383,16 +384,20 @@ This barrier establishes response-before-notification ordering; it is not a
 lossless stream-resume protocol. Notifications carry no sequence cursor, and
 the server does not replay market events that occurred before activation.
 
-The Stage 3 unified browser client opens one WebSocket against the HTTP page's
+The Stage 4 unified browser client opens one WebSocket against the HTTP page's
 same origin and sends `v1.session.bootstrap` before accepting any projection
 notification. It correlates responses by request ID, reports malformed or
 unknown variants visibly, polls the read-only `v1.runtime.status` method every
 10 seconds while bootstrapped, and reconnects with exponential delay capped at
-15 seconds. Socket loss rejects pending reads; requests are never queued or
+15 seconds. Socket loss rejects pending reads and classifies an already-sent
+creation request as having an unknown outcome; requests are never queued or
 replayed onto a replacement connection. Client presentation retains at most
 100 logs, 128 market products, 240 navigation rows, and 80 execution-evidence
 rows. These client bounds do not replace the server bounds or durable audit
-history. The Stage 3 client sends no mutation method.
+history. The Stage 4 composer submits only reviewed `v1.stealth.create` and
+`v1.stealth.create_span` requests while runtime admission is open. It may
+explicitly resume a correlated partial span with the exact reviewed payload
+and `span_id`; it never offers an automatic retry for an unknown outcome.
 
 Dashboard delivery remains latest-state and bounded. Concurrent direct-order,
 position, status, and log mutations update one instance-owned operator store
@@ -516,9 +521,20 @@ Policy fields:
 `opposite`. The standalone stealth-manager UI emits only these enum values;
 `above` and `below` are reveal-condition directions, not follow-up policy values.
 
+New single-order and span creation crosses one strict, side-effect-free policy
+validator before persistence. `reveal_condition` is a discriminated object:
+`price`, `time_delay`, `spread`, `cumulative_volume`, `product_ratio`,
+or recursive `composite` with `AND`/`OR`. Unsupported fields, non-finite
+or out-of-range values, invalid hold/delay/jitter relationships, empty
+composites, excessive nesting, and invalid embedded reveal-pricing policies are
+rejected rather than silently normalized. `sizing_strategy` is `fixed`,
+`adaptive`, or `tranche`; tranche values are strictly increasing cumulative
+fractions ending at exactly 1. Historical row hydration remains tolerant, but
+new creation does not use that leniency.
+
 `anchor_repricing_policy` is optional. Omitting it or sending
-`{"enabled": false}` preserves normal order behavior. When enabled, the current
-stealth-manager and span-builder UIs emit:
+`{"enabled": false}` preserves normal order behavior. When enabled, the
+creation boundary accepts and strictly validates:
 
 - `enabled`
 - `reference_price_source`: `last_trade`, `midpoint`, or `top_of_book`
@@ -528,21 +544,31 @@ stealth-manager and span-builder UIs emit:
 - `max_distance`: fraction of the live reference in `P`, quote units in `A`
 - `update_mode`: `adaptive` or `fixed`
 - `fixed_interval_seconds`
+- `allow_revealed_reprice`
 - `min_price_change`: always absolute quote units
 - `hysteresis_bps`: always basis points relative to the current price
 - `min_reprice_interval_seconds`
 - `max_reprices_per_hour`
 - `post_only_required`
+- `converge_to_target`
+- `inherit_to_follow_ups`
 - `slide_mode`
 - `max_step_per_reprice`: always absolute quote units
+- `volatility_sensitivity`
+- `max_reprice_window_seconds`
+- `require_minimum_volume`
+- `enable_spread_monitoring`
+- `max_spread_bps`
 - `follow_up_retreat_distance`: always a percentage fraction, independent of
   `distance_type` (`0.0005` = 5 bps)
 - `follow_up_retreat_jitter`: unitless fraction from 0 through 1
 
-New order and import payloads reject an unknown `distance_type`, non-finite
-numeric policy values, negative unit-bearing distances, and
-`max_distance < target_distance`. Legacy persisted policies remain leniently
-hydrated so an old or partial row does not become unloadable.
+New order, span, and import-entry payloads reject unknown policy fields or enum
+values, non-finite numeric values, invalid integer/boolean fields, negative
+unit-bearing distances, `max_distance < target_distance`, a reprice window
+shorter than its minimum interval, volatility sensitivity outside 0.1 through
+2, and retreat jitter outside 0 through 1. Legacy persisted policies remain
+leniently hydrated so an old or partial row does not become unloadable.
 
 The span builder sends one declarative base policy to
 `v1.stealth.create_span`; the server planner materializes a policy for every
@@ -554,6 +580,25 @@ configured start price and then scales with the live reference; use `A` for
 fixed quote-unit spacing. In Parent+Children mode, the per-child values are
 derived execution materializations of the root span policy, not independent
 child strategy choices.
+
+### `v1.stealth.plan_span`
+
+This read-only query accepts the exact `CreateSpanParams` shape documented for
+`v1.stealth.create_span`, including a canonical UUID `span_id`. It executes
+the same Python planner used by creation and returns the canonical
+`creation_mode`, `size_distribution`, requested/effective totals, and an
+ordered non-empty `orders` array. Each planned rung contains its index,
+deterministic `client_order_id`, optional `parent_order_id`, product, side,
+normalized size and price, canonical reveal condition, and materialized anchor
+policy.
+
+Planning validates product-grid prices and sizes, allocation, hierarchy,
+reveal/sizing/anchor policies, target movement, and deterministic rung
+identities. It performs no persistence, exchange work, admission registration,
+or projection broadcast and remains available through the transport-neutral
+query port when runtime origination is closed. The browser still bootstraps its
+session before invoking it. A plan does not reserve an identity; creation must
+submit the exact reviewed payload and `span_id`.
 
 ### `v1.stealth.create_span`
 
@@ -592,19 +637,22 @@ before the first write; duplicate effective prices and an effective total too
 small to allocate one base increment per rung are rejected.
 
 Each `span_id` deterministically derives its rung `client_order_id` values.
-Retrying an identical request returns matching durable rungs as `existing` and
-creates only missing rungs. Reusing the same `span_id` with different immutable
-fields is a conflict. In Parent+Children mode every child links directly to the
-deterministic rung-zero root; strategy is supplied once at span level and
-per-child values are derived execution materializations.
+An explicit identical resume returns matching durable rungs as `existing` and
+creates only missing rungs. Reusing the same `span_id` with different
+immutable fields is a conflict. In Parent+Children mode every child links
+directly to the deterministic rung-zero root; strategy is supplied once at
+span level and per-child values are derived execution materializations.
 
 The correlated result contains a `span` object with `status`
 (`success`, `partial`, or `error`), requested/effective totals, aggregate
 counts, and ordered rung results (`created`, `existing`, `failed`, or
 `not_attempted`). Planning errors create no orders. Runtime creation stops at
-the first failed rung but does not cancel or delete prior successes; retry the
-same request to resume. This is explicitly not an all-or-nothing database
-transaction. The command is originating work and requires `RUNNING` admission.
+the first failed rung but does not cancel or delete prior successes; after a
+correlated partial result, explicitly submit the same reviewed request to
+resume. Never automatically replay a sent request whose transport outcome is
+unknown; inspect authoritative strategy state first. This is explicitly not an
+all-or-nothing database transaction. The command is originating work and
+requires `RUNNING` admission.
 
 The Python `order.create_stealth_order_span()` function exposes the same
 contract. Legacy `order.create_limit_order_span()` is a compatibility adapter

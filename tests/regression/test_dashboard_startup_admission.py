@@ -125,7 +125,7 @@ def test_every_originating_message_is_rejected_while_starting() -> None:
             },
         },
         OperatorRpcMethod.STEALTH_CREATE_SPAN: {
-            "span_id": "span-starting",
+            "span_id": "925eb58d-2d50-43ba-9504-af6a83ff48d8",
             "product_id": "BTC-USD",
             "side": "BUY",
             "total_size": 1.0,

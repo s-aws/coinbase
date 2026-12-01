@@ -2,6 +2,62 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for Unified Operator Console Stage 4.
+- Completed implementation objective: add one review-before-submit strategy composer for a single
+  managed limit order or deterministic span inside the unified TypeScript
+  console, backed by shared server-side creation-policy validation and the
+  canonical Python span planner.
+- Approval: the operator explicitly approved the reviewed Stage 4
+  implementation boundary on 2026-12-01.
+- Approved behavior and scope: reject unknown or malformed reveal conditions,
+  sizing strategies, and creation policies before persistence; expose one typed
+  read-only `v1.stealth.plan_span` method through the existing application and
+  operator-protocol boundaries; add Single and Span composer workflows with
+  immutable reviewed payloads and review-bound `client_order_id`/`span_id`
+  values; expose price, time-delay, and spread conditions plus fixed sizing and
+  validated single-order tranche sizing; retain existing reveal-pricing,
+  follow-up, target, replacement, anchor-repricing, hotpoint, and notes inputs;
+  distinguish not-sent, definitive rejection, partial/success, and unknown
+  command outcomes without automatic replay; add focused Python, TypeScript,
+  DOM, protocol, schema, and interaction coverage; reconcile living
+  documentation and the repository graph; run complete local validation; and
+  create one task-ending commit.
+- Completed implementation surface: creation-policy business validation,
+  canonical span planning, `ExecutionCore`/bridge query capability, operator
+  method enums and JSON-RPC dispatch, executable schema/generated TypeScript
+  declarations/API reference, console session/state/composer/view/styles/tests,
+  exact-pinned frontend test dependencies and lockfile, living documentation,
+  and repository-graph/tracking evidence.
+- Accepted risks and deferred faults: single-order review presents requested
+  values and labels server normalization rather than introducing a second pure
+  single-order planner; valid legacy cumulative-volume, product-ratio,
+  composite, and adaptive-sizing contracts remain outside the new composer
+  until their runtime market-data semantics receive separate review; malformed
+  legacy requests may now fail visibly instead of creating unusable durable
+  state.
+- Explicit non-goals: no Stage 5 intervention, recovery, import/export, runtime
+  control, or audit workflow; no Stage 6 cutover or modernization/deletion of
+  either prototype HTML client; no new order type or strategy economics; no
+  database schema/data mutation, exchange activity, authentication or remote
+  exposure, deployment execution, runtime start/restart, `products.json`, Git
+  push, or automatic command replay.
+- Baseline and preserved user state: `prod` at `d31ca834`; the pre-existing
+  runtime-generated `products.json` modification remains unstaged and must stay
+  untouched. The runtime is stopped, so live operator/exchange integration is
+  not claimed by this stage.
+- Completion evidence: the exact pinned frontend gate passes locked install,
+  deterministic protocol-declaration verification, strict ESLint, strict
+  TypeScript, all 24 Vitest cases across five files, production build, and
+  static-asset verification. The complete local non-external Python gate passes
+  2,174 tests with 17 skipped and 11 external tests deselected. The mandatory
+  regression-only gate separately passes 1,319 tests with 17 skipped. The
+  repository graph records 410 files, 12,021 symbols, 1,740 indexed tests, and
+  222 semantic records with no parse findings, fatal errors, history-snapshot
+  errors, stale reviewed evidence, or mismatches. No runtime, deployment,
+  production-database mutation, or exchange integration was run.
+- Next gate: Stage 5 trading controls and intervention/recovery workflows remain
+  separately scoped. Modernizing or deleting `ui_order_span_builder.html`
+  remains deferred until validated parity and the Stage 6 cutover decision.
 - Workflow stage: `COMPLETE` for Unified Operator Console Stage 3 only.
 - Completed implementation objective: replace the Stage 2B placeholder with one
   read-only console runtime that bootstraps through the existing typed

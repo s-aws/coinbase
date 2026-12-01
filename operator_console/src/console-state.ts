@@ -14,7 +14,7 @@ import type {
 export const MAX_CLIENT_LOGS = 100;
 export const MAX_MARKET_PRODUCTS = 128;
 
-export type ConsoleView = "overview" | "strategies";
+export type ConsoleView = "overview" | "strategies" | "compose";
 export type StrategyScope = "active" | "all";
 export type ConnectionPhase =
   | "connecting"

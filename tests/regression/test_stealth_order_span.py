@@ -28,6 +28,8 @@ from tests.regression.operator_rpc_test_support import (
 
 pytestmark = pytest.mark.regression
 
+SPAN_ID = "925eb58d-2d50-43ba-9504-af6a83ff48d8"
+
 
 _PRODUCT_METADATA = {
         "price_increment": "1",
@@ -167,6 +169,33 @@ def test_effective_duplicate_prices_are_rejected_before_creation():
         _plan(_request(price_step=0))
 
 
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    (
+        (
+            {"sizing_strategy": {"type": "unknown"}},
+            "sizing_strategy.type",
+        ),
+        (
+            {
+                "anchor_repricing_policy": {
+                    "enabled": True,
+                    "target_distance": 0.01,
+                    "follow_up_retreat_jitter": 2,
+                }
+            },
+            "follow_up_retreat_jitter",
+        ),
+    ),
+)
+def test_span_planner_uses_shared_creation_policy_validation(
+    overrides,
+    message,
+) -> None:
+    with pytest.raises(StealthSpanValidationError, match=message):
+        _plan(_request(**overrides))
+
+
 class _FakeSpanManager:
     def __init__(self, *, fail_on_create_index=None):
         self.in_memory_orders = {}
@@ -257,6 +286,27 @@ def test_bridge_retry_returns_existing_rungs_without_duplicate_creation():
     assert manager.create_calls == 3
 
 
+def test_bridge_preview_uses_canonical_plan_without_creating_orders() -> None:
+    manager = _FakeSpanManager()
+    bridge = _bridge(manager)
+    request = _request(span_id=SPAN_ID, order_count=1, total_size=1)
+
+    preview = bridge.plan_stealth_order_span(request)
+
+    assert preview["span_id"] == SPAN_ID
+    assert preview["orders"][0]["client_order_id"] == str(
+        uuid.uuid5(uuid.UUID(SPAN_ID), "rung:0")
+    )
+    assert preview["orders"][0]["reveal_condition"] == {
+        "type": "price",
+        "price_threshold": 95.0,
+        "direction": "above",
+        "hold_duration_seconds": 0,
+    }
+    assert manager.create_calls == 0
+    assert manager.in_memory_orders == {}
+
+
 def test_reusing_span_id_with_changed_immutable_fields_is_a_conflict():
     manager = _FakeSpanManager()
     bridge = _bridge(manager)
@@ -313,7 +363,7 @@ def test_dashboard_span_message_returns_one_aggregate_result():
     bridge = Mock()
     bridge.stealth_manager.in_memory_orders = {}
     bridge.create_stealth_order_span.return_value = {
-        "span_id": "span-id",
+        "span_id": SPAN_ID,
         "status": "success",
         "creation_mode": "independent_parents",
         "size_distribution": "equal",
@@ -343,7 +393,7 @@ def test_dashboard_span_message_returns_one_aggregate_result():
         "_broadcast_stealth_orders_projection",
         new=AsyncMock(),
     ) as broadcast:
-        span_request = _request(span_id="span-id", order_count=1, total_size=1)
+        span_request = _request(span_id=SPAN_ID, order_count=1, total_size=1)
         asyncio.run(
             transport.handle_client_message(
                 websocket,
@@ -362,4 +412,38 @@ def test_dashboard_span_message_returns_one_aggregate_result():
     assert (
         dashboard_server._RPC_HANDLERS[OperatorRpcMethod.STEALTH_CREATE_SPAN]
         is dashboard_server._rpc_stealth_create_span
+    )
+
+
+def test_dashboard_span_preview_is_read_only_without_runtime_admission() -> None:
+    websocket = Mock()
+    websocket.send = AsyncMock()
+    manager = _FakeSpanManager()
+    bridge = _bridge(manager)
+    execution_core = ExecutionCore(
+        runtime_controller=RuntimeController(),
+        stealth_commands=bridge,
+        stealth_queries=bridge,
+        stealth_lifecycle_delivery=Mock(snapshot_health=Mock(return_value={})),
+        execution_product_ids=("BTC-USDC",),
+    )
+    transport = operator_transport(execution_core)
+    span_request = _request(span_id=SPAN_ID, order_count=1, total_size=1)
+
+    asyncio.run(
+        transport.handle_client_message(
+            websocket,
+            rpc_request(OperatorRpcMethod.STEALTH_PLAN_SPAN, span_request),
+        )
+    )
+
+    payloads = [json.loads(call.args[0]) for call in websocket.send.await_args_list]
+    assert len(payloads) == 1
+    result = rpc_result(payloads[0])
+    assert result["outcome"] == "succeeded"
+    assert result["span"]["span_id"] == SPAN_ID
+    assert manager.create_calls == 0
+    assert (
+        dashboard_server._RPC_HANDLERS[OperatorRpcMethod.STEALTH_PLAN_SPAN]
+        is dashboard_server._rpc_stealth_plan_span
     )

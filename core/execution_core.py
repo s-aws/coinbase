@@ -25,6 +25,7 @@ from typing import (
     TypeVar,
 )
 
+from business.stealth_creation_policy import validate_stealth_creation_policies
 from core.enums import (
     EngineState,
     FollowUpRevealDirection,
@@ -118,6 +119,13 @@ class StealthOrderQueryPort(Protocol):
 
     def get_stealth_order_projection(self) -> StealthOrderSnapshot:
         """Return caller-owned orders enriched for operator presentation."""
+        ...
+
+    def plan_stealth_order_span(
+        self,
+        span_request: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        """Return a detached deterministic span plan without writing state."""
         ...
 
 
@@ -314,6 +322,13 @@ class CreateStealthOrderRequest:
 @dataclass(frozen=True, slots=True)
 class CreateStealthOrderSpanRequest:
     """Transport-neutral deterministic span request."""
+
+    span: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class PlanStealthOrderSpanRequest:
+    """Transport-neutral, read-only deterministic span request."""
 
     span: Mapping[str, Any]
 
@@ -591,6 +606,19 @@ class ExecutionCore:
             self._stealth_queries.get_stealth_order_projection()
         )
 
+    def plan_stealth_order_span(
+        self,
+        request: PlanStealthOrderSpanRequest,
+    ) -> Dict[str, Any]:
+        """Plan one span without runtime admission or durable mutation."""
+
+        self._require_execution_product_id(request.span.get("product_id"))
+        return deepcopy(
+            self._stealth_queries.plan_stealth_order_span(
+                deepcopy(dict(request.span))
+            )
+        )
+
     def _run_originating(
         self,
         operation: Callable[[], T],
@@ -655,30 +683,31 @@ class ExecutionCore:
         request: CreateStealthOrderRequest,
     ) -> str:
         self._require_execution_product_id(request.product_id)
+        policies = validate_stealth_creation_policies(
+            reveal_condition=request.reveal_condition,
+            sizing_strategy=request.sizing_strategy,
+            anchor_repricing_policy=request.anchor_repricing_policy,
+        )
         return self._stealth_commands.create_stealth_order(
             stealth_order_id=request.client_order_id,
             product_id=request.product_id,
             side=request.side.value,
             total_size=request.total_size,
             limit_price=request.limit_price,
-            reveal_condition=deepcopy(dict(request.reveal_condition)),
+            reveal_condition=policies.reveal_condition,
             reveal_pricing_policy=(
                 request.reveal_pricing_policy.value
                 if request.reveal_pricing_policy is not None
                 else None
             ),
-            sizing_strategy=deepcopy(dict(request.sizing_strategy or {})),
+            sizing_strategy=policies.sizing_strategy,
             parent_order_id=request.parent_client_order_id,
             follow_up_reveal_direction=request.follow_up_reveal_direction.value,
             notes=request.notes,
             max_order_replacements=request.max_order_replacements,
             target_movement=request.target_movement,
             target_movement_type=request.target_movement_type.value,
-            anchor_repricing_policy=(
-                deepcopy(dict(request.anchor_repricing_policy))
-                if request.anchor_repricing_policy is not None
-                else None
-            ),
+            anchor_repricing_policy=policies.anchor_repricing_policy,
             enable_hotpoint_replication=request.enable_hotpoint_replication,
         )
 

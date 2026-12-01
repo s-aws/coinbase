@@ -30,6 +30,10 @@ from websockets.server import WebSocketServerProtocol
 
 # Use custom logging service
 from calculation.formatter import safe_bid_ask_spread
+from business.stealth_creation_policy import (
+    StealthCreationPolicyValidationError,
+)
+from business.stealth_order_span import StealthSpanValidationError
 from logging_service import get_logger
 from core.enums import (
     EngineState,
@@ -54,6 +58,7 @@ from core.execution_core import (
     ExecutionCore,
     ImportStealthOrdersRequest,
     MoveRevealedStealthOrderRequest,
+    PlanStealthOrderSpanRequest,
     RehideStealthOrderRequest,
     RepriceStealthOrderRequest,
     ShutdownRuntimeRequest,
@@ -1228,6 +1233,12 @@ async def _rpc_stealth_create_span(
         )
     except OperatorRpcError:
         raise
+    except StealthSpanValidationError as exc:
+        raise _rpc_application_error(
+            f"Invalid stealth order span: {exc}",
+            reason=OperatorErrorReason.INVALID_PARAMS,
+            data={"span_id": span_id, "retryable": False},
+        ) from exc
     except Exception as exc:
         logger.exception("Failed to create stealth order span")
         raise _rpc_application_error(
@@ -1264,6 +1275,34 @@ async def _rpc_stealth_create_span(
     )
 
 
+async def _rpc_stealth_plan_span(
+    transport: OperatorWebSocketTransport,
+    params: Dict[str, Any],
+) -> _RpcDispatchResult:
+    """Return the canonical span preview without runtime admission or writes."""
+
+    span_id = params.get("span_id")
+    try:
+        plan = transport.execution_core.plan_stealth_order_span(
+            PlanStealthOrderSpanRequest(span=params)
+        )
+    except (StealthSpanValidationError, ValueError) as exc:
+        raise _rpc_application_error(
+            f"Invalid stealth order span: {exc}",
+            reason=OperatorErrorReason.INVALID_PARAMS,
+            data={"span_id": span_id, "retryable": False},
+        ) from exc
+    except Exception as exc:
+        logger.exception("Failed to plan stealth order span")
+        raise _rpc_application_error(
+            f"Stealth order span planning failed: {exc}",
+            reason=OperatorErrorReason.OPERATION_FAILED,
+            code=OperatorRpcErrorCode.APPLICATION_FAILED,
+            data={"span_id": span_id, "retryable": False},
+        ) from exc
+    return _rpc_result({"span": plan})
+
+
 async def _rpc_stealth_create(
     transport: OperatorWebSocketTransport,
     params: Dict[str, Any],
@@ -1295,6 +1334,15 @@ async def _rpc_stealth_create(
         )
     except OperatorRpcError:
         raise
+    except StealthCreationPolicyValidationError as exc:
+        raise _rpc_application_error(
+            f"Invalid stealth order policy: {exc}",
+            reason=OperatorErrorReason.INVALID_PARAMS,
+            data={
+                "client_order_id": params.get("client_order_id"),
+                "retryable": False,
+            },
+        ) from exc
     except Exception as exc:
         logger.exception("Failed to create stealth order")
         raise _rpc_application_error(
@@ -1855,6 +1903,7 @@ _RPC_HANDLERS: Mapping[OperatorRpcMethod, _RpcHandler] = MappingProxyType({
     OperatorRpcMethod.STEALTH_EXPORT: _rpc_stealth_export,
     OperatorRpcMethod.STEALTH_IMPORT: _rpc_stealth_import,
     OperatorRpcMethod.STEALTH_CREATE: _rpc_stealth_create,
+    OperatorRpcMethod.STEALTH_PLAN_SPAN: _rpc_stealth_plan_span,
     OperatorRpcMethod.STEALTH_CREATE_SPAN: _rpc_stealth_create_span,
     OperatorRpcMethod.STEALTH_CANCEL: _rpc_stealth_cancel,
     OperatorRpcMethod.STEALTH_REHIDE: _rpc_stealth_rehide,

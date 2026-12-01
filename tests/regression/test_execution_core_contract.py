@@ -28,6 +28,7 @@ from core.execution_core import (
     ExecutionCore,
     ImportStealthOrdersRequest,
     MoveRevealedStealthOrderRequest,
+    PlanStealthOrderSpanRequest,
     RehideStealthOrderRequest,
     RepriceStealthOrderRequest,
     UpdatePriceConditionRequest,
@@ -942,6 +943,93 @@ def test_originating_order_rejects_public_source_alias() -> None:
 
     commands.create_stealth_order.assert_not_called()
     assert controller.total_inflight() == 0
+
+
+def test_span_planning_is_read_only_and_available_while_stopped() -> None:
+    commands = _command_port()
+    queries = Mock(name="stealth_queries")
+    queries.plan_stealth_order_span.return_value = {
+        "span_id": ROOT_CLIENT_ORDER_ID,
+        "orders": [{"client_order_id": SECOND_CLIENT_ORDER_ID}],
+    }
+    controller = RuntimeController()
+    execution_core = ExecutionCore(
+        runtime_controller=controller,
+        stealth_commands=commands,
+        stealth_queries=queries,
+        stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
+        execution_product_ids=("BTC-USD",),
+    )
+    request_span = {
+        "span_id": ROOT_CLIENT_ORDER_ID,
+        "product_id": "BTC-USD",
+    }
+
+    result = execution_core.plan_stealth_order_span(
+        PlanStealthOrderSpanRequest(span=request_span)
+    )
+    result["orders"][0]["client_order_id"] = "mutated"
+
+    queries.plan_stealth_order_span.assert_called_once_with(request_span)
+    assert (
+        queries.plan_stealth_order_span.return_value["orders"][0][
+            "client_order_id"
+        ]
+        == SECOND_CLIENT_ORDER_ID
+    )
+    commands.create_stealth_order_span.assert_not_called()
+    assert controller.total_inflight() == 0
+
+
+def test_single_creation_rejects_malformed_policy_before_command_port() -> None:
+    commands = _command_port()
+    _controller, execution_core = _running_execution_core(commands)
+    request = CreateStealthOrderRequest(
+        product_id="BTC-USD",
+        side=OrderSide.BUY,
+        total_size=1.0,
+        limit_price=100.0,
+        reveal_condition={"type": "mystery"},
+    )
+
+    with pytest.raises(ValueError, match="reveal_condition.type"):
+        execution_core.create_stealth_order(request)
+
+    commands.create_stealth_order.assert_not_called()
+
+
+def test_single_creation_passes_canonical_detached_policies() -> None:
+    commands = _command_port()
+    _controller, execution_core = _running_execution_core(commands)
+    reveal = {"type": "TIME_DELAY", "delay_seconds": "0"}
+    sizing = {"type": "FIXED"}
+    anchor = {"enabled": False}
+
+    result = execution_core.create_stealth_order(
+        CreateStealthOrderRequest(
+            client_order_id=ROOT_CLIENT_ORDER_ID,
+            product_id="BTC-USD",
+            side=OrderSide.BUY,
+            total_size=1.0,
+            limit_price=100.0,
+            reveal_condition=reveal,
+            sizing_strategy=sizing,
+            anchor_repricing_policy=anchor,
+        )
+    )
+    reveal["delay_seconds"] = 10
+    sizing["type"] = "adaptive"
+    anchor["enabled"] = True
+
+    assert result.value == ROOT_CLIENT_ORDER_ID
+    call = commands.create_stealth_order.call_args.kwargs
+    assert call["reveal_condition"] == {
+        "type": "time_delay",
+        "delay_seconds": 0,
+        "jitter_seconds": 0,
+    }
+    assert call["sizing_strategy"] == {"type": "fixed"}
+    assert call["anchor_repricing_policy"] == {"enabled": False}
 
 
 def _maintenance_command_cases():

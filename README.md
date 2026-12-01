@@ -254,8 +254,10 @@ console:
 xdg-open http://localhost:8765/
 ```
 
-The Stage 3 console is read-only. Use the retained stealth-manager page when a
-paused engine must be resumed or another mutation is required.
+The Stage 4 console can inspect a paused engine, but its creation composer is
+enabled only while the runtime is exactly `RUNNING` and admitting new work.
+Use the retained stealth-manager page to resume a paused engine or perform a
+mutation other than reviewed single-order/span creation.
 
 Startup and periodic reconciliation are mandatory. There is no supported
 environment bypass: unresolved owned terminal, rearm, retry, effect, or
@@ -264,11 +266,11 @@ quarantine work prevents strategy activation instead of being skipped.
 ### 5. Connect an operator UI
 
 With the configuration above, the engine exposes its unauthenticated JSON-RPC
-operator protocol at `ws://localhost:8765` and the built Stage 3 read-only
-console at `http://localhost:8765/`. The console shows runtime, lifecycle,
-market, strategy-family, and execution evidence but intentionally exposes no
-trading controls. The two legacy pages remain the supported mutation workflow
-UIs until Stages 4-6 are completed and cut over. `main` reads
+operator protocol at `ws://localhost:8765` and the built Stage 4 console at
+`http://localhost:8765/`. The console shows runtime, lifecycle, market,
+strategy-family, and execution evidence and provides a review-bound composer
+for new single stealth orders and deterministic spans. The two legacy pages
+remain supported for workflows not yet migrated. `main` reads
 `DASHBOARD_SERVER_HOST`, falling
 back to `HOSTNAME`, then `localhost`; `DASHBOARD_SERVER_PORT` defaults to
 `8765`. Settings are read when `main()` starts and are passed explicitly to the
@@ -287,7 +289,7 @@ port, or configure a proxy for the page's expected endpoint. A wildcard bind
 such as `0.0.0.0` is not a client destination. The server provides plain `ws`,
 so pages choosing `wss` under HTTPS need TLS termination in front of it.
 
-#### Use the Stage 3 console
+#### Use the Stage 4 console
 
 When running from a source checkout, build and verify the production assets
 before starting `python -m main`:
@@ -308,7 +310,7 @@ are transitional. **Stale**, **Error**, or **Offline** means the console does
 not currently have fresh authority. A red protocol alert indicates a malformed
 or unsupported server message and should be investigated rather than ignored.
 
-Use the two console views as follows:
+Use the three console views as follows:
 
 - **Overview** shows the engine lifecycle and admission state, total and
   categorized in-flight work, lifecycle-delivery health, current market
@@ -321,6 +323,39 @@ Use the two console views as follows:
   execution timeline. A terminal root remains visible when it contains an
   active child; a child whose parent projection is unavailable is surfaced at
   the top level with an explanatory tooltip.
+- **Compose** builds a new single logical order or deterministic order span.
+  Select the product, side, size, requested price(s), price/time-delay/spread
+  reveal condition, sizing, pricing/follow-up/target/replacement behavior,
+  optional anchor-repricing guardrails, Hotpoint replication, and notes. Single
+  orders support fixed or tranche sizing; spans intentionally use fixed sizing
+  because the server allocates every rung. Cumulative-volume, product-ratio,
+  composite, and adaptive policies remain typed API capabilities but are not
+  exposed in this UI yet.
+
+**Review request** is a safety boundary. It generates the UUID identity and
+freezes the exact request. A span is also sent to the read-only
+`v1.stealth.plan_span` query, which returns the canonical normalized rung
+prices, sizes, parent links, reveal conditions, anchor policies, and derived
+`client_order_id` values shown in the review table. Editing any field
+invalidates that review. Single-order review labels values as requested because
+final product-grid normalization happens at the server creation boundary.
+
+The final submit control is enabled only when the WebSocket is **Live**, the
+engine is `RUNNING`, admission is open, and an immutable review exists. The
+console distinguishes these outcomes:
+
+- **Submission confirmed** — a correlated success response was validated.
+- **Request not sent** — the socket rejected the request before accepting any
+  bytes; the exact reviewed request may be retried after the gate recovers.
+- **Server rejected the request** — a correlated JSON-RPC error is definitive;
+  edit the draft before submitting again.
+- **Span partially created** — prior rungs remain durable. **Resume same span**
+  explicitly resends the same frozen payload and `span_id`; it never generates
+  replacement identities.
+- **Outcome unknown** — a sent command timed out, lost its connection, or
+  returned an unusable success envelope. The console does not offer a retry.
+  Inspect **Strategies** using the reviewed identities before taking any
+  further action.
 
 Logical strategy and placement tracking uses `client_order_id`. The separately
 labeled exchange order ID is venue evidence only and must not be used to infer
@@ -328,11 +363,10 @@ logical ownership. Market rows, navigation rows, logs, and execution evidence
 are deliberately bounded browser projections, not substitutes for durable
 audit history.
 
-The Stage 3 console contains no Resume, create, span, cancel, Rehide, reprice,
+The Stage 4 console contains no runtime Resume, cancel, Rehide, manual reprice,
 move, import/export, cleanup, or shutdown controls. Filtering, searching, and
-selecting rows are browser-local and send no mutation. Use the legacy pages
-below for those supported workflows until later console stages are implemented
-and cut over.
+selecting rows are browser-local and send no mutation. Use the legacy manager
+for those supported workflows until later console stages are implemented.
 
 If the page does not reach **Live**, first verify the listener and built assets:
 
@@ -344,15 +378,17 @@ Then check the engine terminal for bootstrap or listener errors. For a custom
 host, port, HTTPS proxy, or TLS terminator, use the same reachable origin in
 the browser; never use a wildcard bind address such as `0.0.0.0` as the URL.
 
-For a mutation workflow, open one of the local HTML files directly:
+For a mutation not covered by **Compose**, open one of the local HTML files
+directly:
 
 - `ui_stealth_orders_manager.html` — create/manage stealth orders and display
   authoritative engine state. Its **Resume Engine** button is enabled only
   while connected and exactly `PAUSED`, and requires confirmation.
 - `ui_order_span_builder.html` — create a ladder/span of stealth orders with a
   single declarative server-planned request and a configurable price-hold
-  duration, including zero seconds. Open it only after the engine reports
-  `RUNNING`.
+  duration, including zero seconds. It remains a compatibility workflow; new
+  unified-console work should use **Compose**. Open it only after the engine
+  reports `RUNNING`.
 
 Both pages first call `v1.session.bootstrap`; mutation requests remain disabled
 until that response supplies runtime state, products, capabilities, and the
@@ -471,7 +507,7 @@ and verifies terminal cleanup without retained per-order state.
 | `dashboard_server.py` | Instance-owned embedded HTTP/WebSocket operator listener, JSON-RPC dispatch, bounded fanout, and state-notification adapter composed by `main.py` |
 | `order.py` | Legacy Python compatibility adapter; originating spans route through the shared `ExecutionCore` |
 | `operator_api/` | Strict JSON-RPC framing, verified production static delivery, and complete method-param/result and notification schemas |
-| `operator_console/` | Stage 3 TypeScript/Vite read-only operator console, bounded projection state, and schema-derived client contracts |
+| `operator_console/` | Stage 4 TypeScript/Vite operator console, bounded projection state, review-bound single/span creation, and schema-derived client contracts |
 
 Deeper architecture, configuration, and message-contract references are
 indexed by [ai-context.md](ai-context.md). Current code, schema, configuration,

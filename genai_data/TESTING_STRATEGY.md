@@ -107,7 +107,7 @@ Examples include:
   (`tests/regression/test_user_channel_patch_dispatch.py`)
 - strict operator JSON-RPC framing; complete param/result/notification
   schema inventories; fixed-enum/dispatch parity; representative nonempty
-  results for all 18 methods; missing/extra/wrong-type/invalid-format producer
+  results for all 20 methods; missing/extra/wrong-type/invalid-format producer
   failures; post-handler error-before-projection ordering and independent
   projection-failure isolation; span/cancel discriminants; one-response
   correlation; response-first bootstrap notification gating, catch-up, failure
@@ -225,6 +225,9 @@ the complete Vitest suite. Stage 3 client tests freeze bootstrap notification
 gating, response correlation, visible malformed/unknown variants, reconnect
 without replay, bounded projection state, flat strategy-family navigation,
 orphan visibility, and the `client_order_id` versus exchange-evidence boundary.
+Stage 4 tests add strict shared policy validation, canonical span-plan contract
+coverage, immutable review snapshots, exact-payload partial resume, transport
+outcome classification, admission gating, and rendered composer interactions.
 `tests/regression/test_deployment_automation.py` pins the frontend entrypoint,
 excluded destructive/resume/push behavior, and stable `PAUSED` health contract;
 `tests/regression/test_operator_static_assets.py` pins production-build and

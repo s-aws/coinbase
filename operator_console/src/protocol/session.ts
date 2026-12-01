@@ -1,9 +1,14 @@
 import type {
+  CreateOrderParams,
+  CreateSpanParams,
   RuntimeNotificationParams,
   RuntimeStatusResult,
   SessionBootstrapResult,
   SpreadNotificationParams,
+  StealthCreateResult,
+  StealthCreateSpanResult,
   StealthOrdersProjection,
+  StealthPlanSpanResult,
   TickerNotificationParams,
 } from "./generated/operator-api";
 import type {
@@ -16,6 +21,9 @@ import type {
 export const OPERATOR_METHODS = {
   bootstrap: "v1.session.bootstrap",
   runtimeStatus: "v1.runtime.status",
+  createStealthOrder: "v1.stealth.create",
+  planStealthSpan: "v1.stealth.plan_span",
+  createStealthSpan: "v1.stealth.create_span",
 } as const satisfies Readonly<Record<string, OperatorMethod>>;
 
 export const OPERATOR_NOTIFICATIONS = {
@@ -104,6 +112,7 @@ interface PendingRequest {
   readonly resolve: (result: unknown) => void;
   readonly reject: (error: Error) => void;
   readonly timeout: SessionTimer;
+  sent: boolean;
 }
 
 interface RpcErrorShape {
@@ -161,6 +170,10 @@ function isRpcError(value: unknown): value is RpcErrorShape {
   );
 }
 
+function isIndeterminateRpcError(error: RpcErrorShape): boolean {
+  return isRecord(error.data) && error.data.reason === "indeterminate";
+}
+
 function isBootstrapResult(value: unknown): value is SessionBootstrapResult {
   return (
     isRecord(value) &&
@@ -185,6 +198,78 @@ function isRuntimeStatusResult(value: unknown): value is RuntimeStatusResult {
     typeof value.total_inflight === "number" &&
     isRecord(value.lifecycle_delivery) &&
     typeof value.timestamp === "string"
+  );
+}
+
+function isStealthCreateResult(value: unknown): value is StealthCreateResult {
+  return (
+    isRecord(value) &&
+    value.outcome === "succeeded" &&
+    typeof value.client_order_id === "string" &&
+    (value.order === null || isRecord(value.order))
+  );
+}
+
+function isStealthPlanSpanResult(
+  value: unknown,
+): value is StealthPlanSpanResult {
+  if (!isRecord(value) || value.outcome !== "succeeded" || !isRecord(value.span)) {
+    return false;
+  }
+  const span = value.span;
+  return (
+    typeof span.span_id === "string" &&
+    typeof span.creation_mode === "string" &&
+    typeof span.size_distribution === "string" &&
+    typeof span.requested_count === "number" &&
+    typeof span.requested_total_size === "number" &&
+    typeof span.effective_total_size === "number" &&
+    Array.isArray(span.orders) &&
+    span.orders.length > 0 &&
+    span.orders.every(
+      (order) =>
+        isRecord(order) &&
+        typeof order.index === "number" &&
+        typeof order.client_order_id === "string" &&
+        typeof order.product_id === "string" &&
+        typeof order.side === "string" &&
+        typeof order.size === "number" &&
+        typeof order.price === "number" &&
+        isRecord(order.reveal_condition) &&
+        isRecord(order.anchor_repricing_policy),
+    )
+  );
+}
+
+function isStealthCreateSpanResult(
+  value: unknown,
+): value is StealthCreateSpanResult {
+  if (
+    !isRecord(value) ||
+    (value.outcome !== "succeeded" && value.outcome !== "partial") ||
+    !isRecord(value.span)
+  ) {
+    return false;
+  }
+  const span = value.span;
+  const statusMatchesOutcome =
+    (value.outcome === "succeeded" && span.status === "success") ||
+    (value.outcome === "partial" && span.status === "partial");
+  return (
+    statusMatchesOutcome &&
+    typeof span.span_id === "string" &&
+    typeof span.requested_count === "number" &&
+    typeof span.created_count === "number" &&
+    typeof span.existing_count === "number" &&
+    typeof span.failed_count === "number" &&
+    Array.isArray(span.orders)
+  );
+}
+
+function isMutationMethod(method: OperatorMethod): boolean {
+  return (
+    method === OPERATOR_METHODS.createStealthOrder ||
+    method === OPERATOR_METHODS.createStealthSpan
   );
 }
 
@@ -260,6 +345,26 @@ export class OperatorRpcError extends Error {
   }
 }
 
+export class OperatorRequestNotSentError extends Error {
+  public readonly method: OperatorMethod;
+
+  public constructor(method: OperatorMethod, detail: string) {
+    super(`${method} was not sent: ${detail}`);
+    this.name = "OperatorRequestNotSentError";
+    this.method = method;
+  }
+}
+
+export class OperatorOutcomeUnknownError extends Error {
+  public readonly method: OperatorMethod;
+
+  public constructor(method: OperatorMethod, detail: string) {
+    super(`${method} may have reached the server, but its outcome is unknown: ${detail}`);
+    this.name = "OperatorOutcomeUnknownError";
+    this.method = method;
+  }
+}
+
 export function buildOperatorWebSocketUrl(location: {
   readonly protocol: string;
   readonly host: string;
@@ -317,7 +422,7 @@ export class OperatorSession {
     this.#bootstrapped = false;
     this.#cancelReconnect();
     this.#cancelHealthPoll();
-    this.#rejectPending(new Error("Operator session stopped"));
+    this.#rejectPending("Operator session stopped");
     const socket = this.#socket;
     this.#socket = null;
     socket?.close(1000, "Console closed");
@@ -397,11 +502,9 @@ export class OperatorSession {
       this.#bootstrapped = false;
       this.#cancelHealthPoll();
       this.#rejectPending(
-        new Error(
-          `Operator socket closed (${event.code})${
-            event.reason === "" ? "" : `: ${event.reason}`
-          }`,
-        ),
+        `Operator socket closed (${event.code})${
+          event.reason === "" ? "" : `: ${event.reason}`
+        }`,
       );
       if (!this.#stopped) {
         this.#scheduleReconnect(
@@ -533,16 +636,71 @@ export class OperatorSession {
     return !this.#stopped && this.#bootstrapped;
   }
 
+  public async planStealthSpan(
+    params: CreateSpanParams,
+  ): Promise<StealthPlanSpanResult> {
+    const result = await this.#request(OPERATOR_METHODS.planStealthSpan, params);
+    if (!isStealthPlanSpanResult(result)) {
+      const issue = "Span planning response violated its protocol contract";
+      this.#protocolIssue(issue);
+      throw new Error(issue);
+    }
+    return result;
+  }
+
+  public async createStealthOrder(
+    params: CreateOrderParams,
+  ): Promise<StealthCreateResult> {
+    const result = await this.#request(
+      OPERATOR_METHODS.createStealthOrder,
+      params,
+    );
+    if (!isStealthCreateResult(result)) {
+      const issue = "Single-order creation response violated its protocol contract";
+      this.#protocolIssue(issue);
+      throw new OperatorOutcomeUnknownError(
+        OPERATOR_METHODS.createStealthOrder,
+        issue,
+      );
+    }
+    return result;
+  }
+
+  public async createStealthSpan(
+    params: CreateSpanParams,
+  ): Promise<StealthCreateSpanResult> {
+    const result = await this.#request(
+      OPERATOR_METHODS.createStealthSpan,
+      params,
+    );
+    if (!isStealthCreateSpanResult(result)) {
+      const issue = "Span creation response violated its protocol contract";
+      this.#protocolIssue(issue);
+      throw new OperatorOutcomeUnknownError(
+        OPERATOR_METHODS.createStealthSpan,
+        issue,
+      );
+    }
+    return result;
+  }
+
   #request<Method extends OperatorMethod>(
     method: Method,
     params: ParamsFor<Method>,
   ): Promise<ResultFor<Method>> {
     const socket = this.#socket;
     if (socket?.readyState !== SOCKET_OPEN) {
-      return Promise.reject(new Error("Operator socket is not open"));
+      return Promise.reject(
+        new OperatorRequestNotSentError(method, "operator socket is not open"),
+      );
     }
     if (method !== OPERATOR_METHODS.bootstrap && !this.#bootstrapped) {
-      return Promise.reject(new Error("Operator session is not bootstrapped"));
+      return Promise.reject(
+        new OperatorRequestNotSentError(
+          method,
+          "operator session is not bootstrapped",
+        ),
+      );
     }
 
     const id = this.#requestIdFactory();
@@ -553,7 +711,9 @@ export class OperatorSession {
           return;
         }
         this.#pending.delete(id);
-        pending.reject(new Error(`${pending.method} timed out`));
+        pending.reject(
+          this.#pendingTransportError(pending, `${pending.method} timed out`),
+        );
       }, this.#requestTimeoutMilliseconds);
       this.#pending.set(id, {
         method,
@@ -562,17 +722,23 @@ export class OperatorSession {
         },
         reject,
         timeout,
+        sent: false,
       });
 
       try {
         socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+        const pending = this.#pending.get(id);
+        if (pending !== undefined) {
+          pending.sent = true;
+        }
       } catch (error) {
         this.#clock.clearTimeout(timeout);
         this.#pending.delete(id);
         reject(
-          error instanceof Error
-            ? error
-            : new Error(`Failed to send ${method}`),
+          new OperatorRequestNotSentError(
+            method,
+            error instanceof Error ? error.message : "socket send failed",
+          ),
         );
       }
     });
@@ -621,14 +787,22 @@ export class OperatorSession {
     const hasResult = "result" in message;
     const hasError = "error" in message;
     if (hasResult === hasError) {
-      this.#protocolIssue("Operator response must contain result or error");
+      this.#rejectMalformedResponse(
+        message.id,
+        pending,
+        "Operator response must contain result or error",
+      );
       return;
     }
     const allowedKeys = hasResult
       ? new Set(["jsonrpc", "id", "result"])
       : new Set(["jsonrpc", "id", "error"]);
     if (!hasOnlyKeys(message, allowedKeys)) {
-      this.#protocolIssue("Operator response contains unknown fields");
+      this.#rejectMalformedResponse(
+        message.id,
+        pending,
+        "Operator response contains unknown fields",
+      );
       return;
     }
 
@@ -636,8 +810,15 @@ export class OperatorSession {
     this.#clock.clearTimeout(pending.timeout);
     if (hasError) {
       if (!isRpcError(message.error)) {
-        pending.reject(new Error("Operator error response is malformed"));
-        this.#protocolIssue("Operator error response is malformed");
+        const issue = "Operator error response is malformed";
+        pending.reject(this.#pendingTransportError(pending, issue));
+        this.#protocolIssue(issue);
+        return;
+      }
+      if (isMutationMethod(pending.method) && isIndeterminateRpcError(message.error)) {
+        pending.reject(
+          new OperatorOutcomeUnknownError(pending.method, message.error.message),
+        );
         return;
       }
       pending.reject(new OperatorRpcError(message.error));
@@ -702,10 +883,31 @@ export class OperatorSession {
     this.#callbacks.onProtocolIssue(issue);
   }
 
-  #rejectPending(error: Error): void {
+  #rejectMalformedResponse(
+    id: string,
+    pending: PendingRequest,
+    issue: string,
+  ): void {
+    this.#pending.delete(id);
+    this.#clock.clearTimeout(pending.timeout);
+    pending.reject(this.#pendingTransportError(pending, issue));
+    this.#protocolIssue(issue);
+  }
+
+  #pendingTransportError(pending: PendingRequest, detail: string): Error {
+    if (!pending.sent) {
+      return new OperatorRequestNotSentError(pending.method, detail);
+    }
+    if (isMutationMethod(pending.method)) {
+      return new OperatorOutcomeUnknownError(pending.method, detail);
+    }
+    return new Error(detail);
+  }
+
+  #rejectPending(detail: string): void {
     for (const pending of this.#pending.values()) {
       this.#clock.clearTimeout(pending.timeout);
-      pending.reject(error);
+      pending.reject(this.#pendingTransportError(pending, detail));
     }
     this.#pending.clear();
   }

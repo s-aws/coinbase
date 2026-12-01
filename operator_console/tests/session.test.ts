@@ -1,14 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  CreateOrderParams,
+  CreateSpanParams,
   RuntimeNotificationParams,
   RuntimeStatusResult,
   SpreadNotificationParams,
+  StealthPlanSpanResult,
   StealthOrdersProjection,
   TickerNotificationParams,
 } from "../src/protocol/generated/operator-api";
 import {
   buildOperatorWebSocketUrl,
+  OperatorOutcomeUnknownError,
+  OperatorRequestNotSentError,
+  OperatorRpcError,
   OperatorSession,
   type OperatorSocket,
   type SessionCallbacks,
@@ -34,8 +40,12 @@ class FakeSocket implements OperatorSocket {
     readonly code: number | undefined;
     readonly reason: string | undefined;
   }[] = [];
+  public sendError: Error | null = null;
 
   public send(data: string): void {
+    if (this.sendError !== null) {
+      throw this.sendError;
+    }
     this.sent.push(data);
   }
 
@@ -58,6 +68,94 @@ class FakeSocket implements OperatorSocket {
     this.readyState = 3;
     this.onclose?.({ code, reason });
   }
+}
+
+const SPAN_ID = "10000000-0000-4000-8000-000000000001";
+const CLIENT_ORDER_ID = "20000000-0000-4000-8000-000000000001";
+
+function makeSpanParams(): CreateSpanParams {
+  return {
+    span_id: SPAN_ID,
+    product_id: "BTC-USD",
+    side: "BUY",
+    total_size: 0.02,
+    start_price: 90_000,
+    price_step: 100,
+    order_count: 2,
+    size_distribution: "equal",
+    creation_mode: "independent_parents",
+    reveal_condition: {
+      type: "price",
+      price_threshold: 90_000,
+      direction: "below",
+    },
+    reveal_pricing_policy: "configured_limit",
+    sizing_strategy: { type: "fixed" },
+    anchor_repricing_policy: { enabled: false },
+  };
+}
+
+function makeCreateOrderParams(): CreateOrderParams {
+  return {
+    client_order_id: CLIENT_ORDER_ID,
+    product_id: "BTC-USD",
+    side: "BUY",
+    total_size: 0.01,
+    limit_price: 90_000,
+    reveal_condition: {
+      type: "price",
+      price_threshold: 90_000,
+      direction: "below",
+    },
+    sizing_strategy: { type: "fixed" },
+    anchor_repricing_policy: { enabled: false },
+  };
+}
+
+function makePlanResult(): StealthPlanSpanResult {
+  return {
+    outcome: "succeeded",
+    span: {
+      span_id: SPAN_ID,
+      creation_mode: "independent_parents",
+      size_distribution: "equal",
+      requested_count: 2,
+      requested_total_size: 0.02,
+      effective_total_size: 0.02,
+      orders: [
+        {
+          index: 0,
+          client_order_id: "30000000-0000-4000-8000-000000000001",
+          parent_order_id: null,
+          product_id: "BTC-USD",
+          side: "BUY",
+          size: 0.01,
+          price: 90_000,
+          reveal_condition: {
+            type: "price",
+            price_threshold: 90_000,
+            direction: "below",
+          },
+          anchor_repricing_policy: { enabled: false },
+        },
+        {
+          index: 1,
+          client_order_id: "30000000-0000-4000-8000-000000000002",
+          parent_order_id: null,
+          product_id: "BTC-USD",
+          side: "BUY",
+          size: 0.01,
+          price: 89_900,
+          reveal_condition: {
+            type: "price",
+            price_threshold: 89_900,
+            direction: "below",
+          },
+          anchor_repricing_policy: { enabled: false },
+        },
+      ],
+    },
+  };
 }
 
 interface CallbackRecords {
@@ -148,6 +246,20 @@ function requestId(socket: FakeSocket, index = 0): string {
 async function flushPromises(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
+}
+
+async function bootstrapSession(
+  session: OperatorSession,
+  socket: FakeSocket,
+): Promise<void> {
+  session.start();
+  socket.open();
+  socket.emit({
+    jsonrpc: "2.0",
+    id: requestId(socket),
+    result: makeBootstrap(),
+  });
+  await flushPromises();
 }
 
 afterEach(() => {
@@ -288,6 +400,181 @@ describe("operator session", () => {
       "Ticker notification is malformed",
       "Unsupported operator notification v2.future.notification",
     ]);
+    session.stop();
+  });
+
+  it("classifies commands that cannot be sent", async () => {
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      socketFactory: () => socket,
+    });
+
+    await expect(
+      session.createStealthOrder(makeCreateOrderParams()),
+    ).rejects.toBeInstanceOf(OperatorRequestNotSentError);
+
+    await bootstrapSession(session, socket);
+    socket.sendError = new Error("write refused");
+    await expect(
+      session.createStealthOrder(makeCreateOrderParams()),
+    ).rejects.toMatchObject({
+      name: "OperatorRequestNotSentError",
+      method: "v1.stealth.create",
+    });
+    session.stop();
+  });
+
+  it("dispatches typed span planning without mutating session state", async () => {
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const pending = session.planStealthSpan(makeSpanParams());
+    expect(parseMessage(socket.sent[1] ?? "")).toMatchObject({
+      method: "v1.stealth.plan_span",
+      params: makeSpanParams(),
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 1),
+      result: makePlanResult(),
+    });
+
+    await expect(pending).resolves.toEqual(makePlanResult());
+    session.stop();
+  });
+
+  it("treats a correlated server rejection as definitive", async () => {
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const pending = session.createStealthOrder(makeCreateOrderParams());
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 1),
+      error: {
+        code: -32602,
+        message: "invalid reveal condition",
+        data: { reason: "invalid_params" },
+      },
+    });
+
+    await expect(pending).rejects.toBeInstanceOf(OperatorRpcError);
+    await expect(pending).rejects.toMatchObject({
+      code: -32602,
+      message: "invalid reveal condition",
+    });
+    session.stop();
+  });
+
+  it("treats a correlated indeterminate mutation error as outcome unknown", async () => {
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const pending = session.createStealthOrder(makeCreateOrderParams());
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 1),
+      error: {
+        code: -32004,
+        message: "result delivery could not be established",
+        data: { reason: "indeterminate", retryable: false },
+      },
+    });
+
+    await expect(pending).rejects.toBeInstanceOf(OperatorOutcomeUnknownError);
+    session.stop();
+  });
+
+  it("classifies a sent mutation timeout as outcome unknown", async () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      requestTimeoutMilliseconds: 100,
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const pending = session.createStealthOrder(makeCreateOrderParams());
+    const expectation = expect(pending).rejects.toBeInstanceOf(
+      OperatorOutcomeUnknownError,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await expectation;
+    session.stop();
+  });
+
+  it("never replays an outcome-unknown mutation after reconnect", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      socketFactory: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    session.start();
+    const first = sockets[0];
+    if (first === undefined) {
+      throw new Error("Expected the first socket");
+    }
+    first.open();
+    first.emit({
+      jsonrpc: "2.0",
+      id: requestId(first),
+      result: makeBootstrap(),
+    });
+    await flushPromises();
+
+    const pending = session.createStealthSpan(makeSpanParams());
+    const expectation = expect(pending).rejects.toBeInstanceOf(
+      OperatorOutcomeUnknownError,
+    );
+    first.serverClose(1006, "transport lost");
+    await expectation;
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const second = sockets[1];
+    if (second === undefined) {
+      throw new Error("Expected a replacement socket");
+    }
+    second.open();
+    expect(second.sent).toHaveLength(1);
+    expect(parseMessage(second.sent[0] ?? "").method).toBe(
+      "v1.session.bootstrap",
+    );
     session.stop();
   });
 

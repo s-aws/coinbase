@@ -17,6 +17,10 @@ import uuid
 
 from calculation.price_validation import normalize_price_for_product
 from calculation.size_validation import validate_and_quantize_size
+from business.stealth_creation_policy import (
+    StealthCreationPolicyValidationError,
+    validate_stealth_creation_policies,
+)
 from core.enums import (
     Direction,
     FollowUpRevealDirection,
@@ -256,61 +260,6 @@ def _allocate_sizes(
     return tuple(effective_sizes), effective_total
 
 
-def _validate_reveal_condition(raw: Any) -> Dict[str, Any]:
-    if not isinstance(raw, Mapping):
-        raise StealthSpanValidationError("reveal_condition must be an object")
-    condition = deepcopy(dict(raw))
-    condition_type = _enum_value(
-        RevealConditionType,
-        condition.get("type"),
-        "reveal_condition.type",
-    )
-    condition["type"] = condition_type.value
-
-    if condition_type == RevealConditionType.PRICE_THRESHOLD:
-        threshold = _finite_decimal(
-            condition.get("price_threshold"),
-            "reveal_condition.price_threshold",
-        )
-        if threshold <= 0:
-            raise StealthSpanValidationError(
-                "reveal_condition.price_threshold must be greater than 0"
-            )
-        direction = _enum_value(
-            Direction,
-            condition.get("direction"),
-            "reveal_condition.direction",
-        )
-        condition["price_threshold"] = float(threshold)
-        condition["direction"] = direction.value
-        hold = _nonnegative_int(
-            condition.get("hold_duration_seconds", 0),
-            "reveal_condition.hold_duration_seconds",
-        )
-        condition["hold_duration_seconds"] = hold
-    elif condition_type == RevealConditionType.TIME_DELAY:
-        condition["delay_seconds"] = _nonnegative_int(
-            condition.get("delay_seconds", 0),
-            "reveal_condition.delay_seconds",
-        )
-        condition["jitter_seconds"] = _nonnegative_int(
-            condition.get("jitter_seconds", 0),
-            "reveal_condition.jitter_seconds",
-        )
-    elif condition_type == RevealConditionType.SPREAD:
-        max_spread = _finite_decimal(
-            condition.get("max_spread"),
-            "reveal_condition.max_spread",
-        )
-        if max_spread <= 0:
-            raise StealthSpanValidationError(
-                "reveal_condition.max_spread must be greater than 0"
-            )
-        condition["max_spread"] = float(max_spread)
-
-    return condition
-
-
 def _materialize_anchor_policy(
     raw: Any,
     *,
@@ -318,12 +267,6 @@ def _materialize_anchor_policy(
     price_step: Decimal,
     start_price: Decimal,
 ) -> Dict[str, Any]:
-    try:
-        RepricingPolicy.validate_storage_input(raw)
-    except ValueError as exc:
-        raise StealthSpanValidationError(
-            f"invalid anchor_repricing_policy: {exc}"
-        ) from exc
     policy = RepricingPolicy.from_dict(dict(raw) if isinstance(raw, Mapping) else None)
     if not policy.enabled or policy.target_distance <= 0:
         return {"enabled": False}
@@ -422,7 +365,15 @@ def plan_stealth_order_span(
         product_metadata=product_metadata,
     )
 
-    base_condition = _validate_reveal_condition(raw.get("reveal_condition"))
+    try:
+        creation_policies = validate_stealth_creation_policies(
+            reveal_condition=raw.get("reveal_condition"),
+            sizing_strategy=raw.get("sizing_strategy"),
+            anchor_repricing_policy=raw.get("anchor_repricing_policy"),
+        )
+    except StealthCreationPolicyValidationError as exc:
+        raise StealthSpanValidationError(str(exc)) from exc
+    base_condition = creation_policies.reveal_condition
     try:
         reveal_pricing_policy = RevealPricingPolicy(
             str(raw.get("reveal_pricing_policy") or RevealPricingPolicy.CONFIGURED_LIMIT.value)
@@ -457,10 +408,8 @@ def plan_stealth_order_span(
         raw.get("max_order_replacements", 0),
         "max_order_replacements",
     )
-    sizing_strategy_raw = raw.get("sizing_strategy") or {"type": "fixed"}
-    if not isinstance(sizing_strategy_raw, Mapping):
-        raise StealthSpanValidationError("sizing_strategy must be an object")
-    sizing_strategy = deepcopy(dict(sizing_strategy_raw))
+    sizing_strategy = creation_policies.sizing_strategy
+    anchor_repricing_policy = creation_policies.anchor_repricing_policy
     notes = str(raw.get("notes") or "").strip()
     root_id = str(uuid.uuid5(span_uuid, "rung:0"))
     orders = []
@@ -531,7 +480,7 @@ def plan_stealth_order_span(
                 target_movement=float(target_movement),
                 target_movement_type=target_movement_type.value,
                 anchor_repricing_policy=_materialize_anchor_policy(
-                    raw.get("anchor_repricing_policy"),
+                    anchor_repricing_policy,
                     index=index,
                     price_step=price_step,
                     start_price=start_price,
