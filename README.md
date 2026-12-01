@@ -247,12 +247,15 @@ Expected state progression is:
    explicit false `ENGINE_START_PAUSED` value.
 3. `RUNNING` only after an operator resumes the engine.
 
-Wait for `Trading engine startup complete (PAUSED)` before opening a supported
-operator page:
+Wait for `Trading engine startup complete (PAUSED)` before opening the unified
+console:
 
 ```bash
-xdg-open ./ui_stealth_orders_manager.html
+xdg-open http://localhost:8765/
 ```
+
+The Stage 3 console is read-only. Use the retained stealth-manager page when a
+paused engine must be resumed or another mutation is required.
 
 Startup and periodic reconciliation are mandatory. There is no supported
 environment bypass: unresolved owned terminal, rearm, retry, effect, or
@@ -284,8 +287,64 @@ port, or configure a proxy for the page's expected endpoint. A wildcard bind
 such as `0.0.0.0` is not a client destination. The server provides plain `ws`,
 so pages choosing `wss` under HTTPS need TLS termination in front of it.
 
-Open `http://localhost:8765/` for the unified read-only console. Open one of
-the local HTML files directly when a mutation workflow is required:
+#### Use the Stage 3 console
+
+When running from a source checkout, build and verify the production assets
+before starting `python -m main`:
+
+```bash
+./scripts/operator_console.sh validate
+```
+
+The supported deployment launcher already performs this step. Do not open
+`operator_console/index.html` directly; open the console from the running
+operator listener at `http://<reachable-host>:<port>/`. With the default local
+configuration, use `http://localhost:8765/`. The page opens its WebSocket on
+that same origin and automatically requests the authoritative bootstrap.
+
+Confirm that the header connection badge reaches **Live** before relying on
+the displayed state. **Connecting**, **Bootstrapping**, and **Reconnecting**
+are transitional. **Stale**, **Error**, or **Offline** means the console does
+not currently have fresh authority. A red protocol alert indicates a malformed
+or unsupported server message and should be investigated rather than ignored.
+
+Use the two console views as follows:
+
+- **Overview** shows the engine lifecycle and admission state, total and
+  categorized in-flight work, lifecycle-delivery health, current market
+  observations, active-strategy and position counts, and the recent bounded
+  operator log.
+- **Strategies** defaults to active strategy families. Select **All** to include
+  settled families, or search by client order ID, parent client order ID,
+  product, side, or status. Select a root or child to inspect quantities,
+  reveal condition, family members, active placement identity, and the bounded
+  execution timeline. A terminal root remains visible when it contains an
+  active child; a child whose parent projection is unavailable is surfaced at
+  the top level with an explanatory tooltip.
+
+Logical strategy and placement tracking uses `client_order_id`. The separately
+labeled exchange order ID is venue evidence only and must not be used to infer
+logical ownership. Market rows, navigation rows, logs, and execution evidence
+are deliberately bounded browser projections, not substitutes for durable
+audit history.
+
+The Stage 3 console contains no Resume, create, span, cancel, Rehide, reprice,
+move, import/export, cleanup, or shutdown controls. Filtering, searching, and
+selecting rows are browser-local and send no mutation. Use the legacy pages
+below for those supported workflows until later console stages are implemented
+and cut over.
+
+If the page does not reach **Live**, first verify the listener and built assets:
+
+```bash
+curl --fail http://localhost:8765/healthz
+```
+
+Then check the engine terminal for bootstrap or listener errors. For a custom
+host, port, HTTPS proxy, or TLS terminator, use the same reachable origin in
+the browser; never use a wildcard bind address such as `0.0.0.0` as the URL.
+
+For a mutation workflow, open one of the local HTML files directly:
 
 - `ui_stealth_orders_manager.html` — create/manage stealth orders and display
   authoritative engine state. Its **Resume Engine** button is enabled only

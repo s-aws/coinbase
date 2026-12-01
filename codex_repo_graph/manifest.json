@@ -11,17 +11,17 @@
     "opaque_identifiers_and_literal_payloads"
   ],
   "excluded_git_ref_count": 0,
-  "graph_digest": "74a4cb43f5e12c53b3ca1333489a51b6f4711e7faa67a91763ba9c5b1547a054",
+  "graph_digest": "2ecd71591e1776ea712f7fb4cd91ad301913519553e74c8a30d5da91e8bc921f",
   "graph_format_version": "2.0.0",
   "graph_schema_version": "1.2.0",
-  "history_snapshot_head": "d5223374e49172122d441f5d2f02af93b5ad5a4f",
+  "history_snapshot_head": "26a0773e80695a739101b8e232cf600cfd172a33",
   "index_hashes": {
-    "edges.jsonl": "55352a23ea5cf44de9173916c0418801877e8381f3425126b1655f94406a3e52",
-    "files.jsonl": "6fd54f955af0d25b260673757ea07fecd43036121c5d024333fcdd392b51658a",
-    "git_commits.jsonl": "8cce76fadce2a4a18bd49e7285953d71b932029188d20183ca8c27cda40c5434",
-    "git_refs.jsonl": "8962ad4205d4fcfc88129d54bb877dd8113c05d98e28b36b9cba5cce0db8436f",
-    "path_history.jsonl": "3299f2440d4067bd18b743e2a11c8a604b2df306a2cfc2ca8158b2e99dd203d7",
-    "symbols.jsonl": "895c43b80e8deca83cc6169624e0cee6bd8393206882613fe6eaee8ffcdabad2",
+    "edges.jsonl": "498a47d4dad3c997a05c8b5cf1c3f9794b3caee0935bef7d094275cddcf49a30",
+    "files.jsonl": "4b9f0ba7ebb84bf139f3689213a71d290015492d84abfd36bfeca992980cc624",
+    "git_commits.jsonl": "d7dbc506933c2da12b087f7d8ae900d3a1405a4b8ef4512d66b341d8cbae857f",
+    "git_refs.jsonl": "2fb6cf41b217d19b5e94a6485a78c3c4f90c9bb11897647058e6616a32d6422f",
+    "path_history.jsonl": "314c032c8d4c1241461cb271faa13bd9ea3caa53a6c330fa581bac08c7a8d7dc",
+    "symbols.jsonl": "379faf1768d456c44e97ba994df9b0dbc3cc254607ce76c54b6c3c6275ea40ff",
     "tests.jsonl": "18bcd4e5d325eea44eaab83a538cf1e63bb23ffff18366a48700b757f005292c"
   },
   "indexed_file_count": 404,
@@ -37,7 +37,7 @@
     "runtime_flows.jsonl": "93ffe5f0192972a0e917049f7bf6c814064fce90d99705933e73bc12eecfa200",
     "task_routes.jsonl": "c0ad1b7803599e981fd88f46df56d32d979dfd959426a41e432196d55b3e09c0"
   },
-  "source_tree_digest": "497a59e948f32fa8a0ba09d4d326cacf5324167ea69a467d8f9457995ec5b6bc",
+  "source_tree_digest": "e09be4da500fa64858f52658ad8004e6885b5b404bfc30c0418ff009d914668e",
   "tool_hashes": {
     "ENTRYPOINT.md": "792ab6980775ecb5fe5ee18905a3be1015a304789120a86de22e505f98e6c914",
     "build_graph.py": "e7fe36ef005c2dd68f0cdcb7877a55d37064c5f0a6ba65c5b248736f3e84d2b4",
