@@ -25,6 +25,8 @@ CONSOLE_HEALTHCHECK_SCRIPT = (
     PROJECT_ROOT / "scripts" / "operator_console_healthcheck.py"
 )
 FRONTEND_SCRIPT = PROJECT_ROOT / "scripts" / "operator_console.sh"
+NODE_BOOTSTRAP_SCRIPT = PROJECT_ROOT / "scripts" / "bootstrap_node_toolchain.sh"
+NODE_CHECKSUMS = PROJECT_ROOT / "scripts" / "node_toolchain_checksums.sha256"
 
 
 def _paused_payload(**overrides):
@@ -58,6 +60,7 @@ def test_deployment_scripts_have_valid_entrypoint_help_and_syntax():
         DEPLOY_SCRIPT,
         BOOTSTRAP_SCRIPT,
         FRONTEND_SCRIPT,
+        NODE_BOOTSTRAP_SCRIPT,
     ):
         syntax = subprocess.run(
             ["bash", "-n", str(script)],
@@ -146,10 +149,111 @@ def test_setup_release_and_deployment_share_one_frontend_entrypoint() -> None:
     deployment_source = DEPLOY_SCRIPT.read_text(encoding="utf-8")
 
     canonical = '"${project_root}/scripts/operator_console.sh"'
+    node_bootstrap = '"${project_root}/scripts/bootstrap_node_toolchain.sh"'
+    assert node_bootstrap in setup_source
+    assert setup_source.index(node_bootstrap) < setup_source.index(
+        f"{canonical} bootstrap"
+    )
     assert f"{canonical} bootstrap" in setup_source
     assert f"{canonical} validate" in release_source
     assert f"{canonical} verify" in deployment_source
     assert "vite dev" not in setup_source + release_source + deployment_source
+
+
+def test_node_toolchain_bootstrap_reuses_an_exact_existing_toolchain(
+    tmp_path: Path,
+) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    for command, version in (("node", "v26.14.0"), ("npm", "11.21.3")):
+        executable = fake_bin / command
+        executable.write_text(
+            f"#!/usr/bin/env bash\nprintf '%s\\n' '{version}'\n",
+            encoding="utf-8",
+        )
+        executable.chmod(0o755)
+    install_root = tmp_path / "must-not-be-created"
+
+    result = subprocess.run(
+        [str(NODE_BOOTSTRAP_SCRIPT)],
+        cwd=PROJECT_ROOT,
+        env={
+            **os.environ,
+            "COINBASE_NODE_TOOLCHAIN_DIR": str(install_root),
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        },
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Pinned Node toolchain already available" in result.stdout
+    assert not install_root.exists()
+
+
+def test_node_toolchain_bootstrap_pins_verified_user_owned_artifacts() -> None:
+    source = NODE_BOOTSTRAP_SCRIPT.read_text(encoding="utf-8")
+    checksums = {
+        line.split()[1]: line.split()[0]
+        for line in NODE_CHECKSUMS.read_text(encoding="utf-8").splitlines()
+    }
+
+    assert checksums == {
+        "node-v26.14.0-linux-arm64.tar.xz": (
+            "99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b"
+        ),
+        "node-v26.14.0-linux-x64.tar.xz": (
+            "9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1"
+        ),
+        "libatomic-14.4.1-5.el10_3.aarch64.rpm": (
+            "850e27b1e9668a82d2c6dc13558e0a17317d768410253c1a8fbdf325e3007c65"
+        ),
+        "libatomic-14.4.1-5.el10_3.x86_64.rpm": (
+            "f07cbc3856b4e60225fe76ccde4642fdf5bbb3b1a10578e3b880cc16d05608b5"
+        ),
+    }
+    assert "https://nodejs.org/dist/" in source
+    assert "https://download.rockylinux.org/" in source
+    assert "sha256sum --check --strict" in source
+    assert "rpmkeys --checksig --verbose" in source
+    assert "COINBASE_NODE_TOOLCHAIN_DIR" in source
+    assert all(
+        not line.lstrip().startswith(("sudo ", "dnf ", "apt "))
+        for line in source.splitlines()
+    )
+
+
+def test_frontend_preflight_discovers_bootstrapped_project_toolchain(
+    tmp_path: Path,
+) -> None:
+    toolchain_bin = tmp_path / "toolchain" / "bin"
+    toolchain_bin.mkdir(parents=True)
+    for command, version in (("node", "v26.14.0"), ("npm", "11.21.3")):
+        executable = toolchain_bin / command
+        executable.write_text(
+            f"#!/usr/bin/env bash\nprintf '%s\\n' '{version}'\n",
+            encoding="utf-8",
+        )
+        executable.chmod(0o755)
+
+    result = subprocess.run(
+        [str(FRONTEND_SCRIPT), "preflight"],
+        cwd=PROJECT_ROOT,
+        env={
+            **os.environ,
+            "COINBASE_NODE_TOOLCHAIN_DIR": str(toolchain_bin.parent),
+            "PATH": os.environ["PATH"],
+        },
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Operator console toolchain ready" in result.stdout
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,7 @@ set -euo pipefail
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${project_root}"
 
+"${project_root}/scripts/bootstrap_node_toolchain.sh"
 "${project_root}/scripts/operator_console.sh" bootstrap
 
 select_python() {

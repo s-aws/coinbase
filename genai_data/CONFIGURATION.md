@@ -189,10 +189,17 @@ deployment.
 
 - `.node-version` pins Node.js `26.14.0`; `package.json` pins npm `11.21.3`
   and every direct frontend dependency exactly.
+- `setup.sh` invokes `scripts/bootstrap_node_toolchain.sh` before the frontend
+  bootstrap. An already-exact toolchain is reused; otherwise the helper
+  verifies tracked Linux archive checksums and installs under the ignored
+  `.local/node-toolchain/` without sudo. `COINBASE_NODE_TOOLCHAIN_DIR` may
+  select another user-owned location and must be retained for later frontend
+  commands when overridden.
 - `package-lock.json` is committed. Setup and validation install it with
   `npm ci --ignore-scripts`; unpinned resolution is not a deployment path.
-- `scripts/operator_console.sh` is the single setup, validation/build, and
-  deployment-verification entrypoint.
+- `scripts/operator_console.sh` discovers that project-local installation and
+  remains the single npm setup, validation/build, and deployment-verification
+  entrypoint.
 - `operator_api/schema.json` is the only wire-schema source.
   `scripts/generate_operator_types.mjs` compiles its ordinary method/result/
   notification maps twice, proves byte-identical output, and compares the

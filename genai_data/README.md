@@ -110,9 +110,13 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
 - `scripts/validate_release.sh` - clean-worktree full-suite, graph, and diff
   gate, including the canonical locked frontend validation/build, with no
   live/runtime mutation.
-- `scripts/operator_console.sh` - exact Node/npm preflight, locked bootstrap,
-  deterministic schema declaration generation, frontend validation/build, and
-  production-asset verification used by setup, release, and deployment.
+- `scripts/bootstrap_node_toolchain.sh` - setup-owned, checksum-pinned Linux
+  Node/npm provisioning into the ignored project-local toolchain, with a
+  verified user-owned `libatomic` fallback for minimal Rocky hosts.
+- `scripts/operator_console.sh` - exact Node/npm preflight with project-local
+  toolchain discovery, locked bootstrap, deterministic schema declaration
+  generation, frontend validation/build, and production-asset verification
+  used by setup, release, and deployment.
 - `scripts/deploy_runtime.sh` - foreground deployment owner that validates the
   release, bootstraps a fresh trading database, launches `main` paused, and
   proves dashboard health before waiting on the engine.

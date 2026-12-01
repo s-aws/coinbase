@@ -2,6 +2,10 @@
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+toolchain_root="${COINBASE_NODE_TOOLCHAIN_DIR:-${project_root}/.local/node-toolchain}"
+if [[ -x "${toolchain_root}/bin/node" ]]; then
+    export PATH="${toolchain_root}/bin:${PATH}"
+fi
 expected_node="v$(tr -d '[:space:]' < "${project_root}/.node-version")"
 expected_npm="$(
     sed -n 's/.*"packageManager": "npm@\([^"]*\)".*/\1/p' \

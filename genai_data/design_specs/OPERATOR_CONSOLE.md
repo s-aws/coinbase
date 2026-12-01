@@ -50,7 +50,9 @@ would not meet that requirement.
   plus reviewed single-order/span creation through the existing command path.
 - Stage 2B pins Node.js 26.14.0 and npm 11.21.3, commits exact direct
   dependencies and `package-lock.json`, and routes setup, release validation,
-  and deployment through `scripts/operator_console.sh`. Reproducible
+  and deployment through `scripts/operator_console.sh`. Setup now provisions
+  a missing or mismatched pinned Linux toolchain into the ignored project-local
+  `.local/` tree through one checksum-verified helper; reproducible
   `node_modules/` and `dist/operator-console/` output remain ignored.
 - `operator_api/schema.json`, protocol enums, explicit server dispatch, both
   retained HTML clients, and `scripts/runtime_healthcheck.py` now share one
@@ -143,8 +145,8 @@ The complete reviewed Stage 1 and Stage 2A protocol decisions are retained in
 
 The implemented frontend gate includes all of the following:
 
-- a repository-pinned supported Node.js LTS version and documented Linux
-  installation prerequisite;
+- a repository-pinned supported Node.js LTS version plus a checksum-pinned,
+  user-owned Linux bootstrap used by setup when the exact runtime is absent;
 - `package.json` plus a committed npm lockfile; deployments use `npm ci`, never
   dependency resolution without the lockfile;
 - strict TypeScript configuration, Vite production configuration, lint/type
@@ -152,8 +154,9 @@ The implemented frontend gate includes all of the following:
 - one canonical frontend bootstrap/build script reused by `setup.sh`,
   `scripts/validate_release.sh`, and `scripts/deploy_runtime.sh` rather than
   three independent command sequences;
-- regression coverage proving those entrypoints call the canonical path and
-  fail clearly when the pinned Node/npm prerequisites are absent or wrong;
+- regression coverage proving setup provisions before entering the canonical
+  npm path, exact existing pins are reused, project-local pins are discovered,
+  and mismatched toolchains still fail clearly outside setup;
 - production static-asset serving and health verification before the runtime is
   declared deployable; and
 - a documented generated-asset policy. TypeScript source, configuration, and
@@ -161,11 +164,12 @@ The implemented frontend gate includes all of the following:
   during validation/deployment unless a later packaging design explicitly
   changes that decision.
 
-`setup.sh` prepares development dependencies. Release validation runs frontend
-checks and a production build. Deployment reuses the canonical verifier before
-process startup, verifies the expected asset manifest and referenced files,
-and then launches only the built production assets. The Vite development server
-is never a production dependency or deployment entrypoint.
+`setup.sh` prepares the pinned user-owned Node/npm toolchain and development
+dependencies. Release validation runs frontend checks and a production build.
+Deployment reuses the canonical verifier before process startup, verifies the
+expected asset manifest and referenced files, and then launches only the built
+production assets. The Vite development server is never a production dependency
+or deployment entrypoint.
 
 ## Failure and Safety Semantics
 
@@ -259,8 +263,9 @@ radius review before source changes.
   admission or lifecycle ownership.
 - Protocol variants are typed, versioned, correlated, and covered by server and
   client contract tests.
-- A clean Linux host following documented prerequisites can run `setup.sh`, the
-  release gate, and deployment without an undocumented manual frontend step.
+- A clean Linux host following the non-Node system prerequisites can run
+  `setup.sh`, the release gate, and deployment without manually installing the
+  pinned frontend runtime.
 - Deployment uses the pinned Node/npm version and lockfile, builds production
   assets, verifies them, and never starts the Vite development server.
 - The console distinguishes accepted intent, pending exchange confirmation,
@@ -284,7 +289,8 @@ Stages 1 and 2A are implemented by `operator_api/`, the operator enums in
 The living wire contract is `API_REFERENCE.md`; the committed executable schema
 is `operator_api/schema.json`. Stage 2B is implemented by the pinned root Node
 configuration and lockfile, `operator_console/`, the deterministic generator,
-`scripts/operator_console.sh`, `operator_api/static_assets.py`, the composed
+`scripts/bootstrap_node_toolchain.sh`, `scripts/operator_console.sh`,
+`operator_api/static_assets.py`, the composed
 static adapter, the HTTP healthcheck, setup/release/deployment integration, and
 their regression coverage. Stage 3 is implemented by `console-state.ts`,
 `protocol/session.ts`, `view-model.ts`, and `view.ts` plus focused Vitest

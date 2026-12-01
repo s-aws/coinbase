@@ -114,10 +114,12 @@ repository root is the current directory.
 ### 1. Prerequisites
 
 - Python 3.14 (the package requires `>=3.14`).
-- Node.js 26.14.0 and its bundled npm 11.21.3, exactly as pinned by
-  `.node-version` and `package.json`. The official Linux binary also requires
-  the platform atomic runtime (`libatomic` on RPM systems, `libatomic1` on
-  Debian/Ubuntu).
+- Standard Linux download/archive tools: `curl`, `tar`, `xz`, `sha256sum`, and
+  `flock`. Node.js does not need to be installed globally: setup provisions
+  Node.js 26.14.0 with its bundled npm 11.21.3 when the exact pins are not
+  already available. Minimal RPM hosts that lack `libatomic.so.1` also need
+  `rpmkeys`, `rpm2cpio`, and `cpio` so setup can verify and unpack the pinned
+  runtime package without sudo.
 - PostgreSQL server/client tools (`initdb`, `pg_ctl`, `pg_isready`, `psql`).
 - Coinbase Advanced Trade API credentials authorized for the account and
   products you intend to operate.
@@ -142,14 +144,19 @@ git switch prod
 ./setup.sh
 ```
 
-`setup.sh` first rejects a missing or mismatched Node/npm toolchain, installs
-the exact frontend dependency graph with `npm ci`, creates the Python virtual
-environment, installs runtime and test dependencies, and provisions the
-isolated test PostgreSQL at
-`127.0.0.1:9876`, including its complete test schema. The editable install
-provides the runtime dependencies declared in `pyproject.toml`, including the
-Coinbase SDK, PostgreSQL driver, JSON Schema validator, and dashboard WebSocket
-version used by this branch.
+`setup.sh` first reuses an exact Node/npm toolchain or downloads the pinned
+official Linux Node archive into the ignored project-local
+`.local/node-toolchain/`. The archive must match the tracked SHA-256 digest.
+When the verified binary cannot start because `libatomic.so.1` is absent, setup
+also verifies the pinned Rocky Linux package checksum and signature and extracts
+only that runtime library into the same user-owned toolchain. It never invokes
+sudo or a system package manager. Setup then installs the exact frontend
+dependency graph with `npm ci`, creates the Python virtual environment,
+installs runtime and test dependencies, and provisions the isolated test
+PostgreSQL at `127.0.0.1:9876`, including its complete test schema. The
+editable install provides the runtime dependencies declared in
+`pyproject.toml`, including the Coinbase SDK, PostgreSQL driver, JSON Schema
+validator, and dashboard WebSocket version used by this branch.
 
 ### 3. Configure the process
 
@@ -500,7 +507,8 @@ and verifies terminal cleanup without retained per-order state.
 | `database/execution_persistence.py` | Concrete adapter from execution persistence ports to canonical database helpers |
 | `database/schema.py` | Canonical ordered additive schema, fresh-state, and required-table verification |
 | `scripts/validate_release.sh` | Clean-worktree full-suite, graph, and diff release gate |
-| `scripts/operator_console.sh` | Canonical pinned npm bootstrap, frontend validation/build, and production-asset verification |
+| `scripts/bootstrap_node_toolchain.sh` | Checksum-pinned, user-owned Linux Node/npm bootstrap used by `setup.sh` |
+| `scripts/operator_console.sh` | Canonical pinned npm bootstrap, frontend validation/build, project-local toolchain discovery, and production-asset verification |
 | `scripts/bootstrap_runtime_database.sh` | Guarded runtime identity/fresh-state check and schema deployment entry point |
 | `scripts/deploy_runtime.sh` | Foreground paused launcher with live dashboard and console health verification |
 | `operator_projection.py` | Instance-owned bounded operator presentation state plus fresh stealth/metrics reads |

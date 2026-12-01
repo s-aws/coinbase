@@ -2,6 +2,40 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved self-contained pinned Node.js
+  setup correction.
+- Completed objective: `setup.sh` now provisions the exact `.node-version` and
+  `package.json` Node/npm toolchain on a fresh supported Linux checkout before
+  entering the existing canonical operator-console bootstrap path.
+- Approval: after the current host proved that the Stage 2B setup path only
+  validated an externally installed Node runtime, the operator explicitly
+  directed this correction before further work on 2026-12-01.
+- Implemented contract: one checksum manifest pins the official x86-64 and
+  ARM64 Node archives plus the minimal-host Rocky `libatomic` packages. The
+  bootstrap reuses exact existing pins, otherwise installs atomically under
+  ignored `.local/node-toolchain/`, serializes overlapping installers, verifies
+  every downloaded digest, requires the Rocky package signature when the
+  fallback is needed, and generates a relocation-safe launcher. The canonical
+  frontend entrypoint discovers that installation and retains sole ownership
+  of npm bootstrap, validation, build, and asset verification.
+- Explicit non-goals: no global package-manager or sudo mutation, no frontend
+  feature/protocol change, no runtime restart or deployment, no database or
+  exchange mutation, no `products.json` edit, and no Git push.
+- Baseline and preserved state: `prod` at `e7395854`; the engine is already
+  running from the separately approved operator action, and the pre-existing
+  runtime-generated `products.json` modification remains unstaged and must
+  stay untouched.
+- Completion evidence: an isolated fresh-host exercise with the existing user
+  Node removed from `PATH` downloaded and verified both artifacts, exercised
+  the missing-`libatomic` fallback, and reported Node `v26.14.0` plus npm
+  `11.21.3` through the canonical preflight. The frontend gate passes all 24
+  Vitest cases, lint, strict typecheck, deterministic declarations, production
+  build, and asset verification. The complete local non-external suite passes
+  2,203 tests with 11 external tests deselected. Shell syntax and diff checks
+  pass; the repository graph records 412 files, 12,065 symbols, 1,751 indexed
+  tests, and 222 semantic records with no parse findings, fatal errors, or
+  history-snapshot errors.
+
 - Workflow stage: `COMPLETE` for the read-only Coinbase REST admission
   controller follow-up.
 - Completed objective: the shared adapter now serializes wrapper-owned reads,
