@@ -548,6 +548,206 @@ describe("operator session", () => {
     session.stop();
   });
 
+  it("dispatches and validates the five Stage 5B maintenance methods", async () => {
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const exported = session.exportStealthOrders();
+    expect(parseMessage(socket.sent[1] ?? "")).toMatchObject({
+      method: "v1.stealth.export",
+      params: {},
+    });
+    const exportDocument = {
+      schema: "coinbase.stealth-orders" as const,
+      version: 2 as const,
+      exported_at: "2026-12-01T16:00:00Z",
+      count: 1,
+      orders: [makeCreateOrderParams()],
+    };
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 1),
+      result: { outcome: "succeeded", document: exportDocument },
+    });
+    await expect(exported).resolves.toMatchObject({ document: exportDocument });
+
+    const imported = session.importStealthOrders({ document: exportDocument });
+    expect(parseMessage(socket.sent[2] ?? "")).toMatchObject({
+      method: "v1.stealth.import",
+      params: { document: exportDocument },
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 2),
+      result: {
+        outcome: "succeeded",
+        imported: 1,
+        total: 1,
+        results: [
+          {
+            succeeded: true,
+            requested_client_order_id: CLIENT_ORDER_ID,
+            client_order_id: CLIENT_ORDER_ID,
+            product_id: "BTC-USD",
+            side: "BUY",
+            error: null,
+          },
+        ],
+        warnings: [],
+      },
+    });
+    await expect(imported).resolves.toMatchObject({
+      outcome: "succeeded",
+      imported: 1,
+    });
+
+    const price = session.updateStealthPriceCondition({
+      client_order_id: CLIENT_ORDER_ID,
+      price_threshold: 90_500,
+      hold_duration_seconds: null,
+    });
+    expect(parseMessage(socket.sent[3] ?? "")).toMatchObject({
+      method: "v1.stealth.update_price_condition",
+      params: {
+        client_order_id: CLIENT_ORDER_ID,
+        price_threshold: 90_500,
+        hold_duration_seconds: null,
+      },
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 3),
+      result: {
+        outcome: "succeeded",
+        client_order_id: CLIENT_ORDER_ID,
+        price_threshold: 90_500,
+        hold_duration_seconds: null,
+        affected_conditions: { [CLIENT_ORDER_ID]: { type: "price" } },
+      },
+    });
+    await expect(price).resolves.toMatchObject({ price_threshold: 90_500 });
+
+    const target = session.updateStrategyTarget({
+      parent_client_order_id: CLIENT_ORDER_ID,
+      target_movement: 2.5,
+      target_movement_type: "P",
+    });
+    expect(parseMessage(socket.sent[4] ?? "")).toMatchObject({
+      method: "v1.strategy.update_target",
+      params: {
+        parent_client_order_id: CLIENT_ORDER_ID,
+        target_movement: 2.5,
+        target_movement_type: "P",
+      },
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 4),
+      result: {
+        outcome: "succeeded",
+        parent_client_order_id: CLIENT_ORDER_ID,
+        target_movement: 2.5,
+        target_movement_type: "P",
+      },
+    });
+    await expect(target).resolves.toMatchObject({ target_movement: 2.5 });
+
+    const replacement = session.updateStrategyReplacementLimit({
+      parent_client_order_id: CLIENT_ORDER_ID,
+      max_order_replacements: 7,
+    });
+    expect(parseMessage(socket.sent[5] ?? "")).toMatchObject({
+      method: "v1.strategy.update_replacement_limit",
+      params: {
+        parent_client_order_id: CLIENT_ORDER_ID,
+        max_order_replacements: 7,
+      },
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 5),
+      result: {
+        outcome: "succeeded",
+        parent_client_order_id: CLIENT_ORDER_ID,
+        max_order_replacements: 7,
+      },
+    });
+    await expect(replacement).resolves.toMatchObject({
+      max_order_replacements: 7,
+    });
+    session.stop();
+  });
+
+  it("treats mismatched Stage 5B maintenance evidence as outcome unknown", async () => {
+    const socket = new FakeSocket();
+    const { callbacks, records } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const pending = session.updateStrategyTarget({
+      parent_client_order_id: CLIENT_ORDER_ID,
+      target_movement: 2,
+      target_movement_type: "P",
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 1),
+      result: {
+        outcome: "succeeded",
+        parent_client_order_id:
+          "30000000-0000-4000-8000-000000000009",
+        target_movement: 2,
+        target_movement_type: "P",
+      },
+    });
+
+    await expect(pending).rejects.toBeInstanceOf(OperatorOutcomeUnknownError);
+    expect(records.protocolIssues).toContain(
+      "Strategy-target update response violated its protocol contract",
+    );
+    session.stop();
+  });
+
+  it("classifies a sent Stage 5B import timeout as outcome unknown", async () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      requestTimeoutMilliseconds: 100,
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const pending = session.importStealthOrders({
+      document: {
+        schema: "coinbase.stealth-orders",
+        version: 2,
+        orders: [makeCreateOrderParams()],
+      },
+    });
+    const expectation = expect(pending).rejects.toBeInstanceOf(
+      OperatorOutcomeUnknownError,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await expectation;
+    session.stop();
+  });
+
   it("treats mismatched intervention identity as an unknown outcome", async () => {
     const socket = new FakeSocket();
     const { callbacks, records } = callbackHarness();

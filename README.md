@@ -261,13 +261,15 @@ console:
 xdg-open http://localhost:8765/
 ```
 
-The Stage 5A console can inspect a paused engine. Its creation composer and
-originating Rehide, reprice-now, and move-revealed interventions are enabled
-only while the runtime is exactly `RUNNING` and admitting new work. Reviewed
-per-order Cancel is a wind-down action and remains available through `PAUSED`
-and `DRAINING` when the selected strategy still has active or unresolved
-exposure. Use the retained stealth-manager page to resume a paused engine or
-perform a workflow that has not yet migrated.
+The Stage 5B console can inspect a paused engine. Its creation composer,
+originating Rehide/reprice-now/move-revealed interventions, and backup import
+are enabled only while the runtime is exactly `RUNNING` and admitting new
+work. Reviewed per-order Cancel remains available as a wind-down action through
+`PAUSED` and `DRAINING`. Root target, replacement-ceiling, and price-condition
+maintenance remain available in `RUNNING` or `PAUSED`, while lossless active-root
+export is read-only and requires only a live session. Use the retained
+stealth-manager page to resume a paused engine or perform a workflow that has
+not yet migrated.
 
 Startup and periodic reconciliation are mandatory. There is no supported
 environment bypass: unresolved owned terminal, rearm, retry, effect, or
@@ -276,12 +278,13 @@ quarantine work prevents strategy activation instead of being skipped.
 ### 5. Connect an operator UI
 
 With the configuration above, the engine exposes its unauthenticated JSON-RPC
-operator protocol at `ws://localhost:8765` and the built Stage 5A console at
+operator protocol at `ws://localhost:8765` and the built Stage 5B console at
 `http://localhost:8765/`. The console shows runtime, lifecycle, market,
 strategy-family, and execution evidence and provides a review-bound composer
 for new single stealth orders and deterministic spans plus reviewed per-order
-Cancel, Rehide, reprice-now, and move-revealed interventions. The two legacy
-pages remain supported for workflows not yet migrated. `main` reads
+Cancel, Rehide, reprice-now, and move-revealed interventions, root-owned
+maintenance, and active-root backup portability. The two legacy pages remain
+supported for workflows not yet migrated. `main` reads
 `DASHBOARD_SERVER_HOST`, falling
 back to `HOSTNAME`, then `localhost`; `DASHBOARD_SERVER_PORT` defaults to
 `8765`. Settings are read when `main()` starts and are passed explicitly to the
@@ -300,7 +303,7 @@ port, or configure a proxy for the page's expected endpoint. A wildcard bind
 such as `0.0.0.0` is not a client destination. The server provides plain `ws`,
 so pages choosing `wss` under HTTPS need TLS termination in front of it.
 
-#### Use the Stage 5A console
+#### Use the Stage 5B console
 
 When running from a source checkout, build and verify the production assets
 before starting `python -m main`:
@@ -335,7 +338,11 @@ Use the three console views as follows:
   active child; a child whose parent projection is unavailable is surfaced at
   the top level with an explanatory tooltip. The selected strategy also owns a
   reviewed intervention card; its disabled actions explain which authoritative
-  state or runtime gate is missing.
+  state or runtime gate is missing. A separate maintenance card always targets
+  the family root and reviews future target movement, future replacement
+  ceiling, or a price reveal threshold/hold edit independently. The page-level
+  backup card exports active roots or reviews an import document without
+  coupling portability to whichever row is selected.
 - **Compose** builds a new single logical order or deterministic order span.
   Select the product, side, size, requested price(s), price/time-delay/spread
   reveal condition, sizing, pricing/follow-up/target/replacement behavior,
@@ -375,9 +382,36 @@ the command identity.
   revealed strategy with no pending cancellation/rearm. It is a cancel/replace
   operation and is never automatically replayed.
 
-The final submit control is enabled only when the WebSocket is **Live**, the
-engine is `RUNNING`, admission is open, and an immutable review exists. The
-console distinguishes these outcomes:
+Root-owned strategy maintenance uses three independent reviews. Every command
+shows the original root `client_order_id`; selecting a child never changes that
+authority. Target movement and replacement-ceiling edits affect future planning
+only: they do not rewrite existing placements, committed children, fills, or
+the consumed replacement count. Price-condition maintenance is available only
+for a price-conditioned root and updates the root plus eligible family
+materializations through the existing owner. These edits may be submitted while
+the runtime is `RUNNING` or `PAUSED`, but never from stale or disconnected
+state. Projection refresh remains the source of truth after success.
+
+The **Backup and import** card has deliberately asymmetric gates:
+
+- **Export active roots** is read-only and available whenever the operator
+  session is **Live**. It downloads a lossless version-2 JSON document of active
+  logical roots; derived follow-ups are excluded because lifecycle behavior
+  regenerates them.
+- **Import a backup** accepts version 2, explicit version 1, or the historical
+  unversioned export document. Choose a JSON file, inspect its frozen format,
+  count, warnings, and bounded entry preview, then confirm only while the engine
+  is `RUNNING` and admitting. Version-1/legacy reviews warn that Hotpoint
+  replication was not preserved and will default off.
+- Import is creation-only and non-atomic. The outcome table reports every
+  entry. On a partial result, successful roots are already durable; never replay
+  the entire document. A sent import with an unknown outcome is also not
+  retryable until the strategy projection is inspected.
+
+Creation, originating interventions, and import require a **Live** WebSocket,
+`RUNNING` admission, and an immutable review. Cancel and maintenance use their
+narrower lifecycle gates described above. The console distinguishes these
+outcomes:
 
 - **Submission confirmed** — a correlated success response was validated.
 - **Request not sent** — the socket rejected the request before accepting any
@@ -387,6 +421,8 @@ console distinguishes these outcomes:
 - **Span partially created** — prior rungs remain durable. **Resume same span**
   explicitly resends the same frozen payload and `span_id`; it never generates
   replacement identities.
+- **Import partially completed** — successful entries remain durable and the
+  per-entry table identifies failures. The full document is not replayable.
 - **Outcome unknown** — a sent command timed out, lost its connection, or
   returned an unusable success envelope. The console does not offer a retry.
   Inspect **Strategies** using the reviewed identities before taking any
@@ -405,11 +441,10 @@ logical ownership. Market rows, navigation rows, logs, and execution evidence
 are deliberately bounded browser projections, not substitutes for durable
 audit history.
 
-The Stage 5A console still contains no runtime Resume, strategy-edit,
-import/export, cleanup, lifecycle-requeue, or shutdown controls. Filtering,
-searching, and selecting rows are browser-local and send no mutation. Use the
-legacy manager for those supported workflows until later console stages are
-implemented.
+The Stage 5B console still contains no runtime Resume, lifecycle-requeue,
+cleanup, pause, or shutdown controls. Filtering, searching, and selecting rows
+are browser-local and send no mutation. Use the legacy manager for those
+supported workflows until later console stages are implemented.
 
 If the page does not reach **Live**, first verify the listener and built assets:
 
@@ -551,7 +586,7 @@ and verifies terminal cleanup without retained per-order state.
 | `dashboard_server.py` | Instance-owned embedded HTTP/WebSocket operator listener, JSON-RPC dispatch, bounded fanout, and state-notification adapter composed by `main.py` |
 | `order.py` | Legacy Python compatibility adapter; originating spans route through the shared `ExecutionCore` |
 | `operator_api/` | Strict JSON-RPC framing, verified production static delivery, and complete method-param/result and notification schemas |
-| `operator_console/` | Stage 5A TypeScript/Vite operator console, bounded projection state, review-bound single/span creation and per-order interventions, and schema-derived client contracts |
+| `operator_console/` | Stage 5B TypeScript/Vite operator console, bounded projection state, review-bound single/span creation, per-order interventions, root maintenance, backup portability, and schema-derived client contracts |
 
 Deeper architecture, configuration, and message-contract references are
 indexed by [ai-context.md](ai-context.md). Current code, schema, configuration,

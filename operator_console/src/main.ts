@@ -9,6 +9,10 @@ import { StrategyComposerController } from "./strategy-composer";
 import { StrategyComposerView } from "./strategy-composer-view";
 import { StrategyInterventionController } from "./strategy-interventions";
 import { StrategyInterventionView } from "./strategy-interventions-view";
+import { StrategyBackupController } from "./strategy-backup";
+import { StrategyBackupView } from "./strategy-backup-view";
+import { StrategyMaintenanceController } from "./strategy-maintenance";
+import { StrategyMaintenanceView } from "./strategy-maintenance-view";
 import { OperatorConsoleView } from "./view";
 import {
   buildOperatorConsoleViewModel,
@@ -153,6 +157,59 @@ const interventionsView = new StrategyInterventionView(interventionsRoot, {
   },
 });
 
+const maintenanceRoot = root.querySelector<HTMLElement>(
+  "#strategy-maintenance-root",
+);
+if (maintenanceRoot === null) {
+  throw new Error("Strategy maintenance mount point is missing");
+}
+
+const maintenance = new StrategyMaintenanceController(session);
+const maintenanceView = new StrategyMaintenanceView(maintenanceRoot, {
+  onDraftChange: (field, value) => {
+    maintenance.updateDraft(field, value);
+  },
+  onReview: (kind) => {
+    maintenance.review(kind);
+  },
+  onSubmit: () => {
+    void maintenance.submitReviewed();
+  },
+  onCancelReview: () => {
+    maintenance.cancelReview();
+  },
+  onDismissOutcome: () => {
+    maintenance.dismissOutcome();
+  },
+});
+
+const backupRoot = root.querySelector<HTMLElement>("#strategy-backup-root");
+if (backupRoot === null) {
+  throw new Error("Strategy backup mount point is missing");
+}
+
+const backup = new StrategyBackupController(session);
+const backupView = new StrategyBackupView(backupRoot, {
+  onExport: () => {
+    void backup.exportBackup();
+  },
+  onFileSelected: (file) => {
+    void backup.loadFile(file);
+  },
+  onReviewImport: () => {
+    backup.reviewImport();
+  },
+  onSubmitImport: () => {
+    void backup.submitImport();
+  },
+  onCancelImportReview: () => {
+    backup.cancelImportReview();
+  },
+  onDismissImportOutcome: () => {
+    backup.dismissImportOutcome();
+  },
+});
+
 function updateComposerEnvironment(state: ConsoleState): void {
   const products = state.products;
   const productIds =
@@ -180,11 +237,32 @@ function updateInterventionContext(
   });
 }
 
+function updateMaintenanceContext(
+  state: ConsoleState,
+  model: OperatorConsoleViewModel,
+): void {
+  maintenance.updateContext({
+    connectionReady: state.connection.phase === "ready",
+    engineState: state.runtime?.engine_state ?? null,
+    rootOrder: model.selectedStrategy?.family.root ?? null,
+  });
+}
+
+function updateBackupContext(state: ConsoleState): void {
+  backup.updateContext({
+    connectionReady: state.connection.phase === "ready",
+    engineState: state.runtime?.engine_state ?? null,
+    isAdmitting: state.runtime?.is_admitting ?? false,
+  });
+}
+
 const renderConsole = (): void => {
   const state = store.getState();
   const model = buildOperatorConsoleViewModel(state);
   updateComposerEnvironment(state);
   updateInterventionContext(state, model);
+  updateMaintenanceContext(state, model);
+  updateBackupContext(state);
   view.scheduleRender(model);
   composerView.render(composer.getState());
 };
@@ -196,6 +274,12 @@ composer.subscribe((state) => {
 interventions.subscribe((state) => {
   interventionsView.render(state);
 });
+maintenance.subscribe((state) => {
+  maintenanceView.render(state);
+});
+backup.subscribe((state) => {
+  backupView.render(state);
+});
 
 const initialView = viewFromHash(window.location.hash);
 if (initialView !== "overview") {
@@ -204,9 +288,13 @@ if (initialView !== "overview") {
 updateComposerEnvironment(store.getState());
 const initialModel = buildOperatorConsoleViewModel(store.getState());
 updateInterventionContext(store.getState(), initialModel);
+updateMaintenanceContext(store.getState(), initialModel);
+updateBackupContext(store.getState());
 view.renderImmediately(initialModel);
 composerView.render(composer.getState());
 interventionsView.render(interventions.getState());
+maintenanceView.render(maintenance.getState());
+backupView.render(backup.getState());
 
 window.addEventListener("hashchange", () => {
   store.dispatch({

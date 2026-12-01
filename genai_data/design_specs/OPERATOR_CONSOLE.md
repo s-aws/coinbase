@@ -3,17 +3,18 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stages 2B, 3, 4, and 5A approved 2026-12-01 |
+| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stages 2B, 3, 4, 5A, and 5B approved 2026-12-01 |
 | Checklist or objective | Replace the experimental browser UIs after the application command boundary is stable |
-| Last evidence review | 2026-12-01, Stage 5A complete after frontend, complete local Python, mandatory regression, and repository-graph validation |
-| Implementation | Stages 1, 2A, 2B, 3, 4, and 5A implemented; prerequisite Execution Core checklist item 7 complete; console stages 5B-6 not started |
+| Last evidence review | 2026-12-01, Stage 5B complete after frontend, complete local Python, mandatory regression, and repository-graph validation |
+| Implementation | Stages 1, 2A, 2B, 3, 4, 5A, and 5B implemented; prerequisite Execution Core checklist item 7 complete; console stages 5C-6 not started |
 
 > `ACCEPTED` records the reviewed target between implementation stages. Stages
-> 1, 2A, 2B, 3, 4, and 5A are complete; no later stage is active. The unified
+> 1, 2A, 2B, 3, 4, 5A, and 5B are complete; no later stage is active. The unified
 > console provides monitoring, review-bound single-order/span creation, and
-> reviewed per-order Cancel, Rehide, reprice-now, and move-revealed commands.
+> reviewed per-order Cancel, Rehide, reprice-now, and move-revealed commands,
+> original-root strategy maintenance, and active-root backup portability.
 > The current HTML prototypes remain supported for workflows not yet migrated
-> until stages 5B-6 are separately reviewed, validated, and cut over.
+> until stages 5C-6 are separately reviewed, validated, and cut over.
 
 ## Problem
 
@@ -45,11 +46,12 @@ would not meet that requirement.
   error and shutdown preserves ingress through `DRAINING`.
 - `ui_stealth_orders_manager.html` and `ui_order_span_builder.html` are the two
   retained mutation-capable browser clients. Both are standalone
-  HTML/JavaScript prototypes. The Stage 5A unified console provides runtime,
+  HTML/JavaScript prototypes. The Stage 5B unified console provides runtime,
   strategy-family, market, lifecycle-delivery, and execution evidence views
   plus reviewed single-order/span creation and reviewed per-order Cancel,
-  Rehide, reprice-now, and move-revealed commands through the existing command
-  path.
+  Rehide, reprice-now, and move-revealed commands, reviewed original-root
+  target/replacement/price-condition maintenance, and lossless-v2 export plus
+  reviewed v2/v1/legacy import through the existing command path.
 - Stage 2B pins Node.js 26.14.0 and npm 11.21.3, commits exact direct
   dependencies and `package-lock.json`, and routes setup, release validation,
   and deployment through `scripts/operator_console.sh`. Setup now provisions
@@ -259,7 +261,12 @@ radius review before source changes.
      state; accepted-pending and unknown outcomes remain distinct; and no sent
      command is automatically replayed. No backend or schema expansion was
      required.
-   - **Stage 5B not started:** strategy maintenance plus import/export.
+   - **Stage 5B implemented:** three independently reviewed original-root
+     maintenance commands plus read-only lossless-v2 export and frozen-document
+     v2/v1/legacy import. Maintenance is available in live `RUNNING` or
+     `PAUSED`; import requires `RUNNING` admission, exposes per-entry partial
+     truth and legacy Hotpoint-loss warnings, and never replays a sent or
+     unknown outcome.
    - **Stage 5C not started:** runtime Resume, lifecycle requeue, and associated
      recovery/audit presentation.
    - **Stage 5D not started:** destructive Clear All. Browser pause/shutdown
@@ -289,9 +296,9 @@ radius review before source changes.
 
 ## Open Decisions
 
-No Stage 2B, Stage 3, Stage 4, or Stage 5A decision remains open. The repository pins
+No Stage 2B, Stage 3, Stage 4, Stage 5A, or Stage 5B decision remains open. The repository pins
 Node.js 26.14.0, npm 11.21.3, and exact direct package versions; the lockfile
-owns the complete transitive resolution. Stages 5B-6 and any browser
+owns the complete transitive resolution. Stages 5C-6 and any browser
 pause/shutdown controls still require separate scope review and operator
 approval before implementation.
 
@@ -317,7 +324,15 @@ TypeScript, protocol, and DOM coverage. Stage 5A is implemented by
 `strategy-interventions.ts`, `strategy-interventions-view.ts`, the typed session
 wrappers and mutation-outcome validation, their focused TypeScript/DOM tests,
 and the existing server methods; projection state remains authoritative and an
-unknown sent command is not replayable. Stages 5B-6 remain separately gated.
+unknown sent command is not replayable.
+Stage 5B is implemented by `strategy-maintenance.ts`,
+`strategy-maintenance-view.ts`, `strategy-backup.ts`,
+`strategy-backup-view.ts`, the five typed session wrappers and strict
+result/identity validation, focused controller/DOM/wire coverage, and the
+existing server methods. Each maintenance review targets the original root
+`client_order_id`; export is read-only; import freezes one exact document and
+reports non-atomic per-entry outcomes without automatic replay. Stages 5C-6
+remain separately gated.
 
 The prerequisite application boundary is also implemented: every retained
 mutation and runtime control reaches `ExecutionCore`, generic parent CRUD is

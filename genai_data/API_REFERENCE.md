@@ -441,6 +441,17 @@ old backups could not represent to `enable_hotpoint_replication=false`, and
 returns a warning. Import is admitted as one application command but remains a
 per-entry, non-atomic creation workflow; every entry has a result.
 
+The Stage 5B unified console exposes these existing methods without adding a
+second command path. Export is a read-only download available to a live
+bootstrapped session. Import freezes the parsed document for explicit review,
+requires `RUNNING` admission, renders migration warnings and every returned
+entry result, and does not offer replay after a sent/unknown or partial outcome.
+The same console independently reviews `v1.strategy.update_target`,
+`v1.strategy.update_replacement_limit`, and
+`v1.stealth.update_price_condition` against the original root
+`client_order_id`; successful responses do not optimistically rewrite the
+browser projection.
+
 ### Stealth message contract rules
 
 - A dashboard request type is considered active only when it is implemented end to end: browser/terminal caller, `dashboard_server.py` handler, bridge method if the handler routes through `StealthOrderBridge`, manager/domain method, and regression coverage.

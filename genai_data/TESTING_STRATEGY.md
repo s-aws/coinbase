@@ -233,6 +233,13 @@ target-identity validation, sent-mutation unknown-outcome handling, lifecycle
 and projection eligibility, immutable intervention reviews, exact move payloads,
 manual resend only after a proven not-sent outcome, no retry after an unknown
 outcome, and rendered confirmation/paused-gating interactions.
+Stage 5B tests add strict export/import and root-maintenance wire-result
+validation, exact root identity/value correlation, mutation timeout
+classification, `RUNNING`/`PAUSED` maintenance eligibility, immutable independent
+reviews, blank-field rejection, exact not-sent resend, no unknown-outcome replay,
+version-2 and legacy backup parsing, Hotpoint-loss warnings, file-size and
+document-shape rejection, non-atomic per-entry partial evidence, asymmetric
+export/import gates, and rendered maintenance/backup interactions.
 `tests/regression/test_deployment_automation.py` pins the frontend entrypoint,
 excluded destructive/resume/push behavior, and stable `PAUSED` health contract;
 `tests/regression/test_operator_static_assets.py` pins production-build and

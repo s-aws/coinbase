@@ -2,6 +2,54 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for approved unified operator-console Stage 5B.
+- Completed implementation objective: add independently reviewed root strategy-maintenance
+  commands plus reviewed active-root backup export/import to the unified
+  console through the existing typed operator session and `ExecutionCore`
+  behavior paths.
+- Approval: after the Stage 5A closeout and a focused current-checkout review
+  separated maintenance/import-export from runtime recovery and destructive
+  cleanup, the operator explicitly approved Stage 5B on 2026-12-01 and
+  separately authorized restarting the existing runtime after validation and
+  commit so it serves the rebuilt console assets.
+- Approved behavior and scope: expose separate immutable reviews for original
+  root target movement, original root future replacement ceiling, and root
+  price-condition threshold/hold edits; permit those maintenance commands only
+  while the live runtime reports `RUNNING` or `PAUSED`; expose lossless v2
+  active-root export and creation-only v2/v1/legacy import with an immutable
+  document review, visible lossy-v1 warning, per-entry partial results, and no
+  automatic replay after a sent or unknown outcome; extend strict typed session
+  result/identity validation; add focused frontend coverage; reconcile living
+  documentation and repository-graph evidence; run the canonical frontend,
+  mandatory regression, and complete local Python gates; create one task-ending
+  commit; then gracefully restart the already-running canonical `python -m
+  main` process and verify paused runtime/static-asset health.
+- Explicit non-goals: no runtime Resume or lifecycle requeue (Stage 5C), no
+  destructive Clear All (Stage 5D), no browser Pause/Shutdown, no legacy-client
+  deletion or cutover before Stage 6, no backend/schema/database/exchange
+  behavior change, no production-data reset, no `products.json` edit, and no
+  Git push.
+- Baseline and preserved state: implementation began from `prod` at
+  `aab396be`. The pre-existing runtime-generated `products.json` modification
+  remains unstaged and untouched. After the validated implementation commit,
+  runtime PID 362702 received SIGINT, exited cleanly, and released port 8765.
+  The same canonical `./.venv/bin/python3.14 -m main` command now runs as PID
+  374678 in attached session 52374 on the configured hostname listener
+  `100.67.27.6:8765`.
+- Validation evidence: the canonical frontend gate passes deterministic
+  protocol generation, ESLint, strict typecheck, all 61 Vitest cases,
+  production build, and two-asset verification with manifest
+  `13bb77c4fd400fa86d70dee7f533ab6e0162003eab520f399df6b9a08ea62283`.
+  The mandatory regression gate passes 1,348 tests; the complete local Python
+  gate passes 2,203 tests with 11 external tests deselected. Repository-graph
+  validation records 424 files, 12,198 symbols, 1,751 indexed tests, and 222
+  semantic records with no mismatches, parse findings, fatal errors, or
+  history-snapshot errors. Post-restart health reports `PAUSED`, admission
+  closed, zero in-flight work, a running lifecycle-delivery worker with no
+  undelivered entries or quarantines, and two verified production assets with
+  manifest
+  `13bb77c4fd400fa86d70dee7f533ab6e0162003eab520f399df6b9a08ea62283`.
+
 - Workflow stage: `COMPLETE` for approved unified operator-console Stage 5A.
 - Completed objective: the Strategies view now provides immutable reviewed
   per-order Cancel, Rehide, reprice-now, and move-revealed interventions through

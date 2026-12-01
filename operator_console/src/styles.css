@@ -1953,6 +1953,320 @@ progress::-moz-progress-bar {
   margin-top: 0.85rem;
 }
 
+.maintenance-card {
+  margin-top: 1.1rem;
+  padding: 1.1rem;
+  border: 1px solid rgba(66, 211, 155, 0.2);
+  border-radius: 13px;
+  background:
+    linear-gradient(145deg, rgba(66, 211, 155, 0.045), transparent 48%),
+    rgba(255, 255, 255, 0.012);
+}
+
+.maintenance-editors {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin-top: 1rem;
+}
+
+.maintenance-editor {
+  min-width: 0;
+  padding: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.maintenance-editor-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.maintenance-editor-heading strong,
+.maintenance-editor-heading span {
+  display: block;
+}
+
+.maintenance-editor-heading strong {
+  color: #dce4f5;
+  font-size: 0.74rem;
+}
+
+.maintenance-editor-heading span {
+  margin-top: 0.28rem;
+  color: var(--faint);
+  font-size: 0.61rem;
+  line-height: 1.4;
+}
+
+.maintenance-editor-heading .button {
+  min-width: 105px;
+  border-color: rgba(66, 211, 155, 0.28);
+  color: #b8efda;
+  background: rgba(66, 211, 155, 0.08);
+}
+
+.maintenance-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem;
+  margin-top: 0.75rem;
+}
+
+.maintenance-fields.one-column {
+  grid-template-columns: 1fr;
+}
+
+.maintenance-fields label {
+  display: grid;
+  gap: 0.34rem;
+  color: var(--muted);
+  font-size: 0.62rem;
+}
+
+.maintenance-fields small {
+  color: var(--faint);
+  font-size: inherit;
+}
+
+.maintenance-fields input,
+.maintenance-fields select {
+  width: 100%;
+  min-height: 36px;
+  padding: 0.48rem 0.58rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--surface);
+}
+
+.maintenance-fields input:disabled,
+.maintenance-fields select:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.maintenance-editor > p {
+  min-height: 2.8em;
+  margin: 0.55rem 0 0;
+  color: var(--faint);
+  font-size: 0.61rem;
+  line-height: 1.4;
+}
+
+.maintenance-card #maintenance-outcome-detail {
+  margin: 0.75rem 0 0;
+  color: var(--muted);
+  font-size: 0.68rem;
+  line-height: 1.5;
+}
+
+.backup-card {
+  margin-top: 1rem;
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: rgba(14, 19, 29, 0.9);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.15);
+}
+
+.backup-heading-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.backup-heading-row h2,
+.backup-operation h3,
+.backup-review h3,
+.backup-card .intervention-outcome h3 {
+  margin: 0.3rem 0 0;
+  color: #e9edfa;
+  font-size: 1rem;
+  font-weight: 640;
+  letter-spacing: -0.018em;
+}
+
+.backup-heading-row > div > p:last-child,
+.backup-operation > p:not(.panel-kicker) {
+  max-width: 720px;
+  margin: 0.45rem 0 0;
+  color: var(--muted);
+  font-size: 0.7rem;
+  line-height: 1.55;
+}
+
+.backup-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.backup-operation {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.backup-operation .button {
+  margin-top: 0.85rem;
+}
+
+.backup-file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.backup-file-actions .button {
+  margin-top: 0.85rem;
+}
+
+.backup-status {
+  min-height: 1.45em;
+  margin: 0.65rem 0 0;
+  color: var(--faint);
+  font-size: 0.64rem;
+  line-height: 1.45;
+}
+
+.backup-status-succeeded {
+  color: var(--green);
+}
+
+.backup-status-failed {
+  color: #ff9bab;
+}
+
+.backup-file-name {
+  display: block;
+  margin-top: 0.35rem;
+  color: #94a8ea;
+  font-size: 0.62rem;
+  overflow-wrap: anywhere;
+}
+
+.backup-candidate {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-top: 0.75rem;
+  padding: 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(5, 8, 14, 0.28);
+}
+
+.backup-candidate[hidden] {
+  display: none;
+}
+
+.backup-candidate strong {
+  color: #dce4f5;
+  font-size: 0.69rem;
+  overflow-wrap: anywhere;
+}
+
+.backup-candidate span {
+  color: var(--faint);
+  font-size: 0.62rem;
+}
+
+.backup-review {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid rgba(244, 187, 95, 0.25);
+  border-radius: 12px;
+  background: var(--amber-soft);
+}
+
+.backup-review-facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.55rem;
+  margin: 0.85rem 0 0;
+}
+
+.backup-review-facts > div {
+  min-width: 0;
+  padding: 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(8, 11, 18, 0.38);
+}
+
+.backup-review-facts dt {
+  color: var(--faint);
+  font-size: 0.58rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.backup-review-facts dd {
+  margin: 0.28rem 0 0;
+  color: #dce4f5;
+  font-size: 0.67rem;
+  overflow-wrap: anywhere;
+}
+
+.backup-warnings {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.75rem;
+}
+
+.backup-warnings:empty {
+  display: none;
+}
+
+.backup-warnings p {
+  margin: 0;
+  padding: 0.6rem 0.7rem;
+  border-left: 2px solid var(--amber);
+  color: #d8bf8b;
+  background: rgba(244, 187, 95, 0.06);
+  font-size: 0.65rem;
+  line-height: 1.5;
+}
+
+.backup-preview-scroll,
+.backup-results-scroll {
+  margin-top: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(5, 8, 14, 0.28);
+}
+
+.backup-preview-table,
+.backup-results-table {
+  min-width: 680px;
+}
+
+.backup-card .limit-note {
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 9px 9px;
+}
+
+.backup-card #backup-outcome-detail {
+  margin: 0.75rem 0 0;
+  color: var(--muted);
+  font-size: 0.68rem;
+  line-height: 1.5;
+}
+
+.backup-card #backup-outcome-dismiss {
+  margin-top: 0.85rem;
+}
+
 .console-footer {
   display: flex;
   width: min(100%, 1600px);
@@ -2125,9 +2439,23 @@ progress::-moz-progress-bar {
 
   .intervention-actions,
   .move-editor-fields,
+  .maintenance-editors,
+  .maintenance-fields,
+  .backup-columns,
+  .backup-review-facts,
   .intervention-review-facts,
   .intervention-outcome-evidence {
     grid-template-columns: 1fr;
+  }
+
+  .maintenance-editor-heading,
+  .backup-heading-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .maintenance-editor-heading .button {
+    width: 100%;
   }
 
   .move-editor-heading .button {

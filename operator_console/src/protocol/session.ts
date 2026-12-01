@@ -8,11 +8,16 @@ import type {
   StealthCancelResult,
   StealthCreateResult,
   StealthCreateSpanResult,
+  StealthExportResult,
+  StealthImportResult,
   StealthMoveRevealedResult,
   StealthOrdersProjection,
   StealthPlanSpanResult,
   StealthRehideResult,
   StealthRepriceNowResult,
+  StealthUpdatePriceConditionResult,
+  StrategyUpdateReplacementLimitResult,
+  StrategyUpdateTargetResult,
   TickerNotificationParams,
 } from "./generated/operator-api";
 import type {
@@ -32,6 +37,11 @@ export const OPERATOR_METHODS = {
   rehideStealthOrder: "v1.stealth.rehide",
   repriceStealthOrderNow: "v1.stealth.reprice_now",
   moveRevealedStealthOrder: "v1.stealth.move_revealed",
+  exportStealthOrders: "v1.stealth.export",
+  importStealthOrders: "v1.stealth.import",
+  updateStealthPriceCondition: "v1.stealth.update_price_condition",
+  updateStrategyTarget: "v1.strategy.update_target",
+  updateStrategyReplacementLimit: "v1.strategy.update_replacement_limit",
 } as const satisfies Readonly<Record<string, OperatorMethod>>;
 
 export const OPERATOR_NOTIFICATIONS = {
@@ -331,6 +341,150 @@ function isStealthMoveRevealedResult(
   );
 }
 
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isStealthExportResult(value: unknown): value is StealthExportResult {
+  if (
+    !isRecord(value) ||
+    value.outcome !== "succeeded" ||
+    !isRecord(value.document)
+  ) {
+    return false;
+  }
+  const document = value.document;
+  return (
+    document.schema === "coinbase.stealth-orders" &&
+    document.version === 2 &&
+    typeof document.exported_at === "string" &&
+    isNonNegativeInteger(document.count) &&
+    Array.isArray(document.orders) &&
+    document.orders.length === document.count &&
+    document.orders.every(isRecord)
+  );
+}
+
+function isImportEntryResult(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (
+    value.succeeded === false &&
+    typeof value.error === "string" &&
+    hasOnlyKeys(value, new Set(["succeeded", "error"]))
+  ) {
+    return true;
+  }
+  if (
+    value.succeeded === false &&
+    typeof value.error === "string" &&
+    "requested_client_order_id" in value &&
+    "product_id" in value &&
+    "side" in value &&
+    hasOnlyKeys(
+      value,
+      new Set([
+        "succeeded",
+        "requested_client_order_id",
+        "product_id",
+        "side",
+        "error",
+      ]),
+    )
+  ) {
+    return true;
+  }
+  return (
+    typeof value.succeeded === "boolean" &&
+    (value.requested_client_order_id === null ||
+      typeof value.requested_client_order_id === "string") &&
+    (value.client_order_id === null ||
+      typeof value.client_order_id === "string") &&
+    typeof value.product_id === "string" &&
+    (value.side === "BUY" || value.side === "SELL") &&
+    (value.error === null || typeof value.error === "string") &&
+    hasOnlyKeys(
+      value,
+      new Set([
+        "succeeded",
+        "requested_client_order_id",
+        "client_order_id",
+        "product_id",
+        "side",
+        "error",
+      ]),
+    )
+  );
+}
+
+function isStealthImportResult(value: unknown): value is StealthImportResult {
+  if (
+    !isRecord(value) ||
+    (value.outcome !== "succeeded" && value.outcome !== "partial") ||
+    !isNonNegativeInteger(value.imported) ||
+    !isNonNegativeInteger(value.total) ||
+    value.imported > value.total ||
+    !Array.isArray(value.results) ||
+    value.results.length !== value.total ||
+    !value.results.every(isImportEntryResult) ||
+    !Array.isArray(value.warnings) ||
+    !value.warnings.every((warning) => typeof warning === "string")
+  ) {
+    return false;
+  }
+  const succeeded = value.results.filter(
+    (result) => isRecord(result) && result.succeeded === true,
+  ).length;
+  return (
+    succeeded === value.imported &&
+    ((value.outcome === "succeeded" && value.imported === value.total) ||
+      (value.outcome === "partial" && value.imported < value.total))
+  );
+}
+
+function isStealthUpdatePriceConditionResult(
+  value: unknown,
+): value is StealthUpdatePriceConditionResult {
+  return (
+    isRecord(value) &&
+    value.outcome === "succeeded" &&
+    typeof value.client_order_id === "string" &&
+    typeof value.price_threshold === "number" &&
+    Number.isFinite(value.price_threshold) &&
+    value.price_threshold > 0 &&
+    (value.hold_duration_seconds === null ||
+      isNonNegativeInteger(value.hold_duration_seconds)) &&
+    isRecord(value.affected_conditions) &&
+    Object.values(value.affected_conditions).every(isRecord)
+  );
+}
+
+function isStrategyUpdateTargetResult(
+  value: unknown,
+): value is StrategyUpdateTargetResult {
+  return (
+    isRecord(value) &&
+    value.outcome === "succeeded" &&
+    typeof value.parent_client_order_id === "string" &&
+    typeof value.target_movement === "number" &&
+    Number.isFinite(value.target_movement) &&
+    value.target_movement >= 0 &&
+    (value.target_movement_type === "P" || value.target_movement_type === "A")
+  );
+}
+
+function isStrategyUpdateReplacementLimitResult(
+  value: unknown,
+): value is StrategyUpdateReplacementLimitResult {
+  return (
+    isRecord(value) &&
+    value.outcome === "succeeded" &&
+    typeof value.parent_client_order_id === "string" &&
+    isNonNegativeInteger(value.max_order_replacements)
+  );
+}
+
 function isMutationMethod(method: OperatorMethod): boolean {
   return (
     method === OPERATOR_METHODS.createStealthOrder ||
@@ -338,7 +492,11 @@ function isMutationMethod(method: OperatorMethod): boolean {
     method === OPERATOR_METHODS.cancelStealthOrder ||
     method === OPERATOR_METHODS.rehideStealthOrder ||
     method === OPERATOR_METHODS.repriceStealthOrderNow ||
-    method === OPERATOR_METHODS.moveRevealedStealthOrder
+    method === OPERATOR_METHODS.moveRevealedStealthOrder ||
+    method === OPERATOR_METHODS.importStealthOrders ||
+    method === OPERATOR_METHODS.updateStealthPriceCondition ||
+    method === OPERATOR_METHODS.updateStrategyTarget ||
+    method === OPERATOR_METHODS.updateStrategyReplacementLimit
   );
 }
 
@@ -818,6 +976,88 @@ export class OperatorSession {
       throw this.#unknownMutationResult(
         OPERATOR_METHODS.moveRevealedStealthOrder,
         "Move response violated its protocol contract",
+      );
+    }
+    return result;
+  }
+
+  public async exportStealthOrders(): Promise<StealthExportResult> {
+    const result = await this.#request(OPERATOR_METHODS.exportStealthOrders, {});
+    if (!isStealthExportResult(result)) {
+      const issue = "Stealth backup export response violated its protocol contract";
+      this.#protocolIssue(issue);
+      throw new Error(issue);
+    }
+    return result;
+  }
+
+  public async importStealthOrders(
+    params: ParamsFor<"v1.stealth.import">,
+  ): Promise<StealthImportResult> {
+    const result = await this.#request(OPERATOR_METHODS.importStealthOrders, params);
+    if (!isStealthImportResult(result)) {
+      throw this.#unknownMutationResult(
+        OPERATOR_METHODS.importStealthOrders,
+        "Stealth backup import response violated its protocol contract",
+      );
+    }
+    return result;
+  }
+
+  public async updateStealthPriceCondition(
+    params: ParamsFor<"v1.stealth.update_price_condition">,
+  ): Promise<StealthUpdatePriceConditionResult> {
+    const result = await this.#request(
+      OPERATOR_METHODS.updateStealthPriceCondition,
+      params,
+    );
+    if (
+      !isStealthUpdatePriceConditionResult(result) ||
+      result.client_order_id !== params.client_order_id ||
+      result.price_threshold !== params.price_threshold ||
+      result.hold_duration_seconds !== (params.hold_duration_seconds ?? null)
+    ) {
+      throw this.#unknownMutationResult(
+        OPERATOR_METHODS.updateStealthPriceCondition,
+        "Price-condition update response violated its protocol contract",
+      );
+    }
+    return result;
+  }
+
+  public async updateStrategyTarget(
+    params: ParamsFor<"v1.strategy.update_target">,
+  ): Promise<StrategyUpdateTargetResult> {
+    const result = await this.#request(OPERATOR_METHODS.updateStrategyTarget, params);
+    if (
+      !isStrategyUpdateTargetResult(result) ||
+      result.parent_client_order_id !== params.parent_client_order_id ||
+      result.target_movement !== params.target_movement ||
+      result.target_movement_type !== params.target_movement_type
+    ) {
+      throw this.#unknownMutationResult(
+        OPERATOR_METHODS.updateStrategyTarget,
+        "Strategy-target update response violated its protocol contract",
+      );
+    }
+    return result;
+  }
+
+  public async updateStrategyReplacementLimit(
+    params: ParamsFor<"v1.strategy.update_replacement_limit">,
+  ): Promise<StrategyUpdateReplacementLimitResult> {
+    const result = await this.#request(
+      OPERATOR_METHODS.updateStrategyReplacementLimit,
+      params,
+    );
+    if (
+      !isStrategyUpdateReplacementLimitResult(result) ||
+      result.parent_client_order_id !== params.parent_client_order_id ||
+      result.max_order_replacements !== params.max_order_replacements
+    ) {
+      throw this.#unknownMutationResult(
+        OPERATOR_METHODS.updateStrategyReplacementLimit,
+        "Replacement-limit update response violated its protocol contract",
       );
     }
     return result;

@@ -168,7 +168,7 @@ WebSocket upgrades and owns no lifecycle, persistence, exchange, or admission
 behavior.
 
 ### `operator_console/`
-Unified TypeScript/Vite client through Stage 5A.
+Unified TypeScript/Vite client through Stage 5B.
 `src/protocol/contracts.ts` derives request/result/notification types from the
 tracked generated declarations; `src/protocol/generated/operator-api.ts` is
 reproducibly compiled from `operator_api/schema.json`. `src/protocol/session.ts`
@@ -181,10 +181,17 @@ evidence; `src/view.ts` owns the coalesced responsive presentation.
 `strategy-composer.ts` and its view own immutable reviewed single/span creation.
 `strategy-interventions.ts` and its view own projection-gated immutable reviews
 for per-order Cancel, Rehide, reprice-now, and move-revealed commands. They do
-not optimistically mutate projections or replay an unknown command. Strategy
-editing, import/export, runtime Resume, cleanup, lifecycle requeue, and shutdown
-remain outside the unified console; the two legacy HTML clients remain
-operational for supported workflows that have not migrated.
+not optimistically mutate projections or replay an unknown command.
+`strategy-maintenance.ts` and its view independently review original-root
+future target movement, future replacement ceiling, and price-condition edits;
+they use `client_order_id`, preserve root ownership, and remain available only
+in live `RUNNING` or `PAUSED` state. `strategy-backup.ts` and its view own
+read-only lossless-v2 active-root export plus frozen-document v2/v1/legacy
+import review, lossy-legacy warnings, bounded previews, and per-entry partial
+outcomes. Import requires `RUNNING` admission and is never automatically
+replayed after a sent or unknown outcome. Runtime Resume, cleanup, lifecycle
+requeue, Pause, and shutdown remain outside the unified console; the two legacy
+HTML clients remain operational for supported workflows that have not migrated.
 
 ### `configuration.py`
 Passive configuration model and loader. Importing it performs no environment,
