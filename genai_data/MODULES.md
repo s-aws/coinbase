@@ -185,6 +185,7 @@ Responsibilities:
 - durable first-decision handling for filled/cancelled terminal paths, with
   exact replay and post-commit cache hydration
 - provisional observation ingestion and exact REST reconciliation dispatch
+- separation of original strategy terms from REST-verified current venue terms
 - ownership classification (`local`, `external`, `unknown`)
 - order/position/status/log publication through an injected execution
   projection sink
@@ -203,6 +204,8 @@ The engine requires a private WebSocket client builder and mechanical
 connection runner and receives WebSocket, fill, and placement hook
 capabilities explicitly. It owns private generation/reconnect/backoff but
 receives a fresh client for each reconnect and stores no exchange credentials.
+Repeated failures before a LIVE generation use bounded exponential backoff and
+open a pause circuit before continuing capped half-open attempts.
 A deliberately isolated constructor gets stateless hook/projection no-ops; the
 supported `main.py` runtime injects the existing shared registries. The engine
 no longer imports dashboard, market-data, integration registry, external
@@ -636,7 +639,9 @@ delivery running with available storage, and zero quarantined lifecycle rows.
   `/api/v3/brokerage/transaction_summary` query parameters.
 - `external/coinbase_websocket.py`: Coinbase WebSocket wrapper and factory.
   It creates a fresh SDK client per call, owns public/private SDK retry policy,
-  and translates SDK close exceptions to `WebSocketConnectionError`.
+  removes the SDK's duplicate console handler while preserving application-root
+  propagation, and translates SDK close exceptions to
+  `WebSocketConnectionError`.
 - `external/websocket_connection.py`: one policy-free mechanical
   create/connect/subscribe/poll/disconnect runner injected into the public
   component and private engine owner.

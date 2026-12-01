@@ -5,6 +5,7 @@ from calculation.resolver import (
     resolve_order_side,
     resolve_order_size,
     resolve_remaining_size,
+    resolve_total_order_size,
 )
 
 
@@ -123,6 +124,31 @@ class TestResolveRemainingSize:
         order = {"leaves_quantity": leaves_value, "base_size": "2.0"}
 
         assert resolve_remaining_size(order) == 2.0
+
+
+class TestResolveTotalOrderSize:
+    """Test total-size reconstruction from cumulative user-channel fields."""
+
+    def test_partial_fill_adds_leaves_and_cumulative(self):
+        order = {
+            "leaves_quantity": "4",
+            "cumulative_quantity": "1",
+            "base_size": "5",
+        }
+
+        assert resolve_total_order_size(order) == 5.0
+
+    def test_edited_open_order_uses_current_leaves(self):
+        order = {
+            "leaves_quantity": "5",
+            "cumulative_quantity": "0",
+            "base_size": "10",
+        }
+
+        assert resolve_total_order_size(order) == 5.0
+
+    def test_absent_leaves_uses_whole_size_fallback(self):
+        assert resolve_total_order_size({"base_size": "2"}) == 2.0
 
 
 class TestHelperIntegration:

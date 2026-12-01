@@ -101,6 +101,7 @@ class OrderExecutionObservation:
     outstanding_hold_amount: Decimal
     metadata: OrderObservationMetadata
     raw_payload: Mapping[str, Any]
+    accepted_limit_price: Optional[Decimal] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +154,7 @@ class AuthoritativeExecutionSummary:
     settled: Optional[bool]
     fill_set_digest: str
     fills: Tuple[AuthoritativeFill, ...]
+    accepted_limit_price: Optional[Decimal] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +186,10 @@ class ExecutionWorkItem:
     last_complete_signature: Optional[str]
     stable_pass_count: int
     last_complete_pass_at: Optional[datetime]
+    venue_accepted_size: Optional[Decimal] = None
+    venue_accepted_price: Optional[Decimal] = None
+    venue_revision: int = 0
+    externally_created: bool = False
 
 
 @dataclass(frozen=True, slots=True)

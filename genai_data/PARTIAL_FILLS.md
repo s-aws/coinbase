@@ -1,6 +1,6 @@
 # Partial Executions and Exact Fill Authority
 
-Reconciled on 2026-11-28.
+Reconciled on 2026-12-01.
 
 ## Current strategy contract
 
@@ -16,7 +16,10 @@ observations. They are persisted in `order_observation_audit` and merged as
 monotonic high-watermarks in `order_execution_state`; they are never decomposed
 into individual fills. Terminal WebSocket status is evidence that exact work is
 due, not an end-of-stream or strategy-effect barrier. Snapshot rows follow the
-same rule.
+same rule. A row with `leaves_quantity` resolves its current accepted total as
+leaves plus cumulative filled size; a size or limit-price disagreement with the
+stored venue terms queues exact REST work without overwriting either original
+strategy intent or the last verified venue terms.
 
 `business/execution_reconciliation.py::ExecutionReconciler` owns the single
 exact path. For one accepted placement it:
@@ -24,8 +27,9 @@ exact path. For one accepted placement it:
 1. reads Get Order;
 2. fully pages List Fills by exchange `order_id`;
 3. reads Get Order again and rejects an aggregate that changed during paging;
-4. verifies immutable order identity, fill count, exact size, weighted price,
-   commissions, hold state, intended-size bounds, and supported fill shape;
+4. verifies immutable order identity, current order configuration, fill count,
+   exact size, weighted price, commissions, hold state, accepted-size bounds,
+   and supported fill shape;
 5. atomically inserts previously unseen exact entries and advances durable
    reconciliation state; and
 6. releases terminal effects only after two identical complete passes at least
@@ -38,6 +42,15 @@ immutable data, receiving an unsupported trade type or quote-sized owned limit
 fill, or discovering changed exact evidence after an applied effect quarantines
 the placement and requests a runtime pause. Incomplete or temporarily changing
 REST evidence remains durable retry work.
+
+Original strategy size and price remain in `order_parent`, and original
+accepted size remains in `order_execution_state.intended_size`. Current
+Coinbase-accepted size/price live in the separate venue-term fields. A changed
+configuration is accepted only for an `externally_created` order and only when
+Get Order contains matching accepted `edit_history` evidence. That transition
+is written once to `order_venue_revision_audit`. An internal-order edit,
+missing/mismatched edit history, or a revision after terminal effects is a
+contradiction and quarantines the placement.
 
 ## Consumer barrier and recovery
 
@@ -73,7 +86,10 @@ uses:
 
 - `fill_ledger` for immutable REST fill entries;
 - `order_execution_state` for accepted identity, provisional high-watermarks,
-  retries, stable-pass evidence, quarantine, and effect acknowledgement; and
+  original intent, current accepted venue terms, retries, stable-pass evidence,
+  quarantine, and effect acknowledgement;
+- `order_venue_revision_audit` for append-only REST-verified external-order
+  revisions; and
 - `order_observation_audit` for immutable provisional exchange evidence.
 
 ## Future partial-fill strategy

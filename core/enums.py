@@ -151,6 +151,7 @@ class ExecutionReconciliationReason(str, Enum):
     PENDING_REARM = "PENDING_REARM"
     PERIODIC_FILL = "PERIODIC_FILL"
     ACCEPTED_PLACEMENT = "ACCEPTED_PLACEMENT"
+    VENUE_TERMS_REVISION = "VENUE_TERMS_REVISION"
 
 
 class ManualMoveCommitOutcome(str, Enum):

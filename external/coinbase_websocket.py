@@ -26,6 +26,7 @@ Usage:
     ... )
 """
 
+import logging
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from coinbase.websocket import (
@@ -35,6 +36,15 @@ from coinbase.websocket import (
 )
 
 from core.exceptions import WebSocketConnectionError
+
+
+def _route_sdk_logs_through_application() -> None:
+    """Remove the SDK's duplicate console sink and retain root propagation."""
+
+    sdk_logger = logging.getLogger("coinbase.WSClient")
+    for handler in tuple(sdk_logger.handlers):
+        sdk_logger.removeHandler(handler)
+    sdk_logger.propagate = True
 
 
 class CoinbaseWebSocketClient:
@@ -337,16 +347,16 @@ class CoinbaseWebSocketClientFactory:
     ) -> CoinbaseWebSocketClient:
         """Create one public client with the retained SDK retry policy."""
 
-        return CoinbaseWebSocketClient(
-            WSClient(
-                verbose=True,
-                api_key=self._api_key,
-                api_secret=self._api_secret,
-                on_open=on_open,
-                on_message=on_message,
-                retry=True,
-            )
+        sdk_client = WSClient(
+            verbose=True,
+            api_key=self._api_key,
+            api_secret=self._api_secret,
+            on_open=on_open,
+            on_message=on_message,
+            retry=True,
         )
+        _route_sdk_logs_through_application()
+        return CoinbaseWebSocketClient(sdk_client)
 
     def create_private(
         self,
@@ -356,13 +366,13 @@ class CoinbaseWebSocketClientFactory:
     ) -> CoinbaseWebSocketClient:
         """Create one private client for the engine-owned reconnect loop."""
 
-        return CoinbaseWebSocketClient(
-            WSUserClient(
-                verbose=True,
-                api_key=self._api_key,
-                api_secret=self._api_secret,
-                on_open=on_open,
-                on_message=on_message,
-                retry=False,
-            )
+        sdk_client = WSUserClient(
+            verbose=True,
+            api_key=self._api_key,
+            api_secret=self._api_secret,
+            on_open=on_open,
+            on_message=on_message,
+            retry=False,
         )
+        _route_sdk_logs_through_application()
+        return CoinbaseWebSocketClient(sdk_client)

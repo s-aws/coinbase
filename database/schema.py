@@ -15,6 +15,7 @@ from database.order import (
     create_fill_ledger_table,
     create_order_event_stream_table,
     create_order_execution_state_table,
+    create_order_venue_revision_audit_table,
     create_order_observation_audit_table,
     create_order_moves_table,
     create_order_parent_table,
@@ -46,6 +47,7 @@ SCHEMA_INITIALIZERS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("fill_ledger", create_fill_ledger_table),
     ("order_event_stream", create_order_event_stream_table),
     ("order_execution_state", create_order_execution_state_table),
+    ("order_venue_revision_audit", create_order_venue_revision_audit_table),
     ("order_observation_audit", create_order_observation_audit_table),
 )
 

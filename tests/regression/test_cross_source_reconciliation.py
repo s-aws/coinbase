@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from business.execution_reconciliation import ExecutionReconciler
 from core.enums import (
     ExecutionEffectStatus,
     ExecutionObservationSource,
+    ExecutionReconciliationReason,
     ExecutionSyncStatus,
     OrderSide,
     OrderStatus,
@@ -107,6 +109,7 @@ def _summary(
         settled=True,
         fill_set_digest=digest,
         fills=exact_fills,
+        accepted_limit_price=Decimal("100"),
     )
 
 
@@ -125,6 +128,8 @@ def _work_item(client_order_id: str) -> ExecutionWorkItem:
         last_complete_signature=None,
         stable_pass_count=0,
         last_complete_pass_at=None,
+        venue_accepted_size=Decimal("1"),
+        venue_accepted_price=Decimal("100"),
     )
 
 
@@ -134,11 +139,15 @@ class _ServicePersistence:
         self.summary: AuthoritativeExecutionSummary | None = None
         self.marked_digest: str | None = None
         self.retry_errors: list[str] = []
+        self.revision_calls: list[dict] = []
+        self.quarantine_reasons: list[str] = []
+        self.pass_work_item: ExecutionWorkItem | None = None
 
     def get_execution_work_item(self, _client_order_id: str):
         return self.work_item
 
     def record_execution_reconciliation_pass(self, **kwargs):
+        self.pass_work_item = kwargs["work_item"]
         self.summary = kwargs["summary"]
         return ReconciliationPassCommit(
             sync_status=ExecutionSyncStatus.CONVERGED,
@@ -163,13 +172,30 @@ class _ServicePersistence:
         self.retry_errors.append(error)
         return True
 
-    def mark_execution_quarantined(self, *_args, **_kwargs):
+    def record_external_venue_order_revision(self, **kwargs):
+        self.revision_calls.append(kwargs)
+        return True
+
+    def mark_execution_quarantined(self, *_args, **kwargs):
+        self.quarantine_reasons.append(kwargs["reason"])
         return True
 
 
 class _PagedRest:
-    def __init__(self, client_order_id: str) -> None:
+    def __init__(
+        self,
+        client_order_id: str,
+        *,
+        accepted_size: str = "1",
+        accepted_price: str = "100",
+        status: str = "FILLED",
+        edit_history: list[dict] | None = None,
+    ) -> None:
         self.client_order_id = client_order_id
+        self.accepted_size = accepted_size
+        self.accepted_price = accepted_price
+        self.status = status
+        self.edit_history = edit_history if edit_history is not None else []
         self.list_calls: list[dict] = []
 
     def get_order(self, order_id: str):
@@ -179,13 +205,20 @@ class _PagedRest:
                 "client_order_id": self.client_order_id,
                 "product_id": "BTC-USDC",
                 "side": "BUY",
-                "status": "FILLED",
+                "status": self.status,
                 "filled_size": "1",
                 "number_of_fills": 2,
                 "average_filled_price": "100.6",
                 "total_fees": "0.25",
                 "outstanding_hold_amount": "0",
-                "settled": True,
+                "settled": self.status == "FILLED",
+                "order_configuration": {
+                    "limit_limit_gtc": {
+                        "base_size": self.accepted_size,
+                        "limit_price": self.accepted_price,
+                    }
+                },
+                "edit_history": self.edit_history,
             }
         }
 
@@ -253,6 +286,140 @@ def test_exact_service_pages_fills_and_delivers_only_committed_entries() -> None
     assert all(call.args[1] is True for call in committed.call_args_list)
     terminal.assert_called_once_with(persistence.summary)
     assert persistence.marked_digest == persistence.summary.fill_set_digest
+
+
+def test_external_accepted_edit_revises_current_terms_without_changing_intent() -> None:
+    client_order_id = "external-edited-order"
+    original = replace(
+        _work_item(client_order_id),
+        intended_size=Decimal("10"),
+        venue_accepted_size=Decimal("10"),
+        venue_accepted_price=Decimal("100"),
+        externally_created=True,
+        provisional_status=OrderStatus.OPEN,
+    )
+    persistence = _ServicePersistence(original)
+    rest = _PagedRest(
+        client_order_id,
+        accepted_size="5",
+        accepted_price="101",
+        status="OPEN",
+        edit_history=[
+            {
+                "price": "101",
+                "size": "5",
+                "replace_accept_timestamp": "2026-12-01T10:10:22.705413986Z",
+            }
+        ],
+    )
+    reconciler = ExecutionReconciler(
+        persistence=persistence,
+        rest_client=rest,
+        on_fill_committed=Mock(),
+        on_execution_converged=Mock(return_value=True),
+        product_metadata_reader=lambda _product_id: {
+            "base_increment": "0.0001",
+            "price_increment": "0.01",
+        },
+        request_pause=Mock(),
+        log_callback=Mock(),
+    )
+
+    result = reconciler.reconcile_once(
+        client_order_id,
+        allow_automation=False,
+        startup=False,
+    )
+
+    assert result is not None
+    assert original.intended_size == Decimal("10")
+    assert len(persistence.revision_calls) == 1
+    assert persistence.revision_calls[0]["expected_size"] == Decimal("10")
+    assert persistence.revision_calls[0]["accepted_size"] == Decimal("5")
+    assert persistence.revision_calls[0]["accepted_price"] == Decimal("101")
+    assert persistence.pass_work_item is not None
+    assert persistence.pass_work_item.intended_size == Decimal("10")
+    assert persistence.pass_work_item.venue_accepted_size == Decimal("5")
+    assert persistence.summary is not None
+    assert persistence.summary.intended_size == Decimal("5")
+    assert persistence.summary.remaining_size == Decimal("4.0")
+    assert persistence.summary.accepted_limit_price == Decimal("101")
+
+
+def test_internal_order_term_change_is_quarantined_without_revision() -> None:
+    client_order_id = "internal-edited-order"
+    persistence = _ServicePersistence(_work_item(client_order_id))
+    rest = _PagedRest(
+        client_order_id,
+        accepted_size="2",
+        accepted_price="100",
+        status="OPEN",
+        edit_history=[
+            {
+                "price": "100",
+                "size": "2",
+                "replace_accept_timestamp": "2026-12-01T10:10:22Z",
+            }
+        ],
+    )
+    pause = Mock()
+    reconciler = ExecutionReconciler(
+        persistence=persistence,
+        rest_client=rest,
+        on_fill_committed=Mock(),
+        on_execution_converged=Mock(return_value=True),
+        product_metadata_reader=lambda _product_id: {},
+        request_pause=pause,
+        log_callback=Mock(),
+    )
+
+    assert reconciler.reconcile_once(
+        client_order_id,
+        allow_automation=False,
+        startup=False,
+    ) is None
+    assert persistence.revision_calls == []
+    assert persistence.quarantine_reasons == [
+        "Coinbase terms changed for an internally owned order"
+    ]
+    pause.assert_called_once_with()
+
+
+def test_external_unverified_term_change_is_quarantined() -> None:
+    client_order_id = "unverified-external-edit"
+    work_item = replace(
+        _work_item(client_order_id),
+        externally_created=True,
+    )
+    persistence = _ServicePersistence(work_item)
+    rest = _PagedRest(
+        client_order_id,
+        accepted_size="2",
+        accepted_price="100",
+        status="OPEN",
+        edit_history=[],
+    )
+    pause = Mock()
+    reconciler = ExecutionReconciler(
+        persistence=persistence,
+        rest_client=rest,
+        on_fill_committed=Mock(),
+        on_execution_converged=Mock(return_value=True),
+        product_metadata_reader=lambda _product_id: {},
+        request_pause=pause,
+        log_callback=Mock(),
+    )
+
+    assert reconciler.reconcile_once(
+        client_order_id,
+        allow_automation=False,
+        startup=False,
+    ) is None
+    assert persistence.revision_calls == []
+    assert persistence.quarantine_reasons == [
+        "current Coinbase terms do not match accepted edit history"
+    ]
+    pause.assert_called_once_with()
 
 
 def test_exact_service_retries_incomplete_page_without_delivering_effects() -> None:
@@ -379,6 +546,13 @@ def test_exact_service_accepts_documented_fee_field_aliases() -> None:
                 "fee": "0.25",
                 "outstanding_hold_amount": "0",
                 "settled": True,
+                "order_configuration": {
+                    "limit_limit_gtc": {
+                        "base_size": "1",
+                        "limit_price": "100",
+                    }
+                },
+                "edit_history": [],
             }
         }
     )
@@ -641,6 +815,125 @@ def test_terminal_websocket_observation_is_only_provisional(
     )[0]["count"] == 0
 
 
+def test_websocket_term_change_queues_rest_without_overwriting_accepted_terms(
+    persisted_execution,
+) -> None:
+    client_order_id, persistence, database = persisted_execution
+    observation = OrderExecutionObservation(
+        client_order_id=client_order_id,
+        exchange_order_id=f"exchange-{client_order_id}",
+        root_client_order_id=client_order_id,
+        product_id="BTC-USDC",
+        side=OrderSide.BUY,
+        status=OrderStatus.OPEN,
+        intended_size=Decimal("0.5"),
+        cumulative_filled_size=Decimal("0"),
+        filled_value=Decimal("0"),
+        total_fees=Decimal("0"),
+        number_of_fills=0,
+        completion_percentage=Decimal("0"),
+        outstanding_hold_amount=Decimal("0"),
+        metadata=OrderObservationMetadata(
+            source=ExecutionObservationSource.WS_USER,
+            generation=1,
+            sequence_num=11,
+            exchange_timestamp="2026-12-01T10:10:23Z",
+            wire_event_type="update",
+        ),
+        raw_payload={"status": "OPEN", "leaves_quantity": "0.5"},
+        accepted_limit_price=Decimal("100"),
+    )
+
+    commit = persistence.merge_order_execution_observation(observation)
+    state = database.execute_query(
+        """
+        SELECT intended_size, venue_accepted_size, venue_accepted_price,
+               sync_status, sync_reason
+          FROM order_execution_state
+         WHERE client_order_id = %s
+        """,
+        (client_order_id,),
+    )[0]
+
+    assert commit.reconciliation_required is True
+    assert commit.reason is ExecutionReconciliationReason.VENUE_TERMS_REVISION
+    assert state == {
+        "intended_size": Decimal("1"),
+        "venue_accepted_size": Decimal("1"),
+        "venue_accepted_price": Decimal("100.0"),
+        "sync_status": ExecutionSyncStatus.PENDING.value,
+        "sync_reason": ExecutionReconciliationReason.VENUE_TERMS_REVISION.value,
+    }
+
+
+def test_first_websocket_observation_uses_parent_terms_until_rest_verifies() -> None:
+    client_order_id = f"external-first-{uuid4().hex[:16]}"
+    database = PostgresDB()
+    persistence = DatabaseOrderPersistenceAdapter(database)
+    persistence.insert_order_parent(
+        client_order_id=client_order_id,
+        product_id="BTC-USDC",
+        side="BUY",
+        size=10.0,
+        price=100.0,
+        target_movement=0.01,
+        status="OPEN",
+        externally_created=True,
+    )
+    observation = OrderExecutionObservation(
+        client_order_id=client_order_id,
+        exchange_order_id=f"exchange-{client_order_id}",
+        root_client_order_id=client_order_id,
+        product_id="BTC-USDC",
+        side=OrderSide.BUY,
+        status=OrderStatus.OPEN,
+        intended_size=Decimal("5"),
+        cumulative_filled_size=Decimal("0"),
+        filled_value=Decimal("0"),
+        total_fees=Decimal("0"),
+        number_of_fills=0,
+        completion_percentage=Decimal("0"),
+        outstanding_hold_amount=Decimal("0"),
+        metadata=OrderObservationMetadata(
+            source=ExecutionObservationSource.WS_USER,
+            generation=1,
+            sequence_num=1,
+            exchange_timestamp="2026-12-01T10:10:23Z",
+            wire_event_type="snapshot",
+        ),
+        raw_payload={"status": "OPEN", "leaves_quantity": "5"},
+        accepted_limit_price=Decimal("101"),
+    )
+
+    try:
+        commit = persistence.merge_order_execution_observation(observation)
+        state = database.execute_query(
+            """
+            SELECT intended_size, venue_accepted_size, venue_accepted_price,
+                   sync_status, sync_reason
+              FROM order_execution_state
+             WHERE client_order_id = %s
+            """,
+            (client_order_id,),
+        )[0]
+
+        assert commit.reconciliation_required is True
+        assert commit.reason is ExecutionReconciliationReason.VENUE_TERMS_REVISION
+        assert state == {
+            "intended_size": Decimal("10.0"),
+            "venue_accepted_size": Decimal("10.0"),
+            "venue_accepted_price": Decimal("100.0"),
+            "sync_status": ExecutionSyncStatus.PENDING.value,
+            "sync_reason": ExecutionReconciliationReason.VENUE_TERMS_REVISION.value,
+        }
+    finally:
+        database.execute_update(
+            "DELETE FROM order_parent WHERE client_order_id = %s",
+            (client_order_id,),
+        )
+        database.disconnect()
+
+
 def test_accepted_execution_identity_cannot_change_size(
     persisted_execution,
 ) -> None:
@@ -658,6 +951,98 @@ def test_accepted_execution_identity_cannot_change_size(
             side="BUY",
             intended_size=Decimal("2"),
         )
+
+
+def test_external_venue_revision_is_audited_without_mutating_strategy_intent() -> None:
+    client_order_id = f"external-edit-{uuid4().hex[:16]}"
+    database = PostgresDB()
+    persistence = DatabaseOrderPersistenceAdapter(database)
+    persistence.insert_order_parent(
+        client_order_id=client_order_id,
+        product_id="BTC-USDC",
+        side="BUY",
+        size=10.0,
+        price=100.0,
+        target_movement=0.01,
+        status="OPEN",
+        externally_created=True,
+    )
+    persistence.record_accepted_execution(
+        client_order_id=client_order_id,
+        root_client_order_id=client_order_id,
+        exchange_order_id=f"exchange-{client_order_id}",
+        product_id="BTC-USDC",
+        side="BUY",
+        intended_size=Decimal("10"),
+        accepted_price=Decimal("100"),
+    )
+    accepted_at = datetime(2026, 12, 1, 10, 10, 22, tzinfo=timezone.utc)
+    digest = "a" * 64
+    revision = {
+        "price": "101",
+        "size": "5",
+        "replace_accept_timestamp": accepted_at.isoformat(),
+    }
+
+    try:
+        assert persistence.record_external_venue_order_revision(
+            client_order_id=client_order_id,
+            exchange_order_id=f"exchange-{client_order_id}",
+            expected_venue_revision=0,
+            expected_size=Decimal("10"),
+            expected_price=Decimal("100"),
+            accepted_size=Decimal("5"),
+            accepted_price=Decimal("101"),
+            replace_accept_timestamp=accepted_at,
+            evidence_digest=digest,
+            raw_revision=revision,
+        ) is True
+        assert persistence.record_external_venue_order_revision(
+            client_order_id=client_order_id,
+            exchange_order_id=f"exchange-{client_order_id}",
+            expected_venue_revision=0,
+            expected_size=Decimal("10"),
+            expected_price=Decimal("100"),
+            accepted_size=Decimal("5"),
+            accepted_price=Decimal("101"),
+            replace_accept_timestamp=accepted_at,
+            evidence_digest=digest,
+            raw_revision=revision,
+        ) is True
+
+        rows = database.execute_query(
+            """
+            SELECT p.size, p.price, s.intended_size,
+                   s.venue_accepted_size, s.venue_accepted_price,
+                   s.venue_revision, s.sync_reason,
+                   COUNT(a.id) OVER () AS audit_count
+              FROM order_parent AS p
+              JOIN order_execution_state AS s
+                ON s.client_order_id = p.client_order_id
+              JOIN order_venue_revision_audit AS a
+                ON a.client_order_id = p.client_order_id
+             WHERE p.client_order_id = %s
+            """,
+            (client_order_id,),
+        )
+        assert rows == [
+            {
+                "size": Decimal("10.0"),
+                "price": Decimal("100.0"),
+                "intended_size": Decimal("10"),
+                "venue_accepted_size": Decimal("5"),
+                "venue_accepted_price": Decimal("101"),
+                "venue_revision": 1,
+                "sync_reason": "VENUE_TERMS_REVISION",
+                "audit_count": 1,
+            }
+        ]
+    finally:
+        database.execute_update(
+            "DELETE FROM order_parent WHERE client_order_id = %s",
+            (client_order_id,),
+        )
+        database.disconnect()
 
 
 def test_startup_rejects_exchange_open_local_order_without_execution_identity() -> None:

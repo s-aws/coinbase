@@ -107,6 +107,7 @@ from core.runtime_controller import (
 )
 from calculation.resolver import (
     resolve_order_size,
+    resolve_total_order_size,
     resolve_order_side,
     resolve_cumulative_filled,
     resolve_remaining_size,
@@ -147,6 +148,11 @@ from core.user_feed_processor import (
     UserStreamEnvelope,
     _KeyedSerialDispatcher,
 )
+
+
+_USER_WS_RECONNECT_BASE_SECONDS = 1.0
+_USER_WS_RECONNECT_MAX_SECONDS = 30.0
+_USER_WS_RECONNECT_CIRCUIT_THRESHOLD = 5
 
 
 class OrderEngineRestClient(Protocol):
@@ -821,6 +827,15 @@ class OrderEngine:
         )
         if number_of_fills != number_of_fills.to_integral_value():
             raise OrderProcessingError("number_of_fills must be an integer")
+        accepted_limit_price = None
+        raw_limit_price = order.get("limit_price")
+        if raw_limit_price not in (None, ""):
+            parsed_limit_price = self._observation_decimal(
+                raw_limit_price,
+                "limit_price",
+            )
+            if parsed_limit_price > 0:
+                accepted_limit_price = parsed_limit_price
         return OrderExecutionObservation(
             client_order_id=client_order_id,
             exchange_order_id=str(order["order_id"]),
@@ -829,7 +844,7 @@ class OrderEngine:
             side=side,
             status=status,
             intended_size=self._observation_decimal(
-                resolve_order_size(order),
+                resolve_total_order_size(order),
                 "order_size",
             ),
             cumulative_filled_size=self._observation_decimal(
@@ -857,6 +872,7 @@ class OrderEngine:
             raw_payload=deepcopy(
                 order if raw_payload is None else raw_payload
             ),
+            accepted_limit_price=accepted_limit_price,
         )
 
     def _record_execution_observation(
@@ -955,10 +971,12 @@ class OrderEngine:
                 summary.client_order_id
             ) or {}
             existing = dict(parent)
-        accepted_price = existing.get(
-            "limit_price",
-            existing.get("price", 0),
-        )
+        accepted_price = summary.accepted_limit_price
+        if accepted_price is None:
+            accepted_price = existing.get(
+                "limit_price",
+                existing.get("price", 0),
+            )
         if accepted_price in (None, ""):
             accepted_price = 0
         exact_price = (
@@ -1456,7 +1474,7 @@ class OrderEngine:
                 client_order_id=client_order_id,
                 product_id=order["product_id"],
                 side=order["order_side"],
-                size=float(resolve_order_size(order)),
+                size=float(resolve_total_order_size(order)),
                 price=float(self.order_limit_price_or_avg_price(order)),
                 target_movement=float(
                     self.orderbook.parent_order_ids[client_order_id]["target_movement"]["movement"]
@@ -4993,6 +5011,8 @@ class OrderEngine:
         if self._shutdown_event.is_set() or not channels:
             return
 
+        consecutive_failures = 0
+        circuit_open = False
         while not self._shutdown_event.is_set():
             reconnect_event = threading.Event()
             generation_ref = {"value": None}
@@ -5046,13 +5066,52 @@ class OrderEngine:
             if self._shutdown_event.is_set() or not should_reconnect:
                 return
 
+            with self._user_feed_lock:
+                completed_live_bootstrap = (
+                    self._user_feed_phase is UserFeedPhase.LIVE
+                )
+            if completed_live_bootstrap:
+                consecutive_failures = 0
+                circuit_open = False
+            consecutive_failures += 1
+
             generation = generation_ref["value"]
             if generation is not None:
                 self._mark_user_stream_desynchronized(
                     generation=generation,
                     reason="user_connection_restarting",
                 )
-            if self._shutdown_event.wait(timeout=0.25):
+            exponent = min(max(consecutive_failures - 1, 0), 16)
+            retry_delay = min(
+                _USER_WS_RECONNECT_MAX_SECONDS,
+                _USER_WS_RECONNECT_BASE_SECONDS * (2**exponent),
+            )
+            if (
+                consecutive_failures
+                >= _USER_WS_RECONNECT_CIRCUIT_THRESHOLD
+                and not circuit_open
+            ):
+                circuit_open = True
+                get_runtime_controller().request_pause()
+                self.log_message(
+                    "error",
+                    self.build_event_log_payload(
+                        "user_websocket_reconnect_circuit_open",
+                        consecutive_failures=consecutive_failures,
+                        retry_delay_seconds=retry_delay,
+                    ),
+                )
+            else:
+                self.log_message(
+                    "warning",
+                    self.build_event_log_payload(
+                        "user_websocket_reconnect_backoff",
+                        consecutive_failures=consecutive_failures,
+                        retry_delay_seconds=retry_delay,
+                        circuit_open=circuit_open,
+                    ),
+                )
+            if self._shutdown_event.wait(timeout=retry_delay):
                 return
 
     def start_background_threads(self) -> None:

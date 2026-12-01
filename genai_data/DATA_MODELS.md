@@ -499,15 +499,24 @@ Normalized event timeline across placement, status changes, triggers, and hooks.
 ### `order_execution_state`
 
 One row per accepted placement. It freezes internal/root/exchange identity,
-product, side, and intended size; stores monotonic provisional high-watermarks;
-and owns exact REST aggregate state, retry scheduling, stable-pass evidence,
-quarantine reason, converged fill-set digest, and terminal-effect
-acknowledgement. `ExecutionSyncStatus` and `ExecutionEffectStatus` define the
-closed state vocabularies.
+product, side, and original intended size; stores the current REST-verified
+`venue_accepted_size`, `venue_accepted_price`, and monotonic `venue_revision`;
+stores provisional high-watermarks; and owns exact REST aggregate state, retry
+scheduling, stable-pass evidence, quarantine reason, converged fill-set digest,
+and terminal-effect acknowledgement. `ExecutionSyncStatus` and
+`ExecutionEffectStatus` define the closed state vocabularies.
 
 For Hotpoint placements this row is committed atomically with its
 `order_parent` root after explicit exchange acceptance; the exchange ID is then
 the only identifier eligible for decay cancellation at Coinbase.
+
+### `order_venue_revision_audit`
+
+Append-only evidence for accepted Coinbase revisions of externally created
+orders. Each `(client_order_id, venue_revision)` records prior/current size and
+price, exchange `order_id`, Coinbase `replace_accept_timestamp`, an idempotent
+evidence digest, and the matching raw edit-history object. It never replaces
+original strategy intent.
 
 ### `order_observation_audit`
 

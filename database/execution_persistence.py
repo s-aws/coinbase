@@ -829,6 +829,7 @@ class DatabaseOrderPersistenceAdapter:
         product_id: str,
         side: str,
         intended_size: Any,
+        accepted_price: Any = None,
     ) -> bool:
         return order_db.record_accepted_execution(
             client_order_id=client_order_id,
@@ -837,6 +838,7 @@ class DatabaseOrderPersistenceAdapter:
             product_id=product_id,
             side=side,
             intended_size=intended_size,
+            accepted_price=accepted_price,
             db_client=self._db_client,
         )
 
@@ -1023,6 +1025,12 @@ class DatabaseOrderPersistenceAdapter:
     ) -> ExecutionObservationCommit:
         return order_db.merge_order_execution_observation(
             observation,
+            db_client=self._db_client,
+        )
+
+    def record_external_venue_order_revision(self, **kwargs: Any) -> bool:
+        return order_db.record_external_venue_order_revision(
+            **kwargs,
             db_client=self._db_client,
         )
 

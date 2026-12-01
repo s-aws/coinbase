@@ -5083,6 +5083,15 @@ def create_order_execution_state_table(
                 product_id VARCHAR(255) NOT NULL,
                 side VARCHAR(10) NOT NULL CHECK (side IN ('BUY', 'SELL')),
                 intended_size NUMERIC NOT NULL CHECK (intended_size >= 0),
+                venue_accepted_size NUMERIC NOT NULL
+                    CONSTRAINT order_execution_venue_size_nonnegative
+                    CHECK (venue_accepted_size >= 0),
+                venue_accepted_price NUMERIC
+                    CONSTRAINT order_execution_venue_price_positive
+                    CHECK (venue_accepted_price > 0),
+                venue_revision BIGINT NOT NULL DEFAULT 0
+                    CONSTRAINT order_execution_venue_revision_nonnegative
+                    CHECK (venue_revision >= 0),
                 provisional_status VARCHAR(20),
                 max_provisional_filled_size NUMERIC NOT NULL DEFAULT 0,
                 max_provisional_filled_value NUMERIC NOT NULL DEFAULT 0,
@@ -5132,7 +5141,115 @@ def create_order_execution_state_table(
                 ON order_execution_state(root_client_order_id);
             """
         )
+        cursor.execute(
+            "ALTER TABLE order_execution_state ADD COLUMN IF NOT EXISTS "
+            "venue_accepted_size NUMERIC"
+        )
+        cursor.execute(
+            "ALTER TABLE order_execution_state ADD COLUMN IF NOT EXISTS "
+            "venue_accepted_price NUMERIC"
+        )
+        cursor.execute(
+            "ALTER TABLE order_execution_state ADD COLUMN IF NOT EXISTS "
+            "venue_revision BIGINT NOT NULL DEFAULT 0"
+        )
+        cursor.execute(
+            """
+            UPDATE order_execution_state
+               SET venue_accepted_size = intended_size
+             WHERE venue_accepted_size IS NULL
+            """
+        )
+        cursor.execute(
+            """
+            UPDATE order_execution_state AS state
+               SET venue_accepted_price = parent.price
+              FROM order_parent AS parent
+             WHERE parent.client_order_id = state.client_order_id
+               AND state.venue_accepted_price IS NULL
+               AND parent.price > 0
+            """
+        )
+        cursor.execute(
+            "ALTER TABLE order_execution_state ALTER COLUMN "
+            "venue_accepted_size SET NOT NULL"
+        )
+        cursor.execute(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1
+                      FROM pg_constraint
+                     WHERE conname = 'order_execution_venue_size_nonnegative'
+                       AND conrelid = 'order_execution_state'::regclass
+                ) THEN
+                    ALTER TABLE order_execution_state
+                    ADD CONSTRAINT order_execution_venue_size_nonnegative
+                    CHECK (venue_accepted_size >= 0);
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1
+                      FROM pg_constraint
+                     WHERE conname = 'order_execution_venue_price_positive'
+                       AND conrelid = 'order_execution_state'::regclass
+                ) THEN
+                    ALTER TABLE order_execution_state
+                    ADD CONSTRAINT order_execution_venue_price_positive
+                    CHECK (
+                        venue_accepted_price IS NULL
+                        OR venue_accepted_price > 0
+                    );
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1
+                      FROM pg_constraint
+                     WHERE conname = 'order_execution_venue_revision_nonnegative'
+                       AND conrelid = 'order_execution_state'::regclass
+                ) THEN
+                    ALTER TABLE order_execution_state
+                    ADD CONSTRAINT order_execution_venue_revision_nonnegative
+                    CHECK (venue_revision >= 0);
+                END IF;
+            END $$;
+            """
+        )
         print("order_execution_state table done.")
+
+
+def create_order_venue_revision_audit_table(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> None:
+    """Create immutable REST evidence for accepted Coinbase order revisions."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    with client.get_cursor() as cursor:
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS order_venue_revision_audit (
+                id BIGSERIAL PRIMARY KEY,
+                client_order_id VARCHAR(40) NOT NULL,
+                exchange_order_id TEXT NOT NULL,
+                venue_revision BIGINT NOT NULL CHECK (venue_revision > 0),
+                previous_size NUMERIC NOT NULL CHECK (previous_size >= 0),
+                accepted_size NUMERIC NOT NULL CHECK (accepted_size > 0),
+                previous_price NUMERIC,
+                accepted_price NUMERIC NOT NULL CHECK (accepted_price > 0),
+                replace_accept_timestamp TIMESTAMPTZ NOT NULL,
+                evidence_digest VARCHAR(64) NOT NULL,
+                raw_revision_json JSONB NOT NULL,
+                observed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (client_order_id)
+                    REFERENCES order_parent(client_order_id) ON DELETE CASCADE,
+                UNIQUE (client_order_id, venue_revision),
+                UNIQUE (client_order_id, evidence_digest)
+            );
+            CREATE INDEX IF NOT EXISTS idx_order_venue_revision_exchange
+                ON order_venue_revision_audit(exchange_order_id);
+            """
+        )
+        print("order_venue_revision_audit table done.")
 
 
 def create_order_observation_audit_table(
@@ -6400,6 +6517,7 @@ def _commit_stealth_placement_status(
                 product_id=attempt.product_id,
                 accepted_side=attempt.side.value,
                 accepted_size=attempt.size,
+                accepted_price=attempt.limit_price,
             )
             if validation_error is not None:
                 raise DatabaseTransactionError(
@@ -6739,7 +6857,8 @@ def recover_accepted_stealth_placement_attempt(
 
 _EXECUTION_STATE_SELECT = """
     client_order_id, root_client_order_id, exchange_order_id, product_id,
-    side, intended_size, provisional_status,
+    side, intended_size, venue_accepted_size, venue_accepted_price,
+    venue_revision, provisional_status,
     max_provisional_filled_size, max_provisional_filled_value,
     max_provisional_total_fees, max_provisional_number_of_fills,
     max_completion_percentage, outstanding_hold_amount,
@@ -6782,6 +6901,18 @@ def _execution_work_item(row: Dict[str, Any]) -> ExecutionWorkItem:
         ),
         stable_pass_count=int(row["stable_pass_count"] or 0),
         last_complete_pass_at=row.get("last_complete_pass_at"),
+        venue_accepted_size=(
+            Decimal(row["venue_accepted_size"])
+            if row.get("venue_accepted_size") is not None
+            else Decimal(row["intended_size"])
+        ),
+        venue_accepted_price=(
+            Decimal(row["venue_accepted_price"])
+            if row.get("venue_accepted_price") is not None
+            else None
+        ),
+        venue_revision=int(row.get("venue_revision") or 0),
+        externally_created=bool(row.get("externally_created", False)),
     )
 
 
@@ -6835,6 +6966,7 @@ def _record_accepted_execution_with_cursor(
     product_id: str,
     accepted_side: str,
     accepted_size: Decimal,
+    accepted_price: Optional[Decimal] = None,
 ) -> Optional[str]:
     """Record accepted identity in an existing transaction.
 
@@ -6845,7 +6977,7 @@ def _record_accepted_execution_with_cursor(
 
     cursor.execute(
         """
-        SELECT client_order_id, parent_order_id, product_id, side
+        SELECT client_order_id, parent_order_id, product_id, side, price
           FROM order_parent
          WHERE client_order_id = %s
          FOR UPDATE
@@ -6863,6 +6995,14 @@ def _record_accepted_execution_with_cursor(
         or str(parent[3]) != accepted_side
     ):
         return "accepted execution product/side identity mismatch"
+    effective_price = accepted_price
+    if effective_price is None:
+        try:
+            effective_price = Decimal(parent[4])
+        except (InvalidOperation, TypeError, ValueError):
+            return "accepted execution price is invalid"
+    if not effective_price.is_finite() or effective_price <= 0:
+        return "accepted execution price must be finite and positive"
 
     cursor.execute(
         f"""
@@ -6896,7 +7036,17 @@ def _record_accepted_execution_with_cursor(
             """
             UPDATE order_execution_state
                SET exchange_order_id = %s,
-                   intended_size = %s,
+                   intended_size = CASE
+                       WHEN intended_size = 0 THEN %s
+                       ELSE intended_size
+                   END,
+                   venue_accepted_size = CASE
+                       WHEN venue_accepted_size = 0 THEN %s
+                       ELSE venue_accepted_size
+                   END,
+                   venue_accepted_price = COALESCE(
+                       venue_accepted_price, %s
+                   ),
                    sync_status = CASE
                        WHEN sync_status = 'QUARANTINED'
                        THEN sync_status
@@ -6918,6 +7068,8 @@ def _record_accepted_execution_with_cursor(
             (
                 exchange_order_id,
                 accepted_size,
+                accepted_size,
+                effective_price,
                 ExecutionReconciliationReason.ACCEPTED_PLACEMENT.value,
                 client_order_id,
             ),
@@ -6928,9 +7080,9 @@ def _record_accepted_execution_with_cursor(
         """
         INSERT INTO order_execution_state (
             client_order_id, root_client_order_id, exchange_order_id,
-            product_id, side, intended_size, sync_status, sync_reason,
-            next_attempt_at
-        ) VALUES (%s, %s, %s, %s, %s, %s, 'PENDING', %s,
+            product_id, side, intended_size, venue_accepted_size,
+            venue_accepted_price, sync_status, sync_reason, next_attempt_at
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'PENDING', %s,
                   CURRENT_TIMESTAMP)
         """,
         (
@@ -6940,6 +7092,8 @@ def _record_accepted_execution_with_cursor(
             product_id,
             accepted_side,
             accepted_size,
+            accepted_size,
+            effective_price,
             ExecutionReconciliationReason.ACCEPTED_PLACEMENT.value,
         ),
     )
@@ -6954,6 +7108,7 @@ def record_accepted_execution(
     product_id: str,
     side: str,
     intended_size: Any,
+    accepted_price: Any = None,
     db_client: Optional[PostgresDB] = None,
 ) -> bool:
     """Persist the internal/exchange identity immediately after acceptance."""
@@ -6965,6 +7120,20 @@ def record_accepted_execution(
         side=side,
         intended_size=intended_size,
     )
+    normalized_price: Optional[Decimal] = None
+    if accepted_price not in (None, ""):
+        try:
+            normalized_price = Decimal(str(accepted_price))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise DatabaseTransactionError(
+                "Accepted execution price is invalid",
+                client_order_id=client_order_id,
+            ) from exc
+        if not normalized_price.is_finite() or normalized_price <= 0:
+            raise DatabaseTransactionError(
+                "Accepted execution price must be finite and positive",
+                client_order_id=client_order_id,
+            )
     client = db_client if db_client is not None else DB_CLIENT
     with client.get_cursor() as cursor:
         validation_error = _record_accepted_execution_with_cursor(
@@ -6975,6 +7144,7 @@ def record_accepted_execution(
             product_id=product_id,
             accepted_side=accepted_side,
             accepted_size=accepted_size,
+            accepted_price=normalized_price,
         )
     if validation_error is not None:
         raise DatabaseTransactionError(
@@ -7048,6 +7218,7 @@ def commit_accepted_hotpoint_placement(
                     product_id=placement.product_id,
                     accepted_side=accepted_side,
                     accepted_size=accepted_size,
+                    accepted_price=accepted_price,
                 )
             if validation_error is not None:
                 cursor.execute("ROLLBACK")
@@ -7095,8 +7266,13 @@ def merge_order_execution_observation(
                 """
                 INSERT INTO order_execution_state (
                     client_order_id, root_client_order_id, exchange_order_id,
-                    product_id, side, intended_size
-                ) VALUES (%s, %s, %s, %s, %s, %s)
+                    product_id, side, intended_size, venue_accepted_size,
+                    venue_accepted_price
+                )
+                SELECT %s, %s, %s, %s, %s,
+                       parent.size, parent.size, parent.price
+                  FROM order_parent AS parent
+                 WHERE parent.client_order_id = %s
                 RETURNING *
                 """,
                 (
@@ -7105,7 +7281,7 @@ def merge_order_execution_observation(
                     observation.exchange_order_id,
                     observation.product_id,
                     observation.side.value,
-                    observation.intended_size,
+                    observation.client_order_id,
                 ),
             )
             existing = _execution_state_row(cursor, cursor.fetchone())
@@ -7134,17 +7310,6 @@ def merge_order_execution_observation(
                 "Execution observation product/side identity conflict",
                 client_order_id=observation.client_order_id,
             )
-        stored_intended_size = Decimal(existing["intended_size"])
-        if (
-            stored_intended_size > 0
-            and observation.intended_size > 0
-            and stored_intended_size != observation.intended_size
-        ):
-            raise DatabaseTransactionError(
-                "Execution observation intended-size identity conflict",
-                client_order_id=observation.client_order_id,
-            )
-
         metadata = observation.metadata
         cursor.execute(
             """
@@ -7198,9 +7363,30 @@ def merge_order_execution_observation(
             or observation.number_of_fills
             > int(existing["max_provisional_number_of_fills"])
         )
+        stored_venue_size = Decimal(
+            existing.get("venue_accepted_size")
+            if existing.get("venue_accepted_size") is not None
+            else existing["intended_size"]
+        )
+        stored_venue_price = (
+            Decimal(existing["venue_accepted_price"])
+            if existing.get("venue_accepted_price") is not None
+            else None
+        )
+        venue_terms_changed = (
+            stored_venue_size > 0
+            and observation.intended_size > 0
+            and stored_venue_size != observation.intended_size
+        ) or (
+            stored_venue_price is not None
+            and observation.accepted_limit_price is not None
+            and stored_venue_price != observation.accepted_limit_price
+        )
         is_terminal = observation.status in terminal_statuses
         reason: Optional[ExecutionReconciliationReason] = None
-        if is_terminal:
+        if venue_terms_changed:
+            reason = ExecutionReconciliationReason.VENUE_TERMS_REVISION
+        elif is_terminal:
             reason = ExecutionReconciliationReason.TERMINAL_OBSERVATION
         elif cumulative_advance:
             reason = (
@@ -7233,6 +7419,13 @@ def merge_order_execution_observation(
                        WHEN intended_size = 0 THEN %s
                        ELSE intended_size
                    END,
+                   venue_accepted_size = CASE
+                       WHEN venue_accepted_size = 0 THEN %s
+                       ELSE venue_accepted_size
+                   END,
+                   venue_accepted_price = COALESCE(
+                       venue_accepted_price, %s
+                   ),
                    provisional_status = %s,
                    max_provisional_filled_size = GREATEST(
                        max_provisional_filled_size, %s
@@ -7261,6 +7454,8 @@ def merge_order_execution_observation(
             (
                 observation.exchange_order_id,
                 observation.intended_size,
+                observation.intended_size,
+                observation.accepted_limit_price,
                 latched_status,
                 observation.cumulative_filled_size,
                 observation.filled_value,
@@ -7280,6 +7475,218 @@ def merge_order_execution_observation(
             reconciliation_required=reconciliation_required,
             reason=reason,
         )
+
+
+def record_external_venue_order_revision(
+    *,
+    client_order_id: str,
+    exchange_order_id: str,
+    expected_venue_revision: int,
+    expected_size: Decimal,
+    expected_price: Decimal,
+    accepted_size: Decimal,
+    accepted_price: Decimal,
+    replace_accept_timestamp: datetime,
+    evidence_digest: str,
+    raw_revision: Mapping[str, Any],
+    db_client: Optional[PostgresDB] = None,
+) -> bool:
+    """Atomically audit and apply one REST-verified external-order edit.
+
+    Original strategy intent remains in ``order_parent`` and
+    ``order_execution_state.intended_size``. Only current venue terms and their
+    append-only evidence advance here.
+    """
+
+    decimals = {
+        "expected_size": expected_size,
+        "expected_price": expected_price,
+        "accepted_size": accepted_size,
+        "accepted_price": accepted_price,
+    }
+    for label, value in decimals.items():
+        if not isinstance(value, Decimal) or not value.is_finite():
+            raise DatabaseTransactionError(
+                f"Venue revision {label} is invalid",
+                client_order_id=client_order_id,
+            )
+    if (
+        expected_size < 0
+        or expected_price <= 0
+        or accepted_size <= 0
+        or accepted_price <= 0
+        or expected_venue_revision < 0
+    ):
+        raise DatabaseTransactionError(
+            "Venue revision terms are outside their valid range",
+            client_order_id=client_order_id,
+        )
+    if (
+        not isinstance(replace_accept_timestamp, datetime)
+        or replace_accept_timestamp.tzinfo is None
+    ):
+        raise DatabaseTransactionError(
+            "Venue revision acceptance timestamp is invalid",
+            client_order_id=client_order_id,
+        )
+    if (
+        not isinstance(evidence_digest, str)
+        or len(evidence_digest) != 64
+        or any(character not in "0123456789abcdef" for character in evidence_digest)
+    ):
+        raise DatabaseTransactionError(
+            "Venue revision evidence digest is invalid",
+            client_order_id=client_order_id,
+        )
+    if not isinstance(raw_revision, Mapping):
+        raise DatabaseTransactionError(
+            "Venue revision raw evidence is invalid",
+            client_order_id=client_order_id,
+        )
+
+    client = db_client if db_client is not None else DB_CLIENT
+    with client.get_cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT externally_created
+              FROM order_parent
+             WHERE client_order_id = %s
+             FOR UPDATE
+            """,
+            (client_order_id,),
+        )
+        parent = cursor.fetchone()
+        if parent is None:
+            raise DatabaseTransactionError(
+                "Venue revision has no order_parent row",
+                client_order_id=client_order_id,
+            )
+        if not bool(parent[0]):
+            raise DatabaseTransactionError(
+                "Venue revision is not permitted for an internally owned order",
+                client_order_id=client_order_id,
+            )
+
+        cursor.execute(
+            f"""
+            SELECT {_EXECUTION_STATE_SELECT}
+              FROM order_execution_state
+             WHERE client_order_id = %s
+             FOR UPDATE
+            """,
+            (client_order_id,),
+        )
+        raw_state = cursor.fetchone()
+        if raw_state is None:
+            raise DatabaseTransactionError(
+                "Venue revision has no execution state",
+                client_order_id=client_order_id,
+            )
+        state = _execution_state_row(cursor, raw_state)
+        if str(state.get("exchange_order_id") or "") != str(exchange_order_id):
+            raise DatabaseTransactionError(
+                "Venue revision exchange identity conflict",
+                client_order_id=client_order_id,
+            )
+
+        current_size = Decimal(state["venue_accepted_size"])
+        current_price = (
+            Decimal(state["venue_accepted_price"])
+            if state.get("venue_accepted_price") is not None
+            else None
+        )
+        current_revision = int(state.get("venue_revision") or 0)
+        cursor.execute(
+            """
+            SELECT venue_revision
+              FROM order_venue_revision_audit
+             WHERE client_order_id = %s
+               AND evidence_digest = %s
+            """,
+            (client_order_id, evidence_digest),
+        )
+        evidence_row = cursor.fetchone()
+        if (
+            evidence_row is not None
+            and int(evidence_row[0]) == current_revision
+            and current_revision == expected_venue_revision + 1
+            and current_size == accepted_size
+            and current_price == accepted_price
+        ):
+            return True
+        if (
+            current_revision != expected_venue_revision
+            or current_size != expected_size
+            or current_price != expected_price
+        ):
+            return False
+        if str(state["effect_status"]) in {
+            ExecutionEffectStatus.APPLIED.value,
+            ExecutionEffectStatus.QUARANTINED.value,
+        }:
+            raise DatabaseTransactionError(
+                "Venue revision cannot change an execution with a final effect",
+                client_order_id=client_order_id,
+            )
+
+        next_revision = current_revision + 1
+        cursor.execute(
+            """
+            INSERT INTO order_venue_revision_audit (
+                client_order_id, exchange_order_id, venue_revision,
+                previous_size, accepted_size, previous_price,
+                accepted_price, replace_accept_timestamp,
+                evidence_digest, raw_revision_json
+            ) VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb
+            )
+            """,
+            (
+                client_order_id,
+                exchange_order_id,
+                next_revision,
+                current_size,
+                accepted_size,
+                current_price,
+                accepted_price,
+                replace_accept_timestamp.astimezone(timezone.utc),
+                evidence_digest,
+                json.dumps(
+                    dict(raw_revision),
+                    default=_json_default_for_db,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+            ),
+        )
+        cursor.execute(
+            """
+            UPDATE order_execution_state
+               SET venue_accepted_size = %s,
+                   venue_accepted_price = %s,
+                   venue_revision = %s,
+                   sync_status = 'PENDING',
+                   sync_reason = %s,
+                   last_complete_signature = NULL,
+                   stable_pass_count = 0,
+                   last_complete_pass_at = NULL,
+                   converged_fill_set_digest = NULL,
+                   next_attempt_at = CURRENT_TIMESTAMP,
+                   retry_count = 0,
+                   last_error = NULL,
+                   updated_at = CURRENT_TIMESTAMP
+             WHERE client_order_id = %s
+            """,
+            (
+                accepted_size,
+                accepted_price,
+                next_revision,
+                ExecutionReconciliationReason.VENUE_TERMS_REVISION.value,
+                client_order_id,
+            ),
+        )
+    return True
 
 
 def request_execution_reconciliation(
@@ -7314,11 +7721,13 @@ def get_execution_work_item(
 ) -> Optional[ExecutionWorkItem]:
     client = db_client if db_client is not None else DB_CLIENT
     rows = client.execute_query(
-        f"""
-        SELECT {_EXECUTION_STATE_SELECT}
-          FROM order_execution_state
-         WHERE client_order_id = %s
-           AND exchange_order_id IS NOT NULL
+        """
+        SELECT state.*, parent.externally_created
+          FROM order_execution_state AS state
+          JOIN order_parent AS parent
+            ON parent.client_order_id = state.client_order_id
+         WHERE state.client_order_id = %s
+           AND state.exchange_order_id IS NOT NULL
         """,
         (client_order_id,),
     )
@@ -7396,7 +7805,7 @@ def list_strict_startup_execution_work(
         )
     rows = client.execute_query(
         f"""
-        SELECT s.*
+        SELECT s.*, p.externally_created
           FROM order_execution_state AS s
           JOIN order_parent AS p
             ON p.client_order_id = s.client_order_id
@@ -7451,13 +7860,19 @@ def list_due_execution_work(
 ) -> List[ExecutionWorkItem]:
     client = db_client if db_client is not None else DB_CLIENT
     rows = client.execute_query(
-        f"""
-        SELECT {_EXECUTION_STATE_SELECT}
-          FROM order_execution_state
-         WHERE exchange_order_id IS NOT NULL
-           AND sync_status IN ('PENDING','STABILIZING','RETRY')
-           AND (next_attempt_at IS NULL OR next_attempt_at <= %s)
-         ORDER BY COALESCE(next_attempt_at, created_at), updated_at
+        """
+        SELECT state.*, parent.externally_created
+          FROM order_execution_state AS state
+          JOIN order_parent AS parent
+            ON parent.client_order_id = state.client_order_id
+         WHERE state.exchange_order_id IS NOT NULL
+           AND state.sync_status IN ('PENDING','STABILIZING','RETRY')
+           AND (
+               state.next_attempt_at IS NULL
+               OR state.next_attempt_at <= %s
+           )
+         ORDER BY COALESCE(state.next_attempt_at, state.created_at),
+                  state.updated_at
          LIMIT %s
         """,
         (now, limit),
@@ -7539,6 +7954,24 @@ def record_execution_reconciliation_pass(
         ):
             raise DatabaseTransactionError(
                 "Authoritative execution identity conflict",
+                client_order_id=work_item.client_order_id,
+            )
+        state_venue_size = Decimal(
+            state.get("venue_accepted_size")
+            if state.get("venue_accepted_size") is not None
+            else state["intended_size"]
+        )
+        state_venue_price = (
+            Decimal(state["venue_accepted_price"])
+            if state.get("venue_accepted_price") is not None
+            else None
+        )
+        if (
+            state_venue_size != summary.intended_size
+            or state_venue_price != summary.accepted_limit_price
+        ):
+            raise DatabaseTransactionError(
+                "Authoritative execution venue terms changed before commit",
                 client_order_id=work_item.client_order_id,
             )
 

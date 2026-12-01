@@ -10,6 +10,7 @@ construction; the canonical runtime always installs the real adapters.
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from threading import Event
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence
 
@@ -488,6 +489,7 @@ class StealthParentPersistence(Protocol):
         product_id: str,
         side: str,
         intended_size: Any,
+        accepted_price: Any = None,
     ) -> bool: ...
 
     def request_execution_reconciliation(
@@ -630,12 +632,28 @@ class ExecutionReconciliationPersistence(Protocol):
         product_id: str,
         side: str,
         intended_size: Any,
+        accepted_price: Any = None,
     ) -> bool: ...
 
     def merge_order_execution_observation(
         self,
         observation: OrderExecutionObservation,
     ) -> ExecutionObservationCommit: ...
+
+    def record_external_venue_order_revision(
+        self,
+        *,
+        client_order_id: str,
+        exchange_order_id: str,
+        expected_venue_revision: int,
+        expected_size: Decimal,
+        expected_price: Decimal,
+        accepted_size: Decimal,
+        accepted_price: Decimal,
+        replace_accept_timestamp: datetime,
+        evidence_digest: str,
+        raw_revision: Mapping[str, Any],
+    ) -> bool: ...
 
     def request_execution_reconciliation(
         self,

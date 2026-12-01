@@ -1,5 +1,6 @@
 """Unit contracts for the Coinbase WebSocket factory boundary."""
 
+import logging
 from unittest.mock import Mock
 
 import pytest
@@ -70,6 +71,30 @@ def test_factory_builds_private_client_without_sdk_retry(monkeypatch) -> None:
         on_message=on_message,
         retry=False,
     )
+
+
+def test_factory_routes_sdk_logs_only_through_application_root(
+    monkeypatch,
+) -> None:
+    sdk_logger = logging.getLogger("coinbase.WSClient")
+    original_handlers = list(sdk_logger.handlers)
+    original_propagate = sdk_logger.propagate
+    duplicate_handler = logging.StreamHandler()
+    sdk_logger.addHandler(duplicate_handler)
+    sdk_logger.propagate = False
+    monkeypatch.setattr(websocket_module, "WSUserClient", Mock(return_value=object()))
+
+    try:
+        CoinbaseWebSocketClientFactory("api-key", "api-secret").create_private(
+            on_open=Mock(),
+            on_message=Mock(),
+        )
+
+        assert sdk_logger.handlers == []
+        assert sdk_logger.propagate is True
+    finally:
+        sdk_logger.handlers[:] = original_handlers
+        sdk_logger.propagate = original_propagate
 
 
 def test_wrapper_translates_only_coinbase_connection_close() -> None:

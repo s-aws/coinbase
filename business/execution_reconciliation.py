@@ -12,6 +12,7 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Sequence
@@ -122,6 +123,43 @@ def _boolean(value: Any, *, label: str, default: Optional[bool] = None) -> Optio
     if isinstance(value, str) and value.lower() in {"true", "false"}:
         return value.lower() == "true"
     raise IncompleteExecutionEvidence(f"{label} is not a boolean")
+
+
+def _venue_order_terms(order: Mapping[str, Any]) -> tuple[Decimal, Decimal]:
+    """Return the one accepted base-size/limit-price pair from Get Order."""
+
+    configuration = _mapping(
+        order.get("order_configuration"),
+        label="Get Order order_configuration",
+    )
+    candidates: list[Mapping[str, Any]] = []
+    if "base_size" in configuration and "limit_price" in configuration:
+        candidates.append(configuration)
+    for raw_configuration in configuration.values():
+        if not isinstance(raw_configuration, Mapping):
+            continue
+        if (
+            "base_size" in raw_configuration
+            and "limit_price" in raw_configuration
+        ):
+            candidates.append(raw_configuration)
+    if len(candidates) != 1:
+        raise IncompleteExecutionEvidence(
+            "Get Order did not contain exactly one base-sized limit configuration"
+        )
+    accepted = candidates[0]
+    return (
+        _decimal(
+            accepted.get("base_size"),
+            label="order.order_configuration.base_size",
+            positive=True,
+        ),
+        _decimal(
+            accepted.get("limit_price"),
+            label="order.order_configuration.limit_price",
+            positive=True,
+        ),
+    )
 
 
 class ExecutionReconciler:
@@ -333,7 +371,9 @@ class ExecutionReconciler:
             return None
 
         try:
-            summary, signature = self._fetch_complete_pass(work_item)
+            summary, signature, effective_work_item = self._fetch_complete_pass(
+                work_item
+            )
             if (
                 summary.status in {OrderStatus.FAILED, OrderStatus.EXPIRED}
                 and summary.filled_size > 0
@@ -342,7 +382,7 @@ class ExecutionReconciler:
                     f"{summary.status.value} order has exact nonzero fills"
                 )
             commit = self._persistence.record_execution_reconciliation_pass(
-                work_item=work_item,
+                work_item=effective_work_item,
                 summary=summary,
                 complete_signature=signature,
                 observed_at=datetime.now(timezone.utc),
@@ -515,7 +555,7 @@ class ExecutionReconciler:
     def _fetch_complete_pass(
         self,
         work_item: ExecutionWorkItem,
-    ) -> tuple[AuthoritativeExecutionSummary, str]:
+    ) -> tuple[AuthoritativeExecutionSummary, str, ExecutionWorkItem]:
         before = self._fetch_order(work_item)
         fills = self._fetch_order_fills(work_item)
         after = self._fetch_order(work_item)
@@ -525,7 +565,48 @@ class ExecutionReconciler:
             raise IncompleteExecutionEvidence(
                 "Get Order aggregate changed while List Fills was paged"
             )
-        summary = self._build_summary(work_item, after, fills)
+        accepted_size, accepted_price = _venue_order_terms(after)
+        stored_size = (
+            work_item.venue_accepted_size
+            if work_item.venue_accepted_size is not None
+            else work_item.intended_size
+        )
+        stored_price = work_item.venue_accepted_price
+        if stored_price is None:
+            raise IncompleteExecutionEvidence(
+                "local accepted venue price is unavailable"
+            )
+
+        effective_work_item = work_item
+        revision_evidence: Optional[
+            tuple[datetime, str, Mapping[str, Any]]
+        ] = None
+        if accepted_size != stored_size or accepted_price != stored_price:
+            if not work_item.externally_created:
+                raise ExecutionEvidenceConflict(
+                    "Coinbase terms changed for an internally owned order"
+                )
+            if work_item.effect_status in {
+                ExecutionEffectStatus.APPLIED,
+                ExecutionEffectStatus.QUARANTINED,
+            }:
+                raise ExecutionEvidenceConflict(
+                    "Coinbase terms changed after execution effects were finalized"
+                )
+            revision_evidence = self._accepted_revision_evidence(
+                work_item,
+                after,
+                accepted_size=accepted_size,
+                accepted_price=accepted_price,
+            )
+            effective_work_item = replace(
+                work_item,
+                venue_accepted_size=accepted_size,
+                venue_accepted_price=accepted_price,
+                venue_revision=work_item.venue_revision + 1,
+            )
+
+        summary = self._build_summary(effective_work_item, after, fills)
         signature_payload = {
             "order": after_signature,
             "fill_set_digest": summary.fill_set_digest,
@@ -537,7 +618,103 @@ class ExecutionReconciler:
                 separators=(",", ":"),
             ).encode("utf-8")
         ).hexdigest()
-        return summary, signature
+        if revision_evidence is not None:
+            accepted_at, evidence_digest, raw_revision = revision_evidence
+            recorded = self._persistence.record_external_venue_order_revision(
+                client_order_id=work_item.client_order_id,
+                exchange_order_id=work_item.exchange_order_id,
+                expected_venue_revision=work_item.venue_revision,
+                expected_size=stored_size,
+                expected_price=stored_price,
+                accepted_size=accepted_size,
+                accepted_price=accepted_price,
+                replace_accept_timestamp=accepted_at,
+                evidence_digest=evidence_digest,
+                raw_revision=raw_revision,
+            )
+            if not recorded:
+                raise IncompleteExecutionEvidence(
+                    "local venue terms changed while revision evidence was committed"
+                )
+        return summary, signature, effective_work_item
+
+    @staticmethod
+    def _accepted_revision_evidence(
+        work_item: ExecutionWorkItem,
+        order: Mapping[str, Any],
+        *,
+        accepted_size: Decimal,
+        accepted_price: Decimal,
+    ) -> tuple[datetime, str, Mapping[str, Any]]:
+        """Require one Coinbase-accepted edit matching the current REST terms."""
+
+        raw_history = order.get("edit_history")
+        if not isinstance(raw_history, list):
+            raise ExecutionEvidenceConflict(
+                "changed Coinbase terms have no accepted edit history"
+            )
+        matches: list[tuple[datetime, Mapping[str, Any]]] = []
+        for raw_revision in raw_history:
+            if not isinstance(raw_revision, Mapping):
+                raise IncompleteExecutionEvidence(
+                    "Get Order edit_history contains a non-object entry"
+                )
+            raw_size = raw_revision.get(
+                "size",
+                raw_revision.get("base_size"),
+            )
+            raw_price = raw_revision.get(
+                "price",
+                raw_revision.get("limit_price"),
+            )
+            if raw_size in (None, "") or raw_price in (None, ""):
+                continue
+            revision_size = _decimal(
+                raw_size,
+                label="order.edit_history.size",
+                positive=True,
+            )
+            revision_price = _decimal(
+                raw_price,
+                label="order.edit_history.price",
+                positive=True,
+            )
+            if (
+                revision_size != accepted_size
+                or revision_price != accepted_price
+            ):
+                continue
+            accepted_at = _datetime(
+                raw_revision.get("replace_accept_timestamp"),
+                label="order.edit_history.replace_accept_timestamp",
+            )
+            if accepted_at is None:
+                raise IncompleteExecutionEvidence(
+                    "accepted edit history timestamp is unavailable"
+                )
+            matches.append((accepted_at, raw_revision))
+        if not matches:
+            raise ExecutionEvidenceConflict(
+                "current Coinbase terms do not match accepted edit history"
+            )
+        accepted_at, raw_revision = max(matches, key=lambda item: item[0])
+        evidence_payload = {
+            "client_order_id": work_item.client_order_id,
+            "exchange_order_id": work_item.exchange_order_id,
+            "accepted_size": str(accepted_size),
+            "accepted_price": str(accepted_price),
+            "replace_accept_timestamp": accepted_at.isoformat(),
+            "raw_revision": dict(raw_revision),
+        }
+        evidence_digest = hashlib.sha256(
+            json.dumps(
+                evidence_payload,
+                default=str,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        return accepted_at, evidence_digest, raw_revision
 
     def _fetch_order(self, work_item: ExecutionWorkItem) -> Dict[str, Any]:
         response = self._rest_client.get_order(work_item.exchange_order_id)
@@ -701,6 +878,16 @@ class ExecutionReconciler:
         order: Mapping[str, Any],
         fills: tuple[AuthoritativeFill, ...],
     ) -> AuthoritativeExecutionSummary:
+        accepted_size = (
+            work_item.venue_accepted_size
+            if work_item.venue_accepted_size is not None
+            else work_item.intended_size
+        )
+        accepted_price = work_item.venue_accepted_price
+        if accepted_price is None:
+            raise IncompleteExecutionEvidence(
+                "local accepted venue price is unavailable"
+            )
         status = OrderStatus(str(order["status"]).upper())
         filled_size = _decimal(
             order.get("filled_size", order.get("cumulative_quantity", 0)),
@@ -754,21 +941,21 @@ class ExecutionReconciler:
             Decimal("0.00000001"),
         )
         if (
-            work_item.intended_size > 0
-            and filled_size - work_item.intended_size >= base_increment
+            accepted_size > 0
+            and filled_size - accepted_size >= base_increment
         ):
             raise ExecutionEvidenceConflict(
                 "exact filled size exceeds the accepted limit size"
             )
         if (
             status is OrderStatus.FILLED
-            and work_item.intended_size > 0
-            and abs(filled_size - work_item.intended_size) >= base_increment
+            and accepted_size > 0
+            and abs(filled_size - accepted_size) >= base_increment
         ):
             raise IncompleteExecutionEvidence(
                 "FILLED order size disagrees with the accepted limit size"
             )
-        remaining = max(Decimal(0), work_item.intended_size - filled_size)
+        remaining = max(Decimal(0), accepted_size - filled_size)
         total_commission = sum(
             (fill.commission for fill in fills),
             Decimal(0),
@@ -816,7 +1003,7 @@ class ExecutionReconciler:
             product_id=work_item.product_id,
             side=work_item.side,
             status=status,
-            intended_size=work_item.intended_size,
+            intended_size=accepted_size,
             filled_size=filled_size,
             remaining_size=remaining,
             fill_count=fill_count,
@@ -826,6 +1013,7 @@ class ExecutionReconciler:
             settled=_boolean(order.get("settled"), label="order.settled"),
             fill_set_digest=fill_set_digest,
             fills=fills,
+            accepted_limit_price=accepted_price,
         )
 
     def _product_increment(
@@ -846,6 +1034,7 @@ class ExecutionReconciler:
 
     @staticmethod
     def _order_aggregate_signature(order: Mapping[str, Any]) -> Dict[str, Any]:
+        accepted_size, accepted_price = _venue_order_terms(order)
         raw_total_fees = order.get("total_fees")
         if raw_total_fees in (None, ""):
             raw_total_fees = order.get("fee", 0)
@@ -879,6 +1068,8 @@ class ExecutionReconciler:
                 )
             ),
             "settled": _boolean(order.get("settled"), label="order.settled"),
+            "accepted_size": str(accepted_size),
+            "accepted_price": str(accepted_price),
         }
 
     def _poll_loop(self) -> None:

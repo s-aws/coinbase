@@ -537,13 +537,19 @@ The implementation establishes these contracts:
   `order_observation_audit` and merged into monotonic provisional fields in
   `order_execution_state`. They never insert a fill or directly apply terminal
   behavior. Accepted placement freezes internal/root/exchange identity,
-  product, side, and intended size.
+  product, side, and original intended size. Current REST-verified venue size,
+  price, and revision are separate fields.
 - `ExecutionReconciler` brackets a fully paginated order-filtered List Fills
   read with two Get Order reads. A complete pass validates immutable identity,
   page/cursor integrity, exact fill count and size, VWAP, commission, terminal
-  hold release, supported owned-limit sizing/trade type, and intended-size
+  hold release, supported owned-limit sizing/trade type, and accepted-size
   bounds. Incomplete evidence retries; contradictory evidence quarantines and
   requests a global pause.
+- A changed Get Order configuration may advance current venue terms only for an
+  externally created order with matching accepted edit-history evidence. The
+  transition is idempotently appended to `order_venue_revision_audit`; original
+  intent is unchanged. Internal, unverifiable, or post-effect revisions are
+  contradictions.
 - `fill_ledger` contains only authoritative REST entries and uses unique
   `exchange_entry_id` for idempotency. Reuse with changed immutable fields is a
   contradiction. Fill insertion and reconciliation-state advancement share one
@@ -640,6 +646,12 @@ connect/subscribe/poll/disconnect sequence, and cleanup policy. The adapter
 translates Coinbase close exceptions raised during open, subscription, or
 polling to `WebSocketConnectionError` with the SDK exception preserved as the
 cause; unrelated failures keep propagating under the established policies.
+The 2026-12-01 hardening revision removes the SDK logger's own console handler
+after client construction and leaves propagation enabled so each SDK record is
+emitted once through application logging. The private owner now applies bounded
+exponential backoff to consecutive pre-LIVE failures and requests a runtime
+pause when its reconnect circuit opens; capped half-open attempts continue
+until shutdown or a healthy LIVE generation resets the circuit.
 
 This stage changes no feed sequencing, snapshot semantics, cumulative
 observation or exact-execution behavior, schema, transaction, UI, operator

@@ -86,6 +86,29 @@ def resolve_order_size(order: Dict[str, Any]) -> float:
     return 0.0
 
 
+def resolve_total_order_size(order: Dict[str, Any]) -> float:
+    """Resolve the current total order size from cumulative WS quantities.
+
+    Coinbase user-channel rows report ``leaves_quantity`` as the unfilled
+    remainder.  When that field is present, the accepted total is therefore
+    remainder plus cumulative filled quantity.  Payloads without an explicit
+    remainder retain the existing whole-size fallback semantics.
+
+    Args:
+        order: Order dictionary from a Coinbase user-channel event.
+
+    Returns:
+        Current total order size, or ``0.0`` when it cannot be resolved.
+    """
+
+    leaves_raw = order.get("leaves_quantity")
+    if leaves_raw not in (None, ""):
+        leaves = safe_float(leaves_raw, default=0.0)
+        cumulative = resolve_cumulative_filled(order)
+        return max(0.0, leaves) + max(0.0, cumulative)
+    return resolve_order_size(order)
+
+
 def resolve_order_side(order: Dict[str, Any]) -> Optional[str]:
     """Resolve order side (BUY/SELL) from the best available field.
     

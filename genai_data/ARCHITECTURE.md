@@ -303,7 +303,10 @@ adapters must not add blocking network or database work at these call sites.
 `OrderEngine.start_background_threads()` starts:
 - exactly one private connection when private channels are configured; every
   reconnect receives a fresh adapter-created SDK client, with SDK retry disabled
-  for the engine-owned private generation/reconnect loop
+  for the engine-owned private generation/reconnect loop. Consecutive
+  pre-LIVE/desynchronized failures use bounded exponential backoff; the circuit
+  requests a runtime pause at its threshold and continues only capped half-open
+  attempts until shutdown or a healthy LIVE generation resets it
 - one worker for the single private ordered reducer queue
 - periodic parent/child reconciliation loop
 - dashboard status monitor loop
@@ -650,8 +653,11 @@ and fallback execution of the non-daemon drain worker.
    `process_user_order`.
 5. `process_user_order` normalizes payload, resolves ownership, ensures the
    parent row, and atomically appends the raw observation while advancing only
-   monotonic provisional high-watermarks in `order_execution_state`.
-6. A cumulative advance or terminal observation durably requests exact work.
+   monotonic provisional high-watermarks in `order_execution_state`. The
+   accepted total is leaves plus cumulative filled quantity; a changed size or
+   limit price requests verification without mutating stored venue terms.
+6. A cumulative advance, terminal observation, or venue-term disagreement
+   durably requests exact work.
    The keyed WebSocket FIFO does not block on REST; `ExecutionReconciler`
    coalesces work by `client_order_id`.
 7. Nonterminal WebSocket status may update the working projection. Terminal
@@ -836,6 +842,10 @@ Authoritative execution reconciliation:
   acceptance; missing identity for an exchange-open owned row fails startup.
 - Bracket fully paginated List Fills with two Get Order reads and retry if the
   aggregate changes during paging or any completeness check fails.
+- Preserve original strategy terms separately from current accepted venue
+  terms. Only an externally created order with matching accepted Coinbase edit
+  history may advance the current terms, and every advance is append-only
+  audited; internal or unverifiable edits quarantine and pause.
 - Insert exact fills by unique `entry_id` and advance execution state in one
   transaction. Consumers receive only committed rows.
 - Require two identical complete terminal passes at least two seconds apart
@@ -861,9 +871,10 @@ Canonical required-table definitions live in `database/order.py`:
 - `fill_ledger`
 - `order_event_stream`
 - `order_execution_state`
+- `order_venue_revision_audit`
 - `order_observation_audit`
 
-The canonical set contains 14 required tables. The non-cascading
+The canonical set contains 15 required tables. The non-cascading
 `stealth_lifecycle_outbox` carries the Stage 9.2B immutable transition envelope,
 Stage 9.2D lease/retry/quarantine metadata, and Stage 9.2C's version-3 complete
 event-time context. Creation, condition, placement, execution,

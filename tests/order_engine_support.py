@@ -179,6 +179,7 @@ def authoritative_summary(
         settled=(status is not OrderStatus.OPEN),
         fill_set_digest=f"digest-{client_order_id}-{status.value}-{filled}",
         fills=fills,
+        accepted_limit_price=Decimal(price),
     )
 
 

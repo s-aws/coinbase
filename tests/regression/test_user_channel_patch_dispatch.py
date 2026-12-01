@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from queue import Full, Queue
 from unittest.mock import ANY, Mock, call
 
@@ -85,6 +86,36 @@ def _metadata(generation: int = 1) -> OrderObservationMetadata:
         exchange_timestamp=None,
         wire_event_type="patch",
     )
+
+
+def test_execution_observation_uses_total_accepted_size_and_limit_price():
+    engine = _bare_user_engine()
+    engine.get_parent_of_child = Mock(return_value=None)
+    order = {
+        **_order(1),
+        "cumulative_quantity": "2",
+        "leaves_quantity": "5",
+        "limit_price": "3700",
+    }
+
+    observation = engine._build_execution_observation(order, _metadata())
+
+    assert observation.intended_size == Decimal("7.0")
+    assert observation.cumulative_filled_size == Decimal("2.0")
+    assert observation.accepted_limit_price == Decimal("3700")
+
+
+def test_execution_observation_does_not_treat_generic_price_as_limit():
+    engine = _bare_user_engine()
+    engine.get_parent_of_child = Mock(return_value=None)
+    order = {
+        **_order(1),
+        "price": "3699",
+    }
+
+    observation = engine._build_execution_observation(order, _metadata())
+
+    assert observation.accepted_limit_price is None
 
 
 def _private_ingress_engine(*, queue_size: int = 8):
@@ -1647,7 +1678,19 @@ def test_private_connection_uses_factory_and_preserves_envelope():
     assert (queued.generation, queued.sequence_num) == (1, 100)
 
 
-def test_private_connection_close_builds_a_fresh_client_and_generation():
+def test_private_connection_close_builds_a_fresh_client_and_generation(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        order_engine_module,
+        "_USER_WS_RECONNECT_BASE_SECONDS",
+        0,
+    )
+    monkeypatch.setattr(
+        order_engine_module,
+        "_USER_WS_RECONNECT_MAX_SECONDS",
+        0,
+    )
     engine = _websocket_connection_engine()
     first_wrapper = Mock(name="first_private_wrapper")
     second_wrapper = Mock(name="second_private_wrapper")
@@ -1674,6 +1717,59 @@ def test_private_connection_close_builds_a_fresh_client_and_generation():
         call_item.args[1].get("event") == "websocket_connection_closed"
         for call_item in engine.log_message.call_args_list
     )
+
+
+def test_private_reconnect_storm_pauses_once_and_uses_capped_half_open_retries(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        order_engine_module,
+        "_USER_WS_RECONNECT_BASE_SECONDS",
+        0,
+    )
+    monkeypatch.setattr(
+        order_engine_module,
+        "_USER_WS_RECONNECT_MAX_SECONDS",
+        0,
+    )
+    monkeypatch.setattr(
+        order_engine_module,
+        "_USER_WS_RECONNECT_CIRCUIT_THRESHOLD",
+        3,
+    )
+    runtime_controller = Mock(name="runtime_controller")
+    monkeypatch.setattr(
+        order_engine_module,
+        "get_runtime_controller",
+        Mock(return_value=runtime_controller),
+    )
+    engine = _websocket_connection_engine()
+    attempts = 0
+
+    def reconnecting_runner(**kwargs):
+        nonlocal attempts
+        attempts += 1
+        kwargs["on_open"]()
+        if attempts == 4:
+            engine._shutdown_event.set()
+        return True
+
+    engine._websocket_connection_runner = reconnecting_runner
+
+    engine.connect_to_user_websocket()
+
+    assert attempts == 4
+    runtime_controller.request_pause.assert_called_once_with()
+    circuit_events = [
+        call_item.args[1]
+        for call_item in engine.log_message.call_args_list
+        if len(call_item.args) >= 2
+        and isinstance(call_item.args[1], dict)
+        and call_item.args[1].get("event")
+        == "user_websocket_reconnect_circuit_open"
+    ]
+    assert len(circuit_events) == 1
+    assert circuit_events[0]["consecutive_failures"] == 3
 
 
 def test_engine_startup_launches_only_one_private_connection_owner():

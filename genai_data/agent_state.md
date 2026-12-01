@@ -2,6 +2,50 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved authenticated-order revision,
+  reconnect-containment, Coinbase SDK logging, and scoped data-repair objective.
+- Completed implementation objective: preserve immutable original strategy
+  intent while accepting only REST-verified Coinbase order size/price revisions
+  for externally created placements; contain repeated private-feed recovery
+  instead of clean-close reconnect thrashing; emit each SDK WebSocket log record
+  once; and repair the two audited malformed stealth reveal-history rows.
+- Approval: after read-only live WebSocket, REST, database, persistence, and
+  reconciliation evidence identified one accepted external size edit and two
+  exact malformed history rows, the operator explicitly approved the proposed
+  implementation, complete local validation, and guarded live-data mutation on
+  2026-12-01.
+- Implemented contract: `order_parent` and `intended_size` retain original
+  strategy intent, while current venue size/price and revision evidence are
+  separately durable. Only an external order with matching Coinbase REST edit
+  history may advance those terms; internally owned or unverified changes fail
+  closed. Private-feed recovery uses bounded exponential delay and a pause
+  circuit, and the SDK child logger no longer duplicates root-owned records.
+- Live repair evidence: while the runtime remained stopped, the production
+  schema gained the three venue-term columns and immutable revision-audit table.
+  Exact reconciliation preserved original intent `10 @ 3700` for
+  `99c9f81f-8ab1-4993-bcdb-300428720de1`. Coinbase had received a newer external
+  edit after the initially audited size-5 edit; fresh REST and local state now
+  agree on OPEN, zero fills, accepted `1 @ 3700`, revision 1, with no retry or
+  quarantine. Both accepted edits remain in Coinbase history and the latest
+  accepted edit is the recorded current revision.
+- Scoped history repair: one guarded transaction converted the sole string item
+  in each `revealed_orders` array for stealth orders
+  `5bade211-ae41-422a-96c3-a19d31eba3e3` and
+  `685552b6-dc8e-412e-a7c7-77392229c5bc` into the matching 22-key JSON object.
+  Exact raw hashes, strict syntax whitelisting, reveal-history evidence, and
+  accepted placement-attempt evidence were revalidated under row locks before
+  either compare-and-set update committed.
+- Completion evidence: the complete local non-external gate passes 2,140 tests
+  with 17 skipped and 11 external tests deselected. Changed-Python compilation,
+  `git diff --check`, and repository-graph build/check pass. The graph records
+  378 files, 9,273 symbols, 1,721 indexed tests, and 222 semantic records with no
+  parse findings, fatal errors, history-snapshot errors, or mismatches.
+- Explicit non-goals: no exchange placement, edit, or cancellation; no runtime
+  restart or deployment/reset operation; no mutation of original strategy
+  intent; no automatic adoption of internally owned modifications; no broad
+  historical rewrite; no `products.json` change; and no Git push.
+- Baseline and preserved user state: `prod` at `fadfa1ca`; the pre-existing
+  runtime-generated `products.json` modification remains unstaged and untouched.
 - Workflow stage: `COMPLETE` for the approved stealth reveal-history
   serialization and hydration-boundary correction only.
 - Completed implementation objective: preserve every accepted reveal event as
