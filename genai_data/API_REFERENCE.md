@@ -383,6 +383,17 @@ This barrier establishes response-before-notification ordering; it is not a
 lossless stream-resume protocol. Notifications carry no sequence cursor, and
 the server does not replay market events that occurred before activation.
 
+The Stage 3 unified browser client opens one WebSocket against the HTTP page's
+same origin and sends `v1.session.bootstrap` before accepting any projection
+notification. It correlates responses by request ID, reports malformed or
+unknown variants visibly, polls the read-only `v1.runtime.status` method every
+10 seconds while bootstrapped, and reconnects with exponential delay capped at
+15 seconds. Socket loss rejects pending reads; requests are never queued or
+replayed onto a replacement connection. Client presentation retains at most
+100 logs, 128 market products, 240 navigation rows, and 80 execution-evidence
+rows. These client bounds do not replace the server bounds or durable audit
+history. The Stage 3 client sends no mutation method.
+
 Dashboard delivery remains latest-state and bounded. Concurrent direct-order,
 position, status, and log mutations update one instance-owned operator store
 and coalesce behind one runtime projection publisher. The store keeps every

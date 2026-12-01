@@ -168,13 +168,17 @@ WebSocket upgrades and owns no lifecycle, persistence, exchange, or admission
 behavior.
 
 ### `operator_console/`
-Stage 2B TypeScript/Vite source shell. `src/protocol/contracts.ts` derives
-request/result/notification types from the tracked generated declarations;
-`src/protocol/generated/operator-api.ts` is reproducibly compiled from
-`operator_api/schema.json`. The shell intentionally contains no runtime state,
-strategy composer, interventions, or command transport yet. Its current job is
-to prove the strict toolchain, schema contract, production build, and static
-delivery foundation while the two legacy HTML clients remain operational.
+Unified TypeScript/Vite client through Stage 3.
+`src/protocol/contracts.ts` derives request/result/notification types from the
+tracked generated declarations; `src/protocol/generated/operator-api.ts` is
+reproducibly compiled from `operator_api/schema.json`. `src/protocol/session.ts`
+owns one same-origin, bootstrap-gated JSON-RPC session, correlated reads,
+visible protocol failures, health polling, and bounded reconnect without
+automatic request replay. `src/console-state.ts` owns bounded projections;
+`src/view-model.ts` owns flat root/child family navigation and execution
+evidence; `src/view.ts` owns the coalesced responsive read-only presentation.
+There is no strategy composer, intervention/recovery control, or second command
+path yet. The two legacy HTML clients remain operational for mutations.
 
 ### `configuration.py`
 Passive configuration model and loader. Importing it performs no environment,

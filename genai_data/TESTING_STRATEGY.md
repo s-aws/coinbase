@@ -220,6 +220,11 @@ export COINBASE_ENABLE_WEBSOCKET_EXTERNAL="true"
 `scripts/validate_release.sh` is the automated clean-worktree wrapper around
 the canonical locked frontend validation/build, complete Python suite, graph
 check, and final Git/diff checks. It performs no live deployment.
+The canonical frontend gate also runs strict TypeScript and ESLint checks plus
+the complete Vitest suite. Stage 3 client tests freeze bootstrap notification
+gating, response correlation, visible malformed/unknown variants, reconnect
+without replay, bounded projection state, flat strategy-family navigation,
+orphan visibility, and the `client_order_id` versus exchange-evidence boundary.
 `tests/regression/test_deployment_automation.py` pins the frontend entrypoint,
 excluded destructive/resume/push behavior, and stable `PAUSED` health contract;
 `tests/regression/test_operator_static_assets.py` pins production-build and

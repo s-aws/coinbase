@@ -261,10 +261,11 @@ quarantine work prevents strategy activation instead of being skipped.
 ### 5. Connect an operator UI
 
 With the configuration above, the engine exposes its unauthenticated JSON-RPC
-operator protocol at `ws://localhost:8765` and the built Stage 2B console shell
-at `http://localhost:8765/`. The shell intentionally has no runtime data or
-trading controls yet; the two legacy pages remain the supported workflow UIs
-until Stages 3-6 are completed and cut over. `main` reads
+operator protocol at `ws://localhost:8765` and the built Stage 3 read-only
+console at `http://localhost:8765/`. The console shows runtime, lifecycle,
+market, strategy-family, and execution evidence but intentionally exposes no
+trading controls. The two legacy pages remain the supported mutation workflow
+UIs until Stages 4-6 are completed and cut over. `main` reads
 `DASHBOARD_SERVER_HOST`, falling
 back to `HOSTNAME`, then `localhost`; `DASHBOARD_SERVER_PORT` defaults to
 `8765`. Settings are read when `main()` starts and are passed explicitly to the
@@ -272,8 +273,8 @@ embedded transport. Set them before launch, and do not expose this operator
 port to an untrusted network. See [dashboard configuration](genai_data/CONFIGURATION.md#dashboard-websocket-listener-dashboard_serverpy)
 for parsing rules and Python overrides.
 
-The built shell is served from the configured listener and will use that
-same-origin endpoint in later stages. The retained legacy clients still select
+The built console is served from the configured listener and uses that
+same-origin WebSocket endpoint. The retained legacy clients still select
 their endpoints independently; changing the server environment does not update
 their browser URLs. The manager page uses the page hostname (or
 `localhost` for a local file) and fixed port `8765`. The span
@@ -283,7 +284,8 @@ port, or configure a proxy for the page's expected endpoint. A wildcard bind
 such as `0.0.0.0` is not a client destination. The server provides plain `ws`,
 so pages choosing `wss` under HTTPS need TLS termination in front of it.
 
-Open one of the local HTML files directly in a browser:
+Open `http://localhost:8765/` for the unified read-only console. Open one of
+the local HTML files directly when a mutation workflow is required:
 
 - `ui_stealth_orders_manager.html` — create/manage stealth orders and display
   authoritative engine state. Its **Resume Engine** button is enabled only
@@ -410,7 +412,7 @@ and verifies terminal cleanup without retained per-order state.
 | `dashboard_server.py` | Instance-owned embedded HTTP/WebSocket operator listener, JSON-RPC dispatch, bounded fanout, and state-notification adapter composed by `main.py` |
 | `order.py` | Legacy Python compatibility adapter; originating spans route through the shared `ExecutionCore` |
 | `operator_api/` | Strict JSON-RPC framing, verified production static delivery, and complete method-param/result and notification schemas |
-| `operator_console/` | TypeScript/Vite production shell and schema-derived client contracts; workflow implementation starts in Stage 3 |
+| `operator_console/` | Stage 3 TypeScript/Vite read-only operator console, bounded projection state, and schema-derived client contracts |
 
 Deeper architecture, configuration, and message-contract references are
 indexed by [ai-context.md](ai-context.md). Current code, schema, configuration,

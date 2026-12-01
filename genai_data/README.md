@@ -63,9 +63,11 @@ This is a multithreaded Coinbase trading engine with:
   `operator_api/`) over the typed Execution Core, with complete method
   param/result and notification schemas plus method-correlated producer
   validation, a response-first bootstrap notification barrier, and two current
-  prototype browser consumers. The Stage 2B TypeScript/Vite shell has a pinned,
-  locked, deterministic build and is served as verified production assets from
-  the same operator listener, but it has no operational workflows yet.
+  prototype browser consumers. The Stage 3 TypeScript/Vite console has a
+  pinned, locked, deterministic build and is served as verified production
+  assets from the same operator listener. It provides read-only runtime,
+  strategy-family, market, lifecycle, and execution-evidence workflows while
+  retaining the legacy clients for mutations.
 - Instance-owned finite-only market metrics, bounded best-effort `market_tick`
   persistence with unconstrained numeric prices, additive public-source and
   exact-execution identities, target-aware warm replay, and isolated legacy
@@ -142,10 +144,11 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
 
 ## UI and Ops Entry Points
 
-- Operational browser UIs: `ui_stealth_orders_manager.html` and
-  `ui_order_span_builder.html`. The unified TypeScript/Vite console's Stage 2B
-  foundation is implemented, but its shell contains no runtime or trading
-  controls. The legacy pages remain current until stages 3-6 achieve validated
+- Read-only browser console: `operator_console/`, served at the operator
+  listener root. Mutation-capable browser UIs:
+  `ui_stealth_orders_manager.html` and `ui_order_span_builder.html`. The
+  unified console implements Stage 3 projections and navigation but no trading
+  controls. The legacy pages remain current until stages 4-6 achieve validated
   parity and cutover; see `design_specs/OPERATOR_CONSOLE.md`.
 - Hotpoint replication is configured per strategy/span and defaults off; no
   global Hotpoint control surface is supported.

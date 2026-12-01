@@ -88,11 +88,14 @@ listener precedence and browser endpoint limits. The operator API is
 unauthenticated, so bind explicitly to loopback for local-only access.
 
 ### Primary UIs and consumers
+- `operator_console/` (Stage 3 read-only runtime, strategy, and execution
+  monitoring at the listener root)
 - `ui_stealth_orders_manager.html`
 - `ui_order_span_builder.html`
 
-The TypeScript/Vite console currently provides the Stage 2B delivery shell
-only. It is not yet a trading workflow and does not replace these clients.
+The TypeScript/Vite console currently provides Stage 3 read projections and
+navigation only. It does not expose mutation controls and does not replace the
+two legacy workflow clients.
 
 ### Operator protocol
 

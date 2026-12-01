@@ -101,7 +101,9 @@ test cases unless the user explicitly requests them.
 - pinned frontend entrypoint/toolchain/lockfile enforcement, deterministic
   schema-derived declarations, verified Vite production assets, safe
   same-listener HTTP delivery, WebSocket-upgrade preservation, and console
-  health proof
+  health proof; Stage 3 Vitest coverage additionally freezes bootstrap gating,
+  request correlation, reconnect without replay, bounded client projections,
+  strategy-family/orphan navigation, and execution-identity evidence
 - stop-dominant initial fee refresh, coherent sampled dashboard status with
   stop-dominant publication, websocket factory composition, fresh private
   reconnect clients/generations, disconnect ownership, and retryable engine

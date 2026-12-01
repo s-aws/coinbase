@@ -2,6 +2,43 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for Unified Operator Console Stage 3 only.
+- Completed implementation objective: replace the Stage 2B placeholder with one
+  read-only console runtime that bootstraps through the existing typed
+  JSON-RPC contract and presents connection state, runtime health, active
+  parent/child strategy navigation, execution evidence, and bounded live
+  projection updates.
+- Approval: the operator explicitly approved Stage 3 on 2026-12-01 after the
+  Stage 2B closeout identified it as the next implementation boundary.
+- Approved scope: one browser-owned WebSocket session and request correlator;
+  bootstrap-gated projection state; visible connection/bootstrap/stale/error
+  states; read-only runtime and lifecycle-delivery health; active strategy tree
+  and selected-strategy execution evidence; bounded latest-per-product market
+  observations and bounded presentation histories; responsive accessible
+  navigation; focused TypeScript tests; living documentation, repository-graph
+  reconciliation, complete local validation, and one task-ending commit.
+- Explicit non-goals: no Stage 4 strategy composer; no Stage 5 runtime or order
+  interventions, recovery, import/export, or mutation controls; no Stage 6
+  cutover or deletion/modification of the two supported prototype HTML clients;
+  no protocol, schema, Python backend, exchange, order, lifecycle, database,
+  data, authentication, remote-exposure, deployment, runtime-start/restart,
+  `products.json`, Git-push, or automatic command-replay change.
+- Baseline and preserved user state: `prod` at `d5223374`; the pre-existing
+  runtime-generated `products.json` modification remains unstaged and
+  untouched. The runtime is stopped, so validation used deterministic
+  frontend tests/build plus the complete local non-external suite rather than
+  claiming a live operator-session integration.
+- Completion evidence: the exact pinned Node.js 26.14.0/npm 11.21.3 frontend
+  gate passes locked install, deterministic protocol-declaration verification,
+  strict ESLint, strict TypeScript, all 11 Vitest cases across three files,
+  production build, and asset verification. The complete local non-external
+  Python gate passes 2,148 tests with 17 skipped and 11 external tests
+  deselected. Repository-graph rebuild/check and final diff integrity pass.
+  No runtime, deployment, database mutation, or exchange integration was run;
+  live browser integration remains intentionally unclaimed while the runtime
+  is stopped.
+- Next gate: Stage 4 strategy composition remains separately scoped and
+  requires focused current-checkout review plus explicit operator approval.
 - Workflow stage: `COMPLETE` for Unified Operator Console Stage 2B only.
 - Completed implementation objective: add the pinned Node/npm and locked
   TypeScript/Vite build foundation, deterministic JSON Schema-to-TypeScript

@@ -62,13 +62,13 @@
     }
   ],
   "counts": {
-    "commits": 2178,
-    "edges": 42667,
-    "files": 398,
+    "commits": 2179,
+    "edges": 42824,
+    "files": 404,
     "git_refs": 12,
-    "path_history": 1582,
+    "path_history": 1602,
     "semantic_records": 222,
-    "symbols": 11296,
+    "symbols": 11414,
     "tests": 1728
   },
   "dangling_edge_ids": [],
@@ -84,27 +84,27 @@
   "explicit_exclusions": [],
   "fatal_errors": [],
   "index_hashes": {
-    "edges.jsonl": "cc12ffb95375b93231c2896b73c163bd21a1d6f02804b48726bb600f4bcdc15d",
-    "files.jsonl": "39e6359b3507a4be4c425e2e41cc043b31d38faf84796e6cb651077be1ec2b97",
-    "git_commits.jsonl": "556ba236931a37f49a95d1440626f9ae0a28db70e0983f2738ff721dbbbe8f4c",
-    "git_refs.jsonl": "76f1857defcb2b35c86a855349d16169a9bcb10d4dff9881ecc8197e7d9d52e3",
-    "path_history.jsonl": "2204be1a26135d2b63e5027e708b361573eeedeee6714e6cc843e8c65d1e9b77",
-    "symbols.jsonl": "2b6743bfe94f9a78714821e9b50b4b279cd6776cf463d2e999ce7ad3d94c9bfd",
+    "edges.jsonl": "55352a23ea5cf44de9173916c0418801877e8381f3425126b1655f94406a3e52",
+    "files.jsonl": "6fd54f955af0d25b260673757ea07fecd43036121c5d024333fcdd392b51658a",
+    "git_commits.jsonl": "8cce76fadce2a4a18bd49e7285953d71b932029188d20183ca8c27cda40c5434",
+    "git_refs.jsonl": "8962ad4205d4fcfc88129d54bb877dd8113c05d98e28b36b9cba5cce0db8436f",
+    "path_history.jsonl": "3299f2440d4067bd18b743e2a11c8a604b2df306a2cfc2ca8158b2e99dd203d7",
+    "symbols.jsonl": "895c43b80e8deca83cc6169624e0cee6bd8393206882613fe6eaee8ffcdabad2",
     "tests.jsonl": "18bcd4e5d325eea44eaab83a538cf1e63bb23ffff18366a48700b757f005292c"
   },
   "index_invariant_errors": [],
   "parse_findings": [],
   "redaction_errors": [],
-  "represented_path_count": 398,
+  "represented_path_count": 404,
   "schema_validation": {
     "error_count": 0,
-    "record_count": 60083,
+    "record_count": 60385,
     "validator": "built_in_json_schema_subset"
   },
   "semantic_reference_errors": [],
   "sensitive_output_findings": [],
   "source_edge_ids_missing": [],
-  "source_tree_digest": "d2361338fca16085d84e5ad2793b0aa492886a411d8c896270759c91d8ed38f0",
+  "source_tree_digest": "497a59e948f32fa8a0ba09d4d326cacf5324167ea69a467d8f9457995ec5b6bc",
   "status": "pass",
   "unresolved_call_edge_count": 19314
 }

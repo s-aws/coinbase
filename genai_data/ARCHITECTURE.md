@@ -156,9 +156,10 @@ durable projection, retry, quarantine, and exact-requeue owner for those rows.
 
 5. **Presentation Layer**
 - Named runtime, stealth-order, ticker, and spread JSON-RPC notifications for
-  the two retained legacy HTML consumers.
-- A verified Stage 2B TypeScript/Vite shell served from the operator listener;
-  it deliberately exposes no runtime or trading workflows yet.
+  the retained legacy HTML consumers and unified console.
+- A verified Stage 3 TypeScript/Vite read-only console served from the operator
+  listener. One same-origin session projects runtime, lifecycle-delivery,
+  market, strategy-family, and execution evidence into bounded client state.
 - Supported stealth strategy commands and admin lifecycle control remain in
   the legacy consumers until later console stages provide parity and cutover.
 
@@ -938,12 +939,12 @@ no longer configures `order.py` as a side effect. Direct script execution
 exits with `python -m main` guidance.
 
 The same host and port serve ordinary HTTP requests and WebSocket upgrades.
-`/` serves the verified Stage 2B shell, immutable hashed assets are served from
-the manifest, and `/healthz` reports the loaded manifest digest and asset
+`/` serves the verified Stage 3 console, immutable hashed assets are served
+from the manifest, and `/healthz` reports the loaded manifest digest and asset
 count. The static adapter ignores WebSocket upgrades so the existing JSON-RPC
-protocol path is unchanged. The shell uses its same origin; legacy clients
-retain their own endpoint selection rules. See `CONFIGURATION.md` for the
-endpoint matrix and local-only binding guidance.
+protocol path is unchanged. The console opens one WebSocket against its same
+origin; legacy clients retain their own endpoint selection rules. See
+`CONFIGURATION.md` for the endpoint matrix and local-only binding guidance.
 
 The transport is started after passive stealth hydration and before startup
 reconciliation. It is not registered as an ordinary stop hook: operator cancel
@@ -982,14 +983,16 @@ available through `DRAINING`. The retired generic
 `v1.strategy.update_parent` method has no alias; the supported replacement
 surface is the narrow `v1.strategy.update_replacement_limit` method.
 
-The supported operational browser clients remain
+The supported mutation-capable browser clients remain
 `ui_stealth_orders_manager.html` and `ui_order_span_builder.html`. Hotpoint
 replication is an off-by-default per-strategy field; there is no independent
-global kill switch or manager UI. The approved unified TypeScript/Vite console
-now has its Stage 2B build/delivery shell, but it contains no runtime state,
-strategy creation, intervention, or trading controls. Stages 3-6 must provide
-and validate that behavior before the legacy clients are removed; see
-`design_specs/OPERATOR_CONSOLE.md`.
+global kill switch or manager UI. The unified TypeScript/Vite console now
+implements Stage 3 read projections and navigation: runtime/admission and
+lifecycle-delivery health, bounded market/log/in-flight state, active/all flat
+strategy families, and correlated execution evidence. It intentionally has no
+strategy creation, intervention, recovery, import/export, or runtime-control
+actions. Stages 4-6 must provide and validate parity and cutover before either
+legacy client is removed; see `design_specs/OPERATOR_CONSOLE.md`.
 
 Publication model:
 - one instance-owned operator projection store retains only bounded direct

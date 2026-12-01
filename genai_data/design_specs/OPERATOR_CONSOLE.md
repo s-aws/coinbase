@@ -3,15 +3,16 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stage 2B approved 2026-12-01 |
+| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stages 2B and 3 approved 2026-12-01 |
 | Checklist or objective | Replace the experimental browser UIs after the application command boundary is stable |
-| Last evidence review | 2026-12-01, Stage 2B implementation worktree after complete validation and before commit |
-| Implementation | Stage 1 protocol normalization, Stage 2A schema completeness, and Stage 2B build/delivery foundation implemented; prerequisite Execution Core checklist item 7 complete; console stages 3-6 not started |
+| Last evidence review | 2026-12-01, Stage 3 implementation worktree after complete frontend validation and before repository-wide validation |
+| Implementation | Stages 1, 2A, 2B, and 3 implemented; prerequisite Execution Core checklist item 7 complete; console stages 4-6 not started |
 
 > `ACCEPTED` records the reviewed target between implementation stages. Stages
-> 1, 2A, and 2B are complete; no later stage is active. The current HTML
-> prototypes remain the supported operational clients until stages 3-6 are
-> separately reviewed, validated, and cut over.
+> 1, 2A, 2B, and 3 are complete; no later stage is active. The unified console
+> is a read-only monitoring surface. The current HTML prototypes remain the
+> supported mutation clients until stages 4-6 are separately reviewed,
+> validated, and cut over.
 
 ## Problem
 
@@ -42,8 +43,10 @@ would not meet that requirement.
   sessions, fanout coordination, and periodic tasks; bind failure is a startup
   error and shutdown preserves ingress through `DRAINING`.
 - `ui_stealth_orders_manager.html` and `ui_order_span_builder.html` are the two
-  retained operational browser clients. Both are standalone HTML/JavaScript
-  prototypes; the new Stage 2B shell is deliberately non-operational.
+  retained mutation-capable browser clients. Both are standalone
+  HTML/JavaScript prototypes. The Stage 3 unified console now provides
+  read-only runtime, strategy-family, market, lifecycle-delivery, and execution
+  evidence views without duplicating a command path.
 - Stage 2B pins Node.js 26.14.0 and npm 11.21.3, commits exact direct
   dependencies and `package-lock.json`, and routes setup, release validation,
   and deployment through `scripts/operator_console.sh`. Reproducible
@@ -230,8 +233,12 @@ radius review before source changes.
      static adapter, and setup/release/deployment integration. Blast radius:
      repository root configuration, scripts, `main.py`, operator transport,
      deployment tests/docs.
-3. **Read projections and navigation:** runtime health, active strategy tree,
-   execution evidence, connection state, and bounded update handling.
+3. **Read projections and navigation — implemented:** one same-origin session,
+   bootstrap-gated typed notifications, runtime/lifecycle/market overview,
+   active/all strategy-family navigation, execution evidence, visible protocol
+   failures, bounded client state, and reconnect without command replay. Blast
+   radius: `operator_console/`, frontend tests, and living documentation only;
+   no backend or schema expansion was required.
 4. **Strategy composer:** single managed-limit and span workflows with shared
    validation and review-before-submit.
 5. **Interventions and recovery:** cancel, Rehide, reprice, move, import/export,
@@ -260,10 +267,10 @@ radius review before source changes.
 
 ## Open Decisions
 
-No Stage 2B decision remains open. The repository pins Node.js 26.14.0, npm
-11.21.3, and exact direct package versions; the lockfile owns the complete
-transitive resolution. Stages 3-6 still require separate scope review and
-operator approval before implementation.
+No Stage 2B or Stage 3 decision remains open. The repository pins Node.js
+26.14.0, npm 11.21.3, and exact direct package versions; the lockfile owns the
+complete transitive resolution. Stages 4-6 still require separate scope review
+and operator approval before implementation.
 
 ## Implementation Mapping
 
@@ -275,8 +282,12 @@ is `operator_api/schema.json`. Stage 2B is implemented by the pinned root Node
 configuration and lockfile, `operator_console/`, the deterministic generator,
 `scripts/operator_console.sh`, `operator_api/static_assets.py`, the composed
 static adapter, the HTTP healthcheck, setup/release/deployment integration, and
-their regression coverage. The shell is intentionally non-operational; stages
-3-6 remain the boundary for runtime state, workflows, controls, and cutover.
+their regression coverage. Stage 3 is implemented by `console-state.ts`,
+`protocol/session.ts`, `view-model.ts`, and `view.ts` plus focused Vitest
+coverage. It reads the existing bootstrap and four notification variants,
+retains bounded presentation state, and exposes no mutation controls. Stages
+4-6 remain the separately gated boundary for composition,
+interventions/recovery, and cutover.
 
 The prerequisite application boundary is also implemented: every retained
 mutation and runtime control reaches `ExecutionCore`, generic parent CRUD is

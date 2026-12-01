@@ -1,6 +1,12 @@
 import "./styles.css";
 
-import { createFoundationModel } from "./foundation";
+import { ConsoleStore } from "./console-state";
+import {
+  buildOperatorWebSocketUrl,
+  OperatorSession,
+} from "./protocol/session";
+import { OperatorConsoleView } from "./view";
+import { buildOperatorConsoleViewModel } from "./view-model";
 
 const root = document.querySelector<HTMLElement>("#app");
 
@@ -8,46 +14,84 @@ if (root === null) {
   throw new Error("Operator console mount point is missing");
 }
 
-const model = createFoundationModel();
-const capabilityMarkup = model.capabilities
-  .map(
-    (capability) => `
-      <li>
-        <span class="capability-mark" aria-hidden="true"></span>
-        <span>${capability}</span>
-      </li>
-    `,
-  )
-  .join("");
+const store = new ConsoleStore();
+const view = new OperatorConsoleView(root, {
+  onSelectOrder: (clientOrderId) => {
+    store.dispatch({ type: "select-order", clientOrderId });
+  },
+  onViewChange: (nextView) => {
+    store.dispatch({ type: "set-view", view: nextView });
+    const nextHash = nextView === "strategies" ? "#strategies" : "#overview";
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, "", nextHash);
+    }
+  },
+  onStrategyScopeChange: (scope) => {
+    store.dispatch({ type: "set-strategy-scope", scope });
+  },
+  onStrategyQueryChange: (query) => {
+    store.dispatch({ type: "set-strategy-query", query });
+  },
+});
 
-root.innerHTML = `
-  <main class="shell">
-    <section class="foundation-card" aria-labelledby="console-title">
-      <div class="brand-row">
-        <div class="brand-mark" aria-hidden="true">
-          <span></span><span></span><span></span>
-        </div>
-        <p class="eyebrow">${model.eyebrow}</p>
-      </div>
-      <div class="hero-copy">
-        <p class="status-pill">
-          <span class="status-dot" aria-hidden="true"></span>
-          Production shell online
-        </p>
-        <h1 id="console-title">${model.title}</h1>
-        <p class="summary">${model.summary}</p>
-      </div>
-      <ul class="capability-list" aria-label="Foundation capabilities">
-        ${capabilityMarkup}
-      </ul>
-      <aside class="safety-note" aria-label="Current scope">
-        <span class="safety-icon" aria-hidden="true">i</span>
-        <p>
-          This shell intentionally exposes no runtime data or trading actions.
-          Those controls arrive only with their authoritative projections and
-          safety tests.
-        </p>
-      </aside>
-    </section>
-  </main>
-`;
+const render = (): void => {
+  view.scheduleRender(buildOperatorConsoleViewModel(store.getState()));
+};
+
+store.subscribe(render);
+
+if (window.location.hash === "#strategies") {
+  store.dispatch({ type: "set-view", view: "strategies" });
+}
+view.renderImmediately(buildOperatorConsoleViewModel(store.getState()));
+
+const session = new OperatorSession({
+  url: buildOperatorWebSocketUrl(window.location),
+  callbacks: {
+    onConnection: (connection) => {
+      store.dispatch({ type: "connection", connection });
+    },
+    onMessageObserved: (observedAt) => {
+      store.dispatch({ type: "message-observed", observedAt });
+    },
+    onBootstrap: (result) => {
+      store.dispatch({ type: "bootstrap", result });
+    },
+    onRuntimeStatus: (result) => {
+      store.dispatch({ type: "runtime-status", result });
+    },
+    onRuntimeProjection: (params) => {
+      store.dispatch({
+        type: "runtime-projection",
+        state: params.state,
+        timestamp: params.timestamp,
+      });
+    },
+    onStealthProjection: (projection) => {
+      store.dispatch({ type: "stealth-projection", projection });
+    },
+    onTicker: (notification) => {
+      store.dispatch({ type: "ticker", notification });
+    },
+    onSpread: (notification) => {
+      store.dispatch({ type: "spread", notification });
+    },
+    onProtocolIssue: (issue) => {
+      store.dispatch({ type: "protocol-issue", issue });
+    },
+  },
+});
+
+window.addEventListener("hashchange", () => {
+  store.dispatch({
+    type: "set-view",
+    view: window.location.hash === "#strategies" ? "strategies" : "overview",
+  });
+});
+
+window.addEventListener("beforeunload", () => {
+  session.stop();
+  view.destroy();
+});
+
+session.start();

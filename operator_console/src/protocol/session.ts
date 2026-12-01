@@ -1,0 +1,712 @@
+import type {
+  RuntimeNotificationParams,
+  RuntimeStatusResult,
+  SessionBootstrapResult,
+  SpreadNotificationParams,
+  StealthOrdersProjection,
+  TickerNotificationParams,
+} from "./generated/operator-api";
+import type {
+  NotificationParamsFor,
+  OperatorMethod,
+  ParamsFor,
+  ResultFor,
+} from "./contracts";
+
+export const OPERATOR_METHODS = {
+  bootstrap: "v1.session.bootstrap",
+  runtimeStatus: "v1.runtime.status",
+} as const satisfies Readonly<Record<string, OperatorMethod>>;
+
+export const OPERATOR_NOTIFICATIONS = {
+  runtime: "v1.projection.runtime",
+  stealthOrders: "v1.projection.stealth_orders",
+  ticker: "v1.market.ticker",
+  spread: "v1.market.spread_snapshot",
+} as const;
+
+export type SessionConnectionPhase =
+  | "connecting"
+  | "bootstrapping"
+  | "ready"
+  | "stale"
+  | "reconnecting"
+  | "error"
+  | "disconnected";
+
+export interface SessionConnectionState {
+  readonly phase: SessionConnectionPhase;
+  readonly detail: string;
+  readonly attempt: number;
+  readonly lastMessageAt: number | null;
+  readonly retryAt: number | null;
+}
+
+interface SocketMessageEvent {
+  readonly data: unknown;
+}
+
+interface SocketCloseEvent {
+  readonly code: number;
+  readonly reason: string;
+}
+
+export interface OperatorSocket {
+  readonly readyState: number;
+  onopen: (() => void) | null;
+  onmessage: ((event: SocketMessageEvent) => void) | null;
+  onerror: (() => void) | null;
+  onclose: ((event: SocketCloseEvent) => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export type SessionTimer = ReturnType<typeof setTimeout>;
+
+export interface SessionClock {
+  now(): number;
+  setTimeout(callback: () => void, delayMilliseconds: number): SessionTimer;
+  clearTimeout(timer: SessionTimer): void;
+}
+
+export interface SessionCallbacks {
+  readonly onConnection: (state: SessionConnectionState) => void;
+  readonly onMessageObserved: (observedAt: number) => void;
+  readonly onBootstrap: (result: SessionBootstrapResult) => void;
+  readonly onRuntimeStatus: (result: RuntimeStatusResult) => void;
+  readonly onRuntimeProjection: (
+    params: NotificationParamsFor<"v1.projection.runtime">,
+  ) => void;
+  readonly onStealthProjection: (
+    params: NotificationParamsFor<"v1.projection.stealth_orders">,
+  ) => void;
+  readonly onTicker: (
+    params: NotificationParamsFor<"v1.market.ticker">,
+  ) => void;
+  readonly onSpread: (
+    params: NotificationParamsFor<"v1.market.spread_snapshot">,
+  ) => void;
+  readonly onProtocolIssue: (issue: string) => void;
+}
+
+export interface OperatorSessionOptions {
+  readonly url: string;
+  readonly callbacks: SessionCallbacks;
+  readonly socketFactory?: (url: string) => OperatorSocket;
+  readonly requestIdFactory?: () => string;
+  readonly clock?: SessionClock;
+  readonly requestTimeoutMilliseconds?: number;
+  readonly healthPollMilliseconds?: number;
+}
+
+interface PendingRequest {
+  readonly method: OperatorMethod;
+  readonly resolve: (result: unknown) => void;
+  readonly reject: (error: Error) => void;
+  readonly timeout: SessionTimer;
+}
+
+interface RpcErrorShape {
+  readonly code: number;
+  readonly message: string;
+  readonly data?: unknown;
+}
+
+const SOCKET_OPEN = 1;
+const DEFAULT_REQUEST_TIMEOUT_MS = 8_000;
+const DEFAULT_HEALTH_POLL_MS = 10_000;
+const MAX_RECONNECT_DELAY_MS = 15_000;
+
+const defaultClock: SessionClock = {
+  now: () => Date.now(),
+  setTimeout: (callback, delayMilliseconds) =>
+    globalThis.setTimeout(callback, delayMilliseconds),
+  clearTimeout: (timer) => {
+    globalThis.clearTimeout(timer);
+  },
+};
+
+function defaultSocketFactory(url: string): OperatorSocket {
+  return new WebSocket(url) as unknown as OperatorSocket;
+}
+
+function defaultRequestIdFactory(): string {
+  return globalThis.crypto.randomUUID().toLowerCase();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasOnlyKeys(
+  value: Readonly<Record<string, unknown>>,
+  allowedKeys: ReadonlySet<string>,
+): boolean {
+  return Object.keys(value).every((key) => allowedKeys.has(key));
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isRpcError(value: unknown): value is RpcErrorShape {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.code === "number" &&
+    Number.isInteger(value.code) &&
+    typeof value.message === "string" &&
+    hasOnlyKeys(value, new Set(["code", "message", "data"]))
+  );
+}
+
+function isBootstrapResult(value: unknown): value is SessionBootstrapResult {
+  return (
+    isRecord(value) &&
+    value.outcome === "succeeded" &&
+    value.protocol_version === 1 &&
+    typeof value.server_time === "string" &&
+    isRecord(value.capabilities) &&
+    isRecord(value.runtime) &&
+    isRecord(value.products) &&
+    isRecord(value.stealth_orders) &&
+    isRecord(value.dashboard_state)
+  );
+}
+
+function isRuntimeStatusResult(value: unknown): value is RuntimeStatusResult {
+  return (
+    isRecord(value) &&
+    value.outcome === "succeeded" &&
+    typeof value.engine_state === "string" &&
+    typeof value.is_admitting === "boolean" &&
+    typeof value.is_stopping === "boolean" &&
+    typeof value.total_inflight === "number" &&
+    isRecord(value.lifecycle_delivery) &&
+    typeof value.timestamp === "string"
+  );
+}
+
+function isRuntimeNotification(
+  value: unknown,
+): value is RuntimeNotificationParams {
+  return (
+    isRecord(value) &&
+    isRecord(value.state) &&
+    typeof value.timestamp === "string"
+  );
+}
+
+function isStealthOrdersProjection(
+  value: unknown,
+): value is StealthOrdersProjection {
+  return (
+    isRecord(value) &&
+    isRecord(value.orders) &&
+    isRecord(value.repricing_stats) &&
+    typeof value.timestamp === "string"
+  );
+}
+
+function isTickerNotification(
+  value: unknown,
+): value is TickerNotificationParams {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.ticker) ||
+    typeof value.timestamp !== "string"
+  ) {
+    return false;
+  }
+  const ticker = value.ticker;
+  return (
+    typeof ticker.product_id === "string" &&
+    typeof ticker.source_product_id === "string" &&
+    typeof ticker.price === "number" &&
+    typeof ticker.time === "number" &&
+    typeof ticker.server_time_ms === "number"
+  );
+}
+
+function isSpreadNotification(
+  value: unknown,
+): value is SpreadNotificationParams {
+  return (
+    isRecord(value) &&
+    typeof value.timestamp === "string" &&
+    Array.isArray(value.spreads) &&
+    value.spreads.every(
+      (spread) =>
+        isRecord(spread) &&
+        typeof spread.product_id === "string" &&
+        typeof spread.source_product_id === "string" &&
+        typeof spread.bid === "number" &&
+        typeof spread.ask === "number" &&
+        typeof spread.mid === "number",
+    )
+  );
+}
+
+export class OperatorRpcError extends Error {
+  public readonly code: number;
+  public readonly data: unknown;
+
+  public constructor(error: RpcErrorShape) {
+    super(error.message);
+    this.name = "OperatorRpcError";
+    this.code = error.code;
+    this.data = error.data;
+  }
+}
+
+export function buildOperatorWebSocketUrl(location: {
+  readonly protocol: string;
+  readonly host: string;
+}): string {
+  const socketProtocol = location.protocol === "https:" ? "wss:" : "ws:";
+  return `${socketProtocol}//${location.host}/`;
+}
+
+export class OperatorSession {
+  readonly #url: string;
+  readonly #callbacks: SessionCallbacks;
+  readonly #socketFactory: (url: string) => OperatorSocket;
+  readonly #requestIdFactory: () => string;
+  readonly #clock: SessionClock;
+  readonly #requestTimeoutMilliseconds: number;
+  readonly #healthPollMilliseconds: number;
+  readonly #pending = new Map<string, PendingRequest>();
+
+  #socket: OperatorSocket | null = null;
+  #reconnectTimer: SessionTimer | null = null;
+  #healthTimer: SessionTimer | null = null;
+  #healthRequestPending = false;
+  #stopped = true;
+  #bootstrapped = false;
+  #reconnectAttempt = 0;
+  #lastMessageAt: number | null = null;
+
+  public constructor(options: OperatorSessionOptions) {
+    this.#url = options.url;
+    this.#callbacks = options.callbacks;
+    this.#socketFactory = options.socketFactory ?? defaultSocketFactory;
+    this.#requestIdFactory =
+      options.requestIdFactory ?? defaultRequestIdFactory;
+    this.#clock = options.clock ?? defaultClock;
+    this.#requestTimeoutMilliseconds =
+      options.requestTimeoutMilliseconds ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.#healthPollMilliseconds =
+      options.healthPollMilliseconds ?? DEFAULT_HEALTH_POLL_MS;
+  }
+
+  public start(): void {
+    if (!this.#stopped) {
+      return;
+    }
+    this.#stopped = false;
+    this.#reconnectAttempt = 0;
+    this.#connect("connecting");
+  }
+
+  public stop(): void {
+    if (this.#stopped) {
+      return;
+    }
+    this.#stopped = true;
+    this.#bootstrapped = false;
+    this.#cancelReconnect();
+    this.#cancelHealthPoll();
+    this.#rejectPending(new Error("Operator session stopped"));
+    const socket = this.#socket;
+    this.#socket = null;
+    socket?.close(1000, "Console closed");
+    this.#emitConnection("disconnected", "Operator session closed", 0, null);
+  }
+
+  #emitConnection(
+    phase: SessionConnectionPhase,
+    detail: string,
+    attempt: number,
+    retryAt: number | null,
+  ): void {
+    this.#callbacks.onConnection({
+      phase,
+      detail,
+      attempt,
+      lastMessageAt: this.#lastMessageAt,
+      retryAt,
+    });
+  }
+
+  #connect(phase: "connecting" | "reconnecting"): void {
+    if (this.#stopped) {
+      return;
+    }
+    this.#cancelReconnect();
+    this.#bootstrapped = false;
+    this.#emitConnection(
+      phase,
+      phase === "connecting"
+        ? "Opening the operator session"
+        : `Reconnect attempt ${this.#reconnectAttempt}`,
+      this.#reconnectAttempt,
+      null,
+    );
+
+    let socket: OperatorSocket;
+    try {
+      socket = this.#socketFactory(this.#url);
+    } catch (error) {
+      this.#scheduleReconnect(`Connection failed: ${errorMessage(error)}`);
+      return;
+    }
+    this.#socket = socket;
+    socket.onopen = () => {
+      if (this.#socket !== socket || this.#stopped) {
+        return;
+      }
+      this.#emitConnection(
+        "bootstrapping",
+        "Loading authoritative runtime projections",
+        this.#reconnectAttempt,
+        null,
+      );
+      void this.#bootstrap(socket);
+    };
+    socket.onmessage = (event) => {
+      if (this.#socket === socket && !this.#stopped) {
+        this.#handleMessage(event.data);
+      }
+    };
+    socket.onerror = () => {
+      if (this.#socket === socket && !this.#stopped) {
+        this.#emitConnection(
+          "error",
+          "The operator socket reported a transport error",
+          this.#reconnectAttempt,
+          null,
+        );
+      }
+    };
+    socket.onclose = (event) => {
+      if (this.#socket !== socket) {
+        return;
+      }
+      this.#socket = null;
+      this.#bootstrapped = false;
+      this.#cancelHealthPoll();
+      this.#rejectPending(
+        new Error(
+          `Operator socket closed (${event.code})${
+            event.reason === "" ? "" : `: ${event.reason}`
+          }`,
+        ),
+      );
+      if (!this.#stopped) {
+        this.#scheduleReconnect(
+          event.reason === ""
+            ? `Connection closed with code ${event.code}`
+            : event.reason,
+        );
+      }
+    };
+  }
+
+  async #bootstrap(socket: OperatorSocket): Promise<void> {
+    try {
+      const result = await this.#request(OPERATOR_METHODS.bootstrap, {});
+      if (this.#socket !== socket || this.#stopped) {
+        return;
+      }
+      if (!isBootstrapResult(result)) {
+        throw new Error("Bootstrap response does not match protocol version 1");
+      }
+      this.#bootstrapped = true;
+      this.#reconnectAttempt = 0;
+      this.#callbacks.onBootstrap(result);
+      this.#emitConnection(
+        "ready",
+        "Authoritative projections are live",
+        0,
+        null,
+      );
+      this.#scheduleHealthPoll();
+    } catch (error) {
+      if (this.#socket !== socket || this.#stopped) {
+        return;
+      }
+      const detail = `Bootstrap failed: ${errorMessage(error)}`;
+      this.#callbacks.onProtocolIssue(detail);
+      this.#emitConnection("error", detail, this.#reconnectAttempt, null);
+      socket.close(1002, "Bootstrap failed");
+    }
+  }
+
+  #scheduleReconnect(reason: string): void {
+    if (this.#stopped || this.#reconnectTimer !== null) {
+      return;
+    }
+    this.#reconnectAttempt += 1;
+    const delay = Math.min(
+      1000 * 2 ** (this.#reconnectAttempt - 1),
+      MAX_RECONNECT_DELAY_MS,
+    );
+    const retryAt = this.#clock.now() + delay;
+    this.#emitConnection(
+      "reconnecting",
+      `${reason}. Retrying shortly`,
+      this.#reconnectAttempt,
+      retryAt,
+    );
+    this.#reconnectTimer = this.#clock.setTimeout(() => {
+      this.#reconnectTimer = null;
+      this.#connect("reconnecting");
+    }, delay);
+  }
+
+  #cancelReconnect(): void {
+    if (this.#reconnectTimer !== null) {
+      this.#clock.clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = null;
+    }
+  }
+
+  #scheduleHealthPoll(): void {
+    this.#cancelHealthPoll();
+    if (this.#stopped || !this.#bootstrapped) {
+      return;
+    }
+    this.#healthTimer = this.#clock.setTimeout(() => {
+      this.#healthTimer = null;
+      void this.#pollRuntimeHealth();
+    }, this.#healthPollMilliseconds);
+  }
+
+  #cancelHealthPoll(): void {
+    if (this.#healthTimer !== null) {
+      this.#clock.clearTimeout(this.#healthTimer);
+      this.#healthTimer = null;
+    }
+    this.#healthRequestPending = false;
+  }
+
+  async #pollRuntimeHealth(): Promise<void> {
+    if (
+      this.#stopped ||
+      !this.#bootstrapped ||
+      this.#healthRequestPending ||
+      this.#socket?.readyState !== SOCKET_OPEN
+    ) {
+      this.#scheduleHealthPoll();
+      return;
+    }
+    this.#healthRequestPending = true;
+    try {
+      const result = await this.#request(OPERATOR_METHODS.runtimeStatus, {});
+      if (!isRuntimeStatusResult(result)) {
+        throw new Error("Runtime status response violated its contract");
+      }
+      this.#callbacks.onRuntimeStatus(result);
+      this.#emitConnection(
+        "ready",
+        "Authoritative projections are live",
+        0,
+        null,
+      );
+    } catch (error) {
+      if (this.#shouldReportHealthFailure()) {
+        this.#emitConnection(
+          "stale",
+          `Runtime health query failed: ${errorMessage(error)}`,
+          0,
+          null,
+        );
+      }
+    } finally {
+      this.#healthRequestPending = false;
+      this.#scheduleHealthPoll();
+    }
+  }
+
+  #shouldReportHealthFailure(): boolean {
+    return !this.#stopped && this.#bootstrapped;
+  }
+
+  #request<Method extends OperatorMethod>(
+    method: Method,
+    params: ParamsFor<Method>,
+  ): Promise<ResultFor<Method>> {
+    const socket = this.#socket;
+    if (socket?.readyState !== SOCKET_OPEN) {
+      return Promise.reject(new Error("Operator socket is not open"));
+    }
+    if (method !== OPERATOR_METHODS.bootstrap && !this.#bootstrapped) {
+      return Promise.reject(new Error("Operator session is not bootstrapped"));
+    }
+
+    const id = this.#requestIdFactory();
+    return new Promise<ResultFor<Method>>((resolve, reject) => {
+      const timeout = this.#clock.setTimeout(() => {
+        const pending = this.#pending.get(id);
+        if (pending === undefined) {
+          return;
+        }
+        this.#pending.delete(id);
+        pending.reject(new Error(`${pending.method} timed out`));
+      }, this.#requestTimeoutMilliseconds);
+      this.#pending.set(id, {
+        method,
+        resolve: (result) => {
+          resolve(result as ResultFor<Method>);
+        },
+        reject,
+        timeout,
+      });
+
+      try {
+        socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+      } catch (error) {
+        this.#clock.clearTimeout(timeout);
+        this.#pending.delete(id);
+        reject(
+          error instanceof Error
+            ? error
+            : new Error(`Failed to send ${method}`),
+        );
+      }
+    });
+  }
+
+  #handleMessage(data: unknown): void {
+    if (typeof data !== "string") {
+      this.#protocolIssue("Operator protocol requires text JSON messages");
+      return;
+    }
+
+    let message: unknown;
+    try {
+      message = JSON.parse(data) as unknown;
+    } catch {
+      this.#protocolIssue("Operator protocol received malformed JSON");
+      return;
+    }
+    if (!isRecord(message) || message.jsonrpc !== "2.0") {
+      this.#protocolIssue("Operator protocol received an invalid envelope");
+      return;
+    }
+
+    const observedAt = this.#clock.now();
+    this.#lastMessageAt = observedAt;
+    this.#callbacks.onMessageObserved(observedAt);
+
+    if ("id" in message) {
+      this.#handleResponse(message);
+      return;
+    }
+    this.#handleNotification(message);
+  }
+
+  #handleResponse(message: Readonly<Record<string, unknown>>): void {
+    if (typeof message.id !== "string") {
+      this.#protocolIssue("Operator response has no correlatable request ID");
+      return;
+    }
+    const pending = this.#pending.get(message.id);
+    if (pending === undefined) {
+      this.#protocolIssue(`Operator response used unknown ID ${message.id}`);
+      return;
+    }
+
+    const hasResult = "result" in message;
+    const hasError = "error" in message;
+    if (hasResult === hasError) {
+      this.#protocolIssue("Operator response must contain result or error");
+      return;
+    }
+    const allowedKeys = hasResult
+      ? new Set(["jsonrpc", "id", "result"])
+      : new Set(["jsonrpc", "id", "error"]);
+    if (!hasOnlyKeys(message, allowedKeys)) {
+      this.#protocolIssue("Operator response contains unknown fields");
+      return;
+    }
+
+    this.#pending.delete(message.id);
+    this.#clock.clearTimeout(pending.timeout);
+    if (hasError) {
+      if (!isRpcError(message.error)) {
+        pending.reject(new Error("Operator error response is malformed"));
+        this.#protocolIssue("Operator error response is malformed");
+        return;
+      }
+      pending.reject(new OperatorRpcError(message.error));
+      return;
+    }
+    pending.resolve(message.result);
+  }
+
+  #handleNotification(message: Readonly<Record<string, unknown>>): void {
+    if (!this.#bootstrapped) {
+      this.#protocolIssue(
+        "Operator notification arrived before bootstrap completed",
+      );
+      return;
+    }
+    if (
+      !hasOnlyKeys(message, new Set(["jsonrpc", "method", "params"])) ||
+      typeof message.method !== "string" ||
+      !isRecord(message.params)
+    ) {
+      this.#protocolIssue("Operator notification envelope is malformed");
+      return;
+    }
+
+    switch (message.method) {
+      case OPERATOR_NOTIFICATIONS.runtime:
+        if (!isRuntimeNotification(message.params)) {
+          this.#protocolIssue("Runtime projection notification is malformed");
+          return;
+        }
+        this.#callbacks.onRuntimeProjection(message.params);
+        return;
+      case OPERATOR_NOTIFICATIONS.stealthOrders:
+        if (!isStealthOrdersProjection(message.params)) {
+          this.#protocolIssue("Stealth-order projection notification is malformed");
+          return;
+        }
+        this.#callbacks.onStealthProjection(message.params);
+        return;
+      case OPERATOR_NOTIFICATIONS.ticker:
+        if (!isTickerNotification(message.params)) {
+          this.#protocolIssue("Ticker notification is malformed");
+          return;
+        }
+        this.#callbacks.onTicker(message.params);
+        return;
+      case OPERATOR_NOTIFICATIONS.spread:
+        if (!isSpreadNotification(message.params)) {
+          this.#protocolIssue("Spread notification is malformed");
+          return;
+        }
+        this.#callbacks.onSpread(message.params);
+        return;
+      default:
+        this.#protocolIssue(
+          `Unsupported operator notification ${message.method}`,
+        );
+    }
+  }
+
+  #protocolIssue(issue: string): void {
+    this.#callbacks.onProtocolIssue(issue);
+  }
+
+  #rejectPending(error: Error): void {
+    for (const pending of this.#pending.values()) {
+      this.#clock.clearTimeout(pending.timeout);
+      pending.reject(error);
+    }
+    this.#pending.clear();
+  }
+}
