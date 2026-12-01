@@ -851,6 +851,10 @@ Authoritative execution reconciliation:
 
 - Persist immutable accepted placement identity immediately after Coinbase
   acceptance; missing identity for an exchange-open owned row fails startup.
+- A first provisional observation for an externally created order may have no
+  positive limit or average price. Its execution row retains a nullable venue
+  price instead of manufacturing zero; positive REST-verified limit terms are
+  still required before the existing owned-limit reconciliation can converge.
 - Bracket fully paginated List Fills with two Get Order reads and retry if the
   aggregate changes during paging or any completeness check fails.
 - Preserve original strategy terms separately from current accepted venue
@@ -859,12 +863,22 @@ Authoritative execution reconciliation:
   audited; internal or unverifiable edits quarantine and pause.
 - Insert exact fills by unique `entry_id` and advance execution state in one
   transaction. Consumers receive only committed rows.
+- The overlapping account-fill scan checks `entry_id` against `fill_ledger`
+  before resolving ownership or requesting work. Already imported history does
+  not reset a converged order to pending; unseen owned entries retain the same
+  durable exact-reconciliation path.
 - Require two identical complete terminal passes at least two seconds apart
   before lifecycle effects. Pending work, retries, quarantine, rearm, and
   effect acknowledgement are restart-visible.
 - Quarantine contradictory identity or changed post-effect evidence and request
   a global pause. Recovered fills update accounting but do not replay Hotpoint
   automation.
+
+All read-only calls through the shared Coinbase REST adapter use one
+thread-safe rate-limit gate. HTTP 429 closes reader admission for the bounded
+`Retry-After`/rate-reset delay (or bounded fallback), permits one recovery
+probe, and retries at most twice. Placement and cancellation mutations do not
+inherit this retry policy.
 
 ## Persistence Architecture
 

@@ -506,6 +506,12 @@ scheduling, stable-pass evidence, quarantine reason, converged fill-set digest,
 and terminal-effect acknowledgement. `ExecutionSyncStatus` and
 `ExecutionEffectStatus` define the closed state vocabularies.
 
+`venue_accepted_price` is nullable. In particular, the first authenticated
+observation of an externally created price-less order stores `NULL`, never the
+invalid zero sentinel. A positive observed or REST-verified limit price may
+populate it later; owned-limit exact reconciliation does not treat `NULL` as
+accepted price evidence.
+
 For Hotpoint placements this row is committed atomically with its
 `order_parent` root after explicit exchange acceptance; the exchange ID is then
 the only identifier eligible for decay cancellation at Coinbase.

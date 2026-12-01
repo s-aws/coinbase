@@ -641,6 +641,59 @@ def test_unsupported_rest_fill_trade_type_quarantines_without_effects() -> None:
     pause.assert_called_once_with()
 
 
+def test_account_fill_scan_skips_exact_entries_already_in_ledger() -> None:
+    """The overlap window schedules only previously unseen exact fills."""
+
+    persistence = Mock()
+    persistence.find_fill_by_exchange_entry_id.side_effect = (
+        lambda entry_id: {"exchange_entry_id": entry_id}
+        if entry_id == "known-entry"
+        else None
+    )
+    persistence.find_client_order_id_by_exchange_order_id.return_value = (
+        "owned-client-order"
+    )
+    rest = Mock()
+    rest.list_fills.return_value = {
+        "fills": [
+            {"entry_id": "known-entry", "order_id": "known-order"},
+            {"entry_id": "new-entry-1", "order_id": "owned-order"},
+            {"entry_id": "new-entry-2", "order_id": "owned-order"},
+        ],
+        "has_next": False,
+    }
+    reconciler = ExecutionReconciler(
+        persistence=persistence,
+        rest_client=rest,
+        on_fill_committed=Mock(),
+        on_execution_converged=Mock(return_value=True),
+        product_metadata_reader=lambda _product_id: {},
+        request_pause=Mock(),
+        log_callback=Mock(),
+    )
+    reconciler.request = Mock(return_value=True)
+    observed_at = datetime(2026, 12, 1, 16, 0, tzinfo=timezone.utc)
+
+    reconciler._scan_account_fills(observed_at)
+
+    assert persistence.find_fill_by_exchange_entry_id.call_count == 3
+    assert (
+        persistence.find_client_order_id_by_exchange_order_id.call_count == 2
+    )
+    persistence.find_client_order_id_by_exchange_order_id.assert_any_call(
+        "owned-order"
+    )
+    persistence.request_execution_reconciliation.assert_called_once_with(
+        "owned-client-order",
+        reason=ExecutionReconciliationReason.PERIODIC_FILL.value,
+    )
+    reconciler.request.assert_called_once_with(
+        "owned-client-order",
+        allow_automation=False,
+    )
+    assert reconciler._last_account_scan == observed_at
+
+
 @pytest.fixture
 def persisted_execution():
     client_order_id = f"exec-{uuid4().hex[:20]}"
@@ -925,6 +978,75 @@ def test_first_websocket_observation_uses_parent_terms_until_rest_verifies() -> 
             "venue_accepted_price": Decimal("100.0"),
             "sync_status": ExecutionSyncStatus.PENDING.value,
             "sync_reason": ExecutionReconciliationReason.VENUE_TERMS_REVISION.value,
+        }
+    finally:
+        database.execute_update(
+            "DELETE FROM order_parent WHERE client_order_id = %s",
+            (client_order_id,),
+        )
+        database.disconnect()
+
+
+def test_external_price_less_observation_initializes_nullable_venue_price() -> None:
+    """A price-less external order must not write zero into a positive field."""
+
+    client_order_id = f"external-price-less-{uuid4().hex[:12]}"
+    database = PostgresDB()
+    persistence = DatabaseOrderPersistenceAdapter(database)
+    persistence.insert_order_parent(
+        client_order_id=client_order_id,
+        product_id="GOL-27JAN27-CDE",
+        side="SELL",
+        size=54.0,
+        price=0.0,
+        target_movement=0.01,
+        status="PENDING",
+        externally_created=True,
+    )
+    observation = OrderExecutionObservation(
+        client_order_id=client_order_id,
+        exchange_order_id=f"exchange-{client_order_id}",
+        root_client_order_id=client_order_id,
+        product_id="GOL-27JAN27-CDE",
+        side=OrderSide.SELL,
+        status=OrderStatus.PENDING,
+        intended_size=Decimal("54"),
+        cumulative_filled_size=Decimal("0"),
+        filled_value=Decimal("0"),
+        total_fees=Decimal("0"),
+        number_of_fills=0,
+        completion_percentage=Decimal("0"),
+        outstanding_hold_amount=Decimal("0"),
+        metadata=OrderObservationMetadata(
+            source=ExecutionObservationSource.WS_USER,
+            generation=1,
+            sequence_num=1,
+            exchange_timestamp="2026-12-01T14:59:08Z",
+            wire_event_type="update",
+        ),
+        raw_payload={"status": "PENDING", "limit_price": "0"},
+    )
+
+    try:
+        commit = persistence.merge_order_execution_observation(observation)
+        state = database.execute_query(
+            """
+            SELECT intended_size, venue_accepted_size, venue_accepted_price,
+                   provisional_status, sync_status
+              FROM order_execution_state
+             WHERE client_order_id = %s
+            """,
+            (client_order_id,),
+        )[0]
+
+        assert commit.reconciliation_required is False
+        assert commit.reason is None
+        assert state == {
+            "intended_size": Decimal("54.0"),
+            "venue_accepted_size": Decimal("54.0"),
+            "venue_accepted_price": None,
+            "provisional_status": OrderStatus.PENDING.value,
+            "sync_status": ExecutionSyncStatus.IDLE.value,
         }
     finally:
         database.execute_update(

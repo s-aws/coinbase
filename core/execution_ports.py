@@ -684,6 +684,11 @@ class ExecutionReconciliationPersistence(Protocol):
         exchange_order_id: str,
     ) -> Optional[str]: ...
 
+    def find_fill_by_exchange_entry_id(
+        self,
+        exchange_entry_id: str,
+    ) -> Optional[Dict[str, Any]]: ...
+
     def record_execution_reconciliation_pass(
         self,
         *,

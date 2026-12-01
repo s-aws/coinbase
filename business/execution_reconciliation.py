@@ -1135,6 +1135,15 @@ class ExecutionReconciler:
                     raise IncompleteExecutionEvidence(
                         "account List Fills contained a malformed entry"
                     )
+                exchange_entry_id = str(fill.get("entry_id") or "")
+                if not exchange_entry_id:
+                    raise IncompleteExecutionEvidence(
+                        "account List Fills entry omitted entry_id"
+                    )
+                if self._persistence.find_fill_by_exchange_entry_id(
+                    exchange_entry_id
+                ) is not None:
+                    continue
                 exchange_order_id = str(fill.get("order_id") or "")
                 if not exchange_order_id:
                     continue

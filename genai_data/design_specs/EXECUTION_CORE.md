@@ -538,7 +538,9 @@ The implementation establishes these contracts:
   `order_execution_state`. They never insert a fill or directly apply terminal
   behavior. Accepted placement freezes internal/root/exchange identity,
   product, side, and original intended size. Current REST-verified venue size,
-  price, and revision are separate fields.
+  price, and revision are separate fields. A price-less externally created
+  order begins with a nullable venue price rather than an invalid zero; this is
+  provisional absence, not accepted limit-price evidence.
 - `ExecutionReconciler` brackets a fully paginated order-filtered List Fills
   read with two Get Order reads. A complete pass validates immutable identity,
   page/cursor integrity, exact fill count and size, VWAP, commission, terminal
@@ -553,7 +555,12 @@ The implementation establishes these contracts:
 - `fill_ledger` contains only authoritative REST entries and uses unique
   `exchange_entry_id` for idempotency. Reuse with changed immutable fields is a
   contradiction. Fill insertion and reconciliation-state advancement share one
-  transaction; callbacks receive only committed rows.
+  transaction; callbacks receive only committed rows. The overlapping account
+  scan skips ledger-known `entry_id` values before requesting work, so replayed
+  history cannot reopen already converged orders.
+- The shared REST adapter gates all read-only calls after HTTP 429, honors a
+  bounded venue cooldown, admits one recovery probe, and performs at most two
+  retries. This policy never retries placement or cancellation mutations.
 - A terminal summary is released only after two identical complete passes at
   least two seconds apart. Exact status, fill/cancel handling, zero-fill rearm,
   terminal follow-up, lot/event/fee consumers, and operator projection all wait

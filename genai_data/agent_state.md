@@ -2,6 +2,46 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for execution-ingestion and Coinbase REST
+  backpressure hardening.
+- Completed objective: price-less externally created order observations now
+  initialize nullable venue price instead of violating the positive-price
+  constraint; the account-fill overlap scan skips exact entries already present
+  in the authoritative ledger; and wrapper-owned Coinbase REST reads share one
+  adapter-owned, thread-safe HTTP-429 cooldown and bounded recovery probe.
+- Approval: after the runtime was stopped and read-only database, log, source,
+  SDK, and graph evidence established the exact failure paths, the operator
+  directed continuation of this combined safety patch on 2026-12-01 and
+  confirmed the exposed API credential had been replaced.
+- Completed implementation surface: the canonical execution-observation merge,
+  exact fill-ledger lookup capability, account-fill scheduling, the existing
+  Coinbase REST adapter's read-only call path, regression coverage, living
+  documentation, repository-graph reconciliation, complete local validation,
+  and one task-ending commit.
+- Preserved boundaries and non-goals: keep `client_order_id` as internal order
+  identity and exchange `order_id`/`entry_id` only at exchange-facing and exact
+  fill-idempotency boundaries; do not relax the positive-price constraint, add
+  a second reconciliation path, automatically retry exchange mutations, change
+  order economics or terminal-effect policy, mutate production data, contact
+  Coinbase, start/restart/deploy the runtime, edit `products.json`, push Git
+  history, or expand the operator-console roadmap.
+- Baseline and user state: `prod` at `910d964d`; the runtime is stopped and the
+  pre-existing runtime-generated `products.json` modification remains unstaged
+  and must stay untouched.
+- Accepted limitation: a price-less external order is now persisted safely, but
+  the existing exact reconciler still supports owned base-sized limit orders
+  only and fails closed until positive limit-price evidence exists; market-order
+  exact semantics remain a separately approved design problem.
+- Completion evidence: `./scripts/run_tests.sh` passes 2,179 tests with 17
+  skipped and 11 external tests deselected. The repository graph rebuild records
+  410 files, 12,042 symbols, 1,745 indexed tests, and 222 semantic records with
+  no parse findings, fatal errors, or history-snapshot errors. Source compilation
+  and diff-integrity checks pass. No runtime, deployment, production-database
+  mutation, exchange call, or `products.json` edit was performed.
+- Next gate: after review of this task-ending commit, the operator may separately
+  authorize the supported paused deployment/restart and observe private-feed,
+  reconciliation, and REST-rate-limit health before resuming trading.
+
 - Workflow stage: `COMPLETE` for Unified Operator Console Stage 4.
 - Completed implementation objective: add one review-before-submit strategy composer for a single
   managed limit order or deterministic span inside the unified TypeScript

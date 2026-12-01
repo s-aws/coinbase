@@ -7270,7 +7270,14 @@ def merge_order_execution_observation(
                     venue_accepted_price
                 )
                 SELECT %s, %s, %s, %s, %s,
-                       parent.size, parent.size, parent.price
+                       parent.size,
+                       parent.size,
+                       CASE
+                           WHEN parent.externally_created
+                                AND parent.price <= 0
+                           THEN NULL
+                           ELSE parent.price
+                       END
                   FROM order_parent AS parent
                  WHERE parent.client_order_id = %s
                 RETURNING *

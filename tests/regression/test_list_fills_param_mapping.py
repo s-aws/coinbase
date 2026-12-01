@@ -37,10 +37,14 @@ These tests pin the contract:
 from __future__ import annotations
 
 import ast
+import queue
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from requests import Response
+from requests.exceptions import HTTPError
 
 
 @pytest.mark.regression
@@ -153,6 +157,90 @@ def test_list_fills_omits_filter_kwargs_when_none():
             f"{key!r} must be omitted when caller did not supply a value; "
             f"got {forwarded!r}"
         )
+
+
+@pytest.mark.regression
+def test_list_fills_retries_429_through_shared_read_gate():
+    """Read-only 429s retry without changing the scoped fill request."""
+    from external.coinbase_client import CoinbaseRestClient
+
+    response = Response()
+    response.status_code = 429
+    response.headers["Retry-After"] = "0"
+    rate_limit_error = HTTPError("rate limited", response=response)
+    sdk = MagicMock()
+    sdk.get_fills.side_effect = [
+        rate_limit_error,
+        {"fills": [], "cursor": ""},
+    ]
+    client = CoinbaseRestClient(sdk)
+
+    result = client.list_fills(order_id="exchange-order", limit=25)
+
+    assert result == {"fills": [], "cursor": "", "has_next": False}
+    assert sdk.get_fills.call_count == 2
+    assert sdk.get_fills.call_args_list[0].kwargs == (
+        sdk.get_fills.call_args_list[1].kwargs
+    )
+    assert sdk.get_fills.call_args.kwargs == {
+        "limit": 25,
+        "order_ids": ["exchange-order"],
+    }
+
+
+@pytest.mark.regression
+def test_read_only_429_retries_are_bounded():
+    """A persistent venue limit propagates after three total read attempts."""
+    from external.coinbase_client import CoinbaseRestClient
+
+    response = Response()
+    response.status_code = 429
+    response.headers["Retry-After"] = "0"
+    sdk = MagicMock()
+    sdk.get_fills.side_effect = [
+        HTTPError("rate limited", response=response),
+        HTTPError("rate limited", response=response),
+        HTTPError("rate limited", response=response),
+    ]
+    client = CoinbaseRestClient(sdk)
+
+    with pytest.raises(HTTPError, match="rate limited"):
+        client.list_fills(order_id="exchange-order")
+
+    assert sdk.get_fills.call_count == 3
+
+
+@pytest.mark.regression
+def test_read_rate_limit_gate_allows_only_one_recovery_probe():
+    """Concurrent readers queue behind one post-cooldown recovery request."""
+    from external.coinbase_client import _ReadOnlyRateLimitGate
+
+    gate = _ReadOnlyRateLimitGate()
+    gate.rate_limited(0.01)
+    acquired: queue.Queue[int | None] = queue.Queue()
+    release_probe = threading.Event()
+
+    def enter_gate() -> None:
+        probe_generation = gate.enter()
+        acquired.put(probe_generation)
+        if probe_generation is not None:
+            assert release_probe.wait(timeout=1.0)
+            gate.succeeded(probe_generation)
+
+    workers = [threading.Thread(target=enter_gate) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+
+    probe_generation = acquired.get(timeout=1.0)
+    assert probe_generation is not None
+    with pytest.raises(queue.Empty):
+        acquired.get(timeout=0.02)
+
+    release_probe.set()
+    assert acquired.get(timeout=1.0) is None
+    for worker in workers:
+        worker.join(timeout=1.0)
+        assert not worker.is_alive()
 
 
 @pytest.mark.regression

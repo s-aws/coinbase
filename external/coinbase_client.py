@@ -20,12 +20,16 @@ Usage:
     >>> wallets = client.get_account_wallets()
 """
 
+import threading
 import time
 import uuid
-from typing import Dict, List, Optional, Any
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Any, Callable, Dict, List, Optional, TypeVar
 
 from coinbase.rest import RESTClient
 from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import HTTPError
 from requests.exceptions import Timeout as RequestsTimeout
 
 from core.models import Product, Wallet, Position, Order
@@ -47,6 +51,119 @@ _LIMIT_ORDER_TRANSPORT_EXCEPTIONS = (
     RequestsConnectionError,
     RequestsTimeout,
 )
+_READ_ONLY_RATE_LIMIT_RETRY_DELAYS_SECONDS = (1.0, 2.0)
+_READ_ONLY_RATE_LIMIT_MAX_DELAY_SECONDS = 60.0
+_READ_GATE_INIT_LOCK = threading.Lock()
+_ReadResult = TypeVar("_ReadResult")
+
+
+class _ReadOnlyRateLimitGate:
+    """Share one cooldown and one recovery probe across REST reader threads."""
+
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._blocked_until = 0.0
+        self._limited = False
+        self._probe_in_flight = False
+        self._generation = 0
+
+    def enter(self) -> Optional[int]:
+        """Wait for admission and return a generation token for a probe call."""
+
+        with self._condition:
+            while self._limited:
+                remaining = self._blocked_until - time.monotonic()
+                if remaining > 0:
+                    self._condition.wait(timeout=remaining)
+                    continue
+                if self._probe_in_flight:
+                    self._condition.wait()
+                    continue
+                self._probe_in_flight = True
+                return self._generation
+            return None
+
+    def rate_limited(self, delay_seconds: float) -> None:
+        """Close admission and extend the shared cooldown."""
+
+        with self._condition:
+            self._generation += 1
+            self._limited = True
+            self._probe_in_flight = False
+            self._blocked_until = max(
+                self._blocked_until,
+                time.monotonic() + max(0.0, delay_seconds),
+            )
+            self._condition.notify_all()
+
+    def succeeded(self, probe_generation: Optional[int]) -> None:
+        """Reopen admission only when the current recovery probe succeeds."""
+
+        if probe_generation is None:
+            return
+        with self._condition:
+            if probe_generation != self._generation:
+                return
+            self._limited = False
+            self._probe_in_flight = False
+            self._blocked_until = 0.0
+            self._condition.notify_all()
+
+    def abandoned(self, probe_generation: Optional[int]) -> None:
+        """Release a failed probe without discarding the active cooldown state."""
+
+        if probe_generation is None:
+            return
+        with self._condition:
+            if probe_generation != self._generation:
+                return
+            self._probe_in_flight = False
+            self._condition.notify_all()
+
+
+def _rate_limit_retry_delay(error: HTTPError, fallback_seconds: float) -> float:
+    """Resolve a bounded delay from standard or Coinbase rate-limit headers."""
+
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", None)
+    retry_after = headers.get("Retry-After") if headers is not None else None
+    delay: Optional[float] = None
+    if retry_after not in (None, ""):
+        try:
+            delay = float(retry_after)
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(str(retry_after))
+            except (TypeError, ValueError, OverflowError):
+                retry_at = None
+            if retry_at is not None:
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                delay = (
+                    retry_at.astimezone(timezone.utc)
+                    - datetime.now(timezone.utc)
+                ).total_seconds()
+
+    if delay is None and headers is not None:
+        reset_value = headers.get("x-ratelimit-reset")
+        if reset_value not in (None, ""):
+            try:
+                parsed_reset = float(reset_value)
+            except (TypeError, ValueError):
+                parsed_reset = -1.0
+            if parsed_reset >= 0:
+                delay = (
+                    parsed_reset - time.time()
+                    if parsed_reset > time.time()
+                    else parsed_reset
+                )
+
+    if delay is None:
+        delay = fallback_seconds
+    return min(
+        _READ_ONLY_RATE_LIMIT_MAX_DELAY_SECONDS,
+        max(0.0, delay),
+    )
 
 
 class CoinbaseRestClient:
@@ -68,6 +185,69 @@ class CoinbaseRestClient:
         if sdk_client is None:
             raise ValueError("sdk_client cannot be None")
         self._client = sdk_client
+        self._read_rate_limit_gate = _ReadOnlyRateLimitGate()
+
+    def _get_read_rate_limit_gate(self) -> _ReadOnlyRateLimitGate:
+        """Return the instance gate, including for legacy ``__new__`` tests."""
+
+        gate = getattr(self, "_read_rate_limit_gate", None)
+        if gate is not None:
+            return gate
+        with _READ_GATE_INIT_LOCK:
+            gate = getattr(self, "_read_rate_limit_gate", None)
+            if gate is None:
+                gate = _ReadOnlyRateLimitGate()
+                self._read_rate_limit_gate = gate
+        return gate
+
+    def _call_read_only(
+        self,
+        operation: str,
+        call: Callable[..., _ReadResult],
+        /,
+        *args: Any,
+        **kwargs: Any,
+    ) -> _ReadResult:
+        """Run one read through bounded shared 429 cooldown and probe logic."""
+
+        gate = self._get_read_rate_limit_gate()
+        max_attempts = len(_READ_ONLY_RATE_LIMIT_RETRY_DELAYS_SECONDS) + 1
+        for attempt_number in range(1, max_attempts + 1):
+            probe_generation = gate.enter()
+            try:
+                result = call(*args, **kwargs)
+            except HTTPError as error:
+                response = getattr(error, "response", None)
+                if getattr(response, "status_code", None) != 429:
+                    gate.abandoned(probe_generation)
+                    raise
+                fallback_delay = _READ_ONLY_RATE_LIMIT_RETRY_DELAYS_SECONDS[
+                    min(
+                        attempt_number - 1,
+                        len(_READ_ONLY_RATE_LIMIT_RETRY_DELAYS_SECONDS) - 1,
+                    )
+                ]
+                retry_delay = _rate_limit_retry_delay(error, fallback_delay)
+                gate.rate_limited(retry_delay)
+                if attempt_number >= max_attempts:
+                    raise
+                logger.warning(
+                    "Retrying Coinbase read-only REST call after rate limit "
+                    "(operation=%s failed_attempt=%d next_attempt=%d "
+                    "max_attempts=%d retry_delay_seconds=%.3f)",
+                    operation,
+                    attempt_number,
+                    attempt_number + 1,
+                    max_attempts,
+                    retry_delay,
+                )
+                continue
+            except Exception:
+                gate.abandoned(probe_generation)
+                raise
+            gate.succeeded(probe_generation)
+            return result
+        raise AssertionError("read-only REST retry loop exhausted unexpectedly")
     
     # ========================================================================
     # Account & Wallet Methods
@@ -92,7 +272,10 @@ class CoinbaseRestClient:
             >>> if btc_wallet:
             ...     print(f"BTC available: {btc_wallet.available_balance}")
         """
-        accounts_list = self._client.get_accounts()["accounts"]
+        accounts_list = self._call_read_only(
+            "get_accounts",
+            self._client.get_accounts,
+        )["accounts"]
         
         wallets = {}
         for account in accounts_list:
@@ -139,7 +322,11 @@ class CoinbaseRestClient:
         if product_venue is not None:
             filters["product_venue"] = product_venue.value
 
-        response = self._client.get_transaction_summary(**filters)
+        response = self._call_read_only(
+            "get_transaction_summary",
+            self._client.get_transaction_summary,
+            **filters,
+        )
         return response.to_dict() if hasattr(response, 'to_dict') else response
     
     # ========================================================================
@@ -164,7 +351,11 @@ class CoinbaseRestClient:
             ...     print(f"Price increment: {product.price_increment}")
         """
         try:
-            response = self._client.get_product(product_id)
+            response = self._call_read_only(
+                "get_product",
+                self._client.get_product,
+                product_id,
+            )
             data = response.to_dict() if hasattr(response, 'to_dict') else response
             return Product.from_dict(data)
         except Exception as e:
@@ -224,7 +415,11 @@ class CoinbaseRestClient:
             >>> for client_id, order in open_orders.items():
             ...     print(f"Order {client_id}: {order.product_id} {order.order_side}")
         """
-        orders_list = self._client.list_orders(order_status=["OPEN"]).to_dict()["orders"]
+        orders_list = self._call_read_only(
+            "list_orders",
+            self._client.list_orders,
+            order_status=["OPEN"],
+        ).to_dict()["orders"]
         
         orders = {}
         for order_data in orders_list:
@@ -339,7 +534,10 @@ class CoinbaseRestClient:
             ...     pos = positions['BIP-20DEC30-CDE']
             ...     print(f"Contracts: {pos.number_of_contracts}")
         """
-        futures_response = self._client.list_futures_positions().to_dict()
+        futures_response = self._call_read_only(
+            "list_futures_positions",
+            self._client.list_futures_positions,
+        ).to_dict()
         futures_list = futures_response.get("positions", [])
         
         positions = {}
@@ -370,7 +568,11 @@ class CoinbaseRestClient:
             >>> portfolio = client.get_portfolio('default')
             >>> balance = portfolio.get('breakdown', {}).get('total_balance')
         """
-        return self._client.get_portfolio(portfolio_id).to_dict()
+        return self._call_read_only(
+            "get_portfolio",
+            self._client.get_portfolio,
+            portfolio_id,
+        ).to_dict()
     
     def list_portfolios(self) -> List[Dict[str, Any]]:
         """List all portfolios.
@@ -386,7 +588,10 @@ class CoinbaseRestClient:
             >>> for portfolio in portfolios:
             ...     print(f"Portfolio: {portfolio['name']}")
         """
-        response = self._client.list_portfolios()
+        response = self._call_read_only(
+            "list_portfolios",
+            self._client.list_portfolios,
+        )
         return response.to_dict().get("portfolios", [])
     
     # ========================================================================
@@ -408,7 +613,11 @@ class CoinbaseRestClient:
             Exception: If API call fails
         """
         try:
-            response = self._client.get_product(product_id)
+            response = self._call_read_only(
+                "get_product",
+                self._client.get_product,
+                product_id,
+            )
             return response.to_dict() if hasattr(response, 'to_dict') else response
         except Exception as e:
             if "404" in str(e) or "not found" in str(e).lower():
@@ -428,7 +637,10 @@ class CoinbaseRestClient:
         Raises:
             Exception: If API call fails
         """
-        response = self._client.get_accounts()
+        response = self._call_read_only(
+            "get_accounts",
+            self._client.get_accounts,
+        )
         return response.to_dict() if hasattr(response, 'to_dict') else response
     
     def list_orders(
@@ -451,12 +663,20 @@ class CoinbaseRestClient:
         kwargs: Dict[str, Any] = {"order_status": order_status}
         if cursor is not None:
             kwargs["cursor"] = cursor
-        return self._client.list_orders(**kwargs)
+        return self._call_read_only(
+            "list_orders",
+            self._client.list_orders,
+            **kwargs,
+        )
 
     def get_order(self, order_id: str) -> Dict[str, Any]:
         """Get one order by its exchange-assigned ID."""
 
-        return self._client.get_order(order_id=order_id)
+        return self._call_read_only(
+            "get_order",
+            self._client.get_order,
+            order_id=order_id,
+        )
 
     def list_fills(
         self,
@@ -515,7 +735,11 @@ class CoinbaseRestClient:
         if cursor is not None:
             kwargs["cursor"] = cursor
 
-        response = self._client.get_fills(**kwargs)
+        response = self._call_read_only(
+            "get_fills",
+            self._client.get_fills,
+            **kwargs,
+        )
         result = dict(response.to_dict() if hasattr(response, "to_dict") else response)
         result.setdefault("has_next", bool(result.get("fills") and result.get("cursor")))
         return result
@@ -556,7 +780,9 @@ class CoinbaseRestClient:
         Raises:
             Exception: Propagated from the SDK on transport / auth failure.
         """
-        response = self._client.get_candles(
+        response = self._call_read_only(
+            "get_candles",
+            self._client.get_candles,
             product_id=product_id,
             start=str(int(start)),
             end=str(int(end)),
@@ -574,7 +800,10 @@ class CoinbaseRestClient:
         Raises:
             Exception: If API call fails
         """
-        return self._client.list_futures_positions()
+        return self._call_read_only(
+            "list_futures_positions",
+            self._client.list_futures_positions,
+        )
     
     def cancel_orders(self, order_ids: List[str]) -> List[Dict[str, Any]]:
         """Cancel multiple orders by order IDs.
