@@ -70,6 +70,8 @@ DB_CLIENT: PostgresDB = PostgresDB()
 
 def _json_default_for_db(value: Any):
     """Serialize common Python runtime types for JSONB database writes."""
+    if isinstance(value, Mapping):
+        return dict(value)
     if hasattr(value, "isoformat"):
         return value.isoformat()
     if isinstance(value, Decimal):

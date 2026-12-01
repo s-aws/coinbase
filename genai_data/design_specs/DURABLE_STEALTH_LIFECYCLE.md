@@ -5,7 +5,7 @@
 | Status | `IMPLEMENTED` |
 | Operator approval | Durable lifecycle direction, quarantine recovery, Stages 9.2A, 9.2B, 9.2D, 9.2C, and 9.3A implementation, plus the separate Stage 9.4 no-split decision approved on 2026-11-30 |
 | Checklist or objective | Modular-monolith checklist item 9 |
-| Last evidence review | 2026-11-30 lifecycle producer, transaction, projection, retention, deployment, test, documentation, and dependency review |
+| Last evidence review | 2026-11-30 lifecycle producer, transaction, projection, reveal-history serialization/hydration, retention, deployment, test, documentation, and dependency review |
 | Completed implementation | Stages 9.2A placement recovery, 9.2B transition/outbox foundation, 9.2D delivery, 9.2C atomic producer cutover, and 9.3A cleanup-safe projection retention |
 
 ## Problem
@@ -81,6 +81,12 @@ writers are removed in the same change so no transition has two producer paths.
 - Every transition carries a complete event-time state snapshot required by
   projection. Delayed delivery must not substitute later mutable canonical
   values for omitted event evidence.
+- Canonical `revealed_orders` history remains a JSON array of objects across
+  every later lifecycle commit. Immutable runtime mappings are normalized to
+  ordinary JSON objects at the shared database-serialization boundary; they
+  are never persisted through a string fallback. Startup and lazy hydration
+  reject a non-object history entry, leaving hydration incomplete rather than
+  silently omitting accepted-placement ownership.
 - Event identities are created once before a retry loop and reused exactly.
   Canonical rows are locked and expected status is verified before mutation;
   per-logical-order outbox order remains the delivery order.
@@ -339,3 +345,13 @@ Changed-Python compilation, tool-manifest JSON validation, `git diff --check`,
 and repository-graph build/check also pass. The graph records 377 files, 9,190
 symbols, 1,703 indexed tests, and 220 semantic records with no parse findings,
 fatal errors, history-snapshot errors, or check mismatches.
+
+The 2026-11-30 reveal-history correction proves accepted object-valued history,
+including nested timestamps, remains object-valued after a later canonical
+terminal execution commit. Startup and lazy hydration reject scalar history
+entries without constructing placement ownership. The complete local
+non-external gate passes 2,127 tests with 17 skipped and 11 external tests
+deselected; changed-Python compilation, `git diff --check`, and repository-
+graph build/check also pass. The graph records 378 files, 9,243 symbols, 1,708
+indexed tests, and 222 semantic records with no parse findings, fatal errors,
+history-snapshot errors, or mismatches.

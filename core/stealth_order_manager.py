@@ -174,6 +174,35 @@ def _parse_json_container(value: Any, default: Any) -> Any:
     return parsed if isinstance(parsed, type(default)) else default
 
 
+def _parse_revealed_orders(value: Any) -> List[Dict[str, Any]]:
+    """Decode persisted reveal history and require JSON-object entries."""
+
+    if value is None:
+        return []
+    parsed = value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError, json.JSONDecodeError) as error:
+            raise StealthOrderPersistenceError(
+                "Persisted revealed_orders is not valid JSON"
+            ) from error
+    if not isinstance(parsed, list):
+        raise StealthOrderPersistenceError(
+            "Persisted revealed_orders must be a JSON array"
+        )
+
+    revealed_orders: List[Dict[str, Any]] = []
+    for index, event in enumerate(parsed):
+        if not isinstance(event, Mapping):
+            raise StealthOrderPersistenceError(
+                "Persisted revealed_orders entry "
+                f"{index} must be a JSON object"
+            )
+        revealed_orders.append(dict(event))
+    return revealed_orders
+
+
 def _iter_reveal_condition_price_fields(
     condition: Any,
     path_prefix: str = "",
@@ -8722,7 +8751,9 @@ class StealthOrderManager:
                     'reason': row.get('reason', ''),
                     'notes': row.get('notes', ''),
                     'parent_order_id': row.get('parent_order_id'),
-                    'revealed_orders': _parse_json_container(row.get('revealed_orders'), []),
+                    'revealed_orders': _parse_revealed_orders(
+                        row.get('revealed_orders')
+                    ),
                     'anchor_repricing_policy_json': _parse_json_container(row.get('anchor_repricing_policy_json'), {}),
                     'anchor_repricing_state_json': _parse_json_container(row.get('anchor_repricing_state_json'), {}),
                     'created_at': row.get('created_at'),
@@ -8806,7 +8837,9 @@ class StealthOrderManager:
                         'reason': row.get('reason', ''),
                         'notes': row.get('notes', ''),
                         'parent_order_id': row.get('parent_order_id'),
-                        'revealed_orders': _parse_json_container(row.get('revealed_orders'), []),
+                        'revealed_orders': _parse_revealed_orders(
+                            row.get('revealed_orders')
+                        ),
                         'anchor_repricing_policy_json': _parse_json_container(row.get('anchor_repricing_policy_json'), {}),
                         'anchor_repricing_state_json': _parse_json_container(row.get('anchor_repricing_state_json'), {}),
                         'created_at': row.get('created_at'),

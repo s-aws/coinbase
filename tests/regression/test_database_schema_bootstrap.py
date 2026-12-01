@@ -636,6 +636,7 @@ def _canonical_state(
     revealed_size: Decimal = Decimal("0"),
     remaining_size: Decimal = Decimal("1"),
     executed_size: Decimal = Decimal("0"),
+    revealed_orders: tuple[dict, ...] = (),
     failure_reason: str | None = None,
 ) -> StealthOrderStateSnapshot:
     return StealthOrderStateSnapshot(
@@ -645,7 +646,7 @@ def _canonical_state(
         remaining_size=remaining_size,
         executed_size=executed_size,
         visibility_score=Decimal("0"),
-        revealed_orders=(),
+        revealed_orders=revealed_orders,
         last_placement_at=None,
         limit_price=Decimal("90000"),
         reveal_condition={},
@@ -757,6 +758,7 @@ def test_placement_admission_and_acceptance_are_atomic(
             "placement_client_order_id": placement_client_order_id,
             "exchange_order_id": "exchange-order-atomic",
             "placement_success": True,
+            "reveal_time": datetime(2026, 11, 30, tzinfo=timezone.utc),
         }
         finalized = persistence.finalize_stealth_placement_attempt(
             placement_client_order_id=placement_client_order_id,
@@ -811,6 +813,47 @@ def test_placement_admission_and_acceptance_are_atomic(
         )
         assert accepted_rows[0]["stealth_status"] == "REVEALED"
         assert Decimal(accepted_rows[0]["remaining_size"]) == 0
+
+        executed_transition = _state_transition(
+            stealth_order_id,
+            event=StealthLifecycleEvent.EXECUTED,
+            status_from=StealthOrderStatus.REVEALED,
+            status_to=StealthOrderStatus.EXECUTED,
+            context_overrides={
+                "revealed_size": Decimal("0"),
+                "remaining_size": Decimal("0"),
+                "executed_size": Decimal("1"),
+            },
+        )
+        execution_result = persistence.commit_stealth_order_execution_state(
+            _canonical_state(
+                stealth_order_id,
+                StealthOrderStatus.EXECUTED,
+                remaining_size=Decimal("0"),
+                executed_size=Decimal("1"),
+                revealed_orders=(reveal_event,),
+            ),
+            expected_status=StealthOrderStatus.REVEALED,
+            transitions=(executed_transition,),
+            placement_client_order_id=placement_client_order_id,
+            placement_status=OrderStatus.FILLED,
+            logical_status=OrderStatus.FILLED,
+        )
+
+        assert execution_result["placement_updated"] is True
+        reveal_history = db.execute_query(
+            """
+            SELECT jsonb_typeof(revealed_orders -> 0) AS event_type,
+                   revealed_orders
+              FROM stealth_orders
+             WHERE stealth_order_id = %s
+            """,
+            (stealth_order_id,),
+        )[0]
+        assert reveal_history["event_type"] == "object"
+        assert reveal_history["revealed_orders"][0]["reveal_time"] == (
+            "2026-11-30T00:00:00+00:00"
+        )
     finally:
         db.disconnect()
 

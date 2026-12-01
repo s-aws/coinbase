@@ -1335,6 +1335,38 @@ def test_hydration_restores_only_explicitly_accepted_placement_ownership(
 
 
 @pytest.mark.regression
+@pytest.mark.parametrize("load_mode", ("startup", "lazy"))
+def test_hydration_rejects_non_object_reveal_history_entries(
+    five_tick_product,
+    load_mode,
+):
+    row = _stored_row(
+        five_tick_product,
+        price=77115.0,
+        status=StealthOrderStatus.EXECUTED.value,
+    )
+    row["revealed_orders"] = [
+        "{'placement_client_order_id': 'corrupted-placement'}"
+    ]
+    db = _ReadOnlyDB([row])
+    manager = _manager(
+        persistence=DatabaseOrderPersistenceAdapter(db)
+    )
+
+    if load_mode == "startup":
+        assert manager.load_all_active_orders_from_db() == 0
+        assert manager._last_hydration_complete is False
+    else:
+        assert manager._get_stealth_order("stored-sid") is None
+
+    assert "stored-sid" not in manager.in_memory_orders
+    assert manager.find_stealth_order_by_placed_order_id(
+        "corrupted-placement"
+    ) is None
+    assert db.updates == []
+
+
+@pytest.mark.regression
 @pytest.mark.parametrize(
     "status",
     (

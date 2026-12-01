@@ -419,6 +419,8 @@ Key columns:
 - condition fields (`reveal_condition_type`, `reveal_condition_json`, hold timestamps)
 - reveal execution policy (`reveal_pricing_policy`; defaults to `configured_limit`)
 - follow-up reveal direction (`follow_up_reveal_direction`; defaults to `opposite`)
+- accepted placement history (`revealed_orders`; a JSON array whose entries
+  must remain objects across subsequent lifecycle commits)
 - policy/state JSONB (`anchor_repricing_policy_json`, `anchor_repricing_state_json`, `sizing_strategy_json`)
 - lifecycle fields (`last_lifecycle_event`, `failure_reason`)
 
@@ -436,6 +438,9 @@ Key columns:
 > is restored during both startup and lazy hydration.
 > `follow_up_reveal_direction` is also a first-class column and is restored
 > during both startup and lazy hydration; legacy rows default to `opposite`.
+> `revealed_orders` entries are hydrated only as JSON objects. A malformed
+> scalar entry fails that row and leaves batch hydration incomplete rather
+> than silently dropping its placement ownership.
 
 ### `stealth_order_snapshots`
 Lifecycle/event snapshots with market context. The logical

@@ -278,7 +278,8 @@ Responsibilities:
 - thread-safe defensive market snapshots and post-persistence schedule
   invalidation notifications
 - serialization and hydration across required typed stealth-state and
-  parent-row persistence capabilities; this module contains no SQL, database
+  parent-row persistence capabilities, including fail-closed object validation
+  for persisted reveal-history entries; this module contains no SQL, database
   import, or raw database-client capability
 
 Boundary rule: this module owns stealth lifecycle truth. Any change that makes a revealed stealth order no longer revealed must account for the live exchange placement through the existing cancel/move/reprice/reconcile paths before changing local state.

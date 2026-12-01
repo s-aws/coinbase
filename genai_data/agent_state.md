@@ -2,6 +2,45 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved stealth reveal-history
+  serialization and hydration-boundary correction only.
+- Completed implementation objective: preserve every accepted reveal event as
+  a JSON object across later canonical stealth lifecycle commits, and reject
+  malformed non-object reveal-history entries during hydration instead of
+  silently losing placement ownership.
+- Approval: after a focused producer, persistence, hydration, bootstrap,
+  live-data, test, documentation, and repository-graph review, the operator
+  approved prevention, boundary validation, regression coverage, living
+  documentation, graph reconciliation, and one task-ending commit on
+  2026-11-30.
+- Implemented contract: the shared database JSON encoder normalizes immutable
+  `Mapping` values to ordinary dictionaries before recursively encoding nested
+  timestamps and decimals. Startup and lazy hydration use one dedicated
+  reveal-history parser that accepts only a JSON array of object entries;
+  malformed rows are not cached or indexed, and batch hydration remains
+  incomplete so startup fails closed.
+- Completed scope: normalize immutable `Mapping` values through the existing
+  database JSON encoder; enforce object-valued `revealed_orders` entries at
+  the hydration boundary; cover accepted-placement history followed by later
+  lifecycle persistence and malformed-row rejection; reconcile the durable
+  lifecycle design spec and repository graph; run the complete local gate.
+- Explicit non-goals: no live-database repair or other mutation, runtime
+  restart, deployment/reset operation, Coinbase activity, lifecycle-state or
+  root/child behavior change, operator-protocol weakening, WebSocket reconnect
+  change, SDK logging cleanup, `products.json` change, Git push, or general
+  repair command. The currently malformed live rows require a separately
+  reviewed read-only repair report and explicit data-mutation approval.
+- Completion evidence: the PostgreSQL regression proves an accepted reveal
+  event containing a timestamp remains a JSON object after the later terminal
+  execution transaction; startup and lazy hydration regressions reject scalar
+  history entries without building placement ownership. The complete local
+  non-external gate passes 2,127 tests with 17 skipped and 11 external tests
+  deselected. Changed-Python compilation, `git diff --check`, and repository-
+  graph build/check pass. The graph records 378 files, 9,243 symbols, 1,708
+  indexed tests, and 222 semantic records with no parse findings, fatal errors,
+  history-snapshot errors, or mismatches.
+- Baseline and preserved user state: `prod` at `6b4bbaf0`; the pre-existing
+  runtime-generated `products.json` change remains unstaged and untouched.
 - Workflow stage: `COMPLETE` for the approved authenticated user-feed
   desynchronization diagnostic only.
 - Completed implementation objective: retain the first desynchronization cause
