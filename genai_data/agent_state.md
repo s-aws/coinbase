@@ -2,21 +2,33 @@
 
 ## Status
 
-- Workflow stage: `AWAITING_IMPLEMENTATION_APPROVAL` for Stage 10.2A, the
-  no-database attributable performance baseline harness.
+- Workflow stage: `COMPLETE` for Stage 10.2A, the no-database attributable
+  performance baseline harness. The required evidence-review stop is active;
+  Stage 10.2B, Stage 10.3 analysis, and optimization remain unauthorized.
 - Active objective: finish the original consistency-and-speed objective by
   establishing a reproducible component-level baseline, ranking measured
   bottlenecks, and optimizing one reviewed bottleneck at a time without
   weakening correctness, ordering, durability, backpressure, or recovery.
-- Approval boundary: on 2026-12-02 the operator explicitly approved the Stage
-  10.1 measurement plan after Stage 10.0 codification and investigation. The
-  accepted plan is harness-first, exchange-free, and initially database-free;
-  it requires a versioned report, bounded percentile/resource evidence, at
-  least five repeated baseline runs before SLO proposals, and no speculative
-  optimization or production instrumentation. Agreement with this plan does
-  not authorize Stage 10.2A implementation, test/production database mutation,
-  live exchange work, Resume, placement, cancellation, process extraction, or
-  deployment change.
+- Completed approval boundary: on 2026-12-02 the operator explicitly approved Stage
+  10.2A implementation after separately accepting the Stage 10.1 measurement
+  plan. The approved implementation is limited to harness/reporting utilities
+  and a Bash launcher under `scripts/`; deterministic no-database public-ticker,
+  keyed-dispatch, fake-REST-admission, and operator-publication workloads;
+  smoke calibration plus at least five baseline repetitions; regression tests,
+  documentation, graph reconciliation, complete validation, and the task
+  commit. It does not authorize a production owner change, production
+  instrumentation, test/production database mutation, live exchange work,
+  Resume, placement, cancellation, UI/protocol/schema/configuration/deployment
+  change, process extraction, runtime restart, or optimization. The completed
+  implementation stayed inside that boundary.
+- Accepted implementation risks and controls: benchmark timing is host- and
+  load-sensitive, so Stage 10.2A establishes attribution and variance rather
+  than fixed speed thresholds. Reports must include commit/dirty/platform/CPU,
+  workload parameters, warm-up/repetition/sample counts, deterministic
+  nearest-rank percentiles, resource evidence, and correctness assertions.
+  Fake transports and injected sinks must make exchange and database access
+  impossible, timing collection must remain bounded, and the implementation
+  must stop for evidence review before Stage 10.2B or any optimization.
 - Verified motivation: modular-monolith checklist items 1 through 9 are
   complete, but their completion proves structural ownership and consistency,
   not speed. No current accepted artifact records comparable before/after
@@ -39,15 +51,44 @@
 - Current design authority: the `ACCEPTED`
   `design_specs/PERFORMANCE_BASELINE_AND_OPTIMIZATION.md` records the Stage 10
   objective, invariants, staged plan, acceptance criteria, and open decisions.
-  The accepted design authorizes no implementation without the separate Stage
-  10.2A approval required by the reviewed workflow.
-- Planning conclusion: start harness-first and leave production owners
-  untouched. Stage 10.2A should add one versioned JSON report contract plus
+  The separately recorded operator approval activates only its Stage 10.2A
+  no-database implementation boundary.
+- Implementation conclusion: the harness-first boundary leaves production
+  owners untouched. Stage 10.2A adds one versioned JSON report contract plus
   no-database public-ticker, keyed-dispatch, fake-REST-admission, and existing
   operator-publication workloads. Stage 10.2B should separately extend the
   isolated-test-database cancellation/recovery foundation for cursor,
   lifecycle, durable-quiescence, and restart attribution. Fixed speed SLOs and
-  production metrics wait for reproducible baseline evidence.
+  production metrics wait for separately approved evidence analysis.
+- Stage 10.2A implementation evidence: `scripts/performance_reporting.py`
+  provides bounded nearest-rank percentile/resource reporting and strict JSON;
+  `scripts/performance_baseline.py` runs deterministic public-ticker,
+  `KeyedSerialDispatcher`, fake REST-admission, and operator-publication
+  workloads; and `scripts/run_performance_baseline.sh` enforces the pinned
+  Python 3.14 environment. Regression contracts cover invalid samples,
+  summarized reports without raw timing samples, exclusion of fixture
+  setup/warm-up/teardown from wall/CPU/throughput, launcher/output equivalence,
+  workload correctness, offline source boundaries, and the five-repetition
+  floor. No runtime owner, database, exchange, UI, protocol, schema,
+  configuration, or deployment path changed.
+- Stage 10.2A measurement evidence: the default smoke profile passed, followed
+  by the required five-repetition default baseline on Python 3.14.8/Linux with
+  report schema `performance-baseline/v1`, four passing workloads, and zero
+  violations. Fixture setup and warm-up were excluded from wall/CPU/throughput,
+  with teardown outside the timing window and before net resource-growth
+  accounting. Aggregate per-repetition wall-time p50/p95 values were
+  3.313/3.610 ms for public ticker, 269.148/270.066 ms for keyed dispatch,
+  32.036/32.101 ms for fake REST admission, and 73.845/76.352 ms for operator
+  publication. Every ordering, concurrency, recovery, bounded-state,
+  quiescence, and no-I/O assertion passed; maximum thread and file-descriptor
+  growth were zero. These values are an attributable snapshot, not accepted
+  SLOs or authorization to optimize.
+- Stage 10.2A closeout validation: the complete local non-external gate passes
+  2,219 tests with 11 external tests deselected. Changed Python compilation,
+  Bash syntax, focused harness regression coverage, strict JSON comparison,
+  diff checking, and repository-graph build/check pass. The reconciled graph
+  records 438 files, 12,341 symbols, 1,768 indexed tests, and 223 semantic
+  records with zero findings or mismatches.
 - Stage 10.0 closeout evidence: the objective, evidence inventory, attribution
   gaps, staged approval boundaries, acceptance contract, and explicit
   post-modularization checklist are durably recorded. The repository graph has
@@ -56,10 +97,11 @@
   implementation evidence. The complete local non-external gate passes 2,211
   tests with 11 external tests deselected, and graph build/check passes with
   zero findings or mismatches.
-- Next three actions: obtain explicit Stage 10.2A implementation approval;
-  implement only the accepted no-database harness boundary; then stop to review
-  its measurements before proposing any Stage 10.2B database work or runtime
-  optimization.
+- Next three actions: stop at the evidence-review boundary; review the
+  no-database evidence to choose between separately approved Stage 10.2B
+  isolated-test-database measurement and Stage 10.3 ranking/SLO analysis; then
+  obtain separate approval for the selected stage. No runtime optimization
+  follows implicitly.
 
 - Workflow stage: `COMPLETE` for the narrow terminal, externally created,
   base-sized market-order exact-reconciliation boundary. After approving the
@@ -1850,9 +1892,12 @@ backpressure, or recovery.
 2. `APPROVED` - Stage 10.1: the reproducible measurement contract, workload
    matrix, bounded report schema, harness-only overhead boundary, blast radius,
    and explicit non-goals were accepted by the operator on 2026-12-02.
-3. `PLANNED` - Stage 10.2A: after separate implementation approval, add the
-   harness-only report contract and no-database attributable workloads without
-   changing production owners.
+3. `COMPLETE` - Stage 10.2A: the operator explicitly approved and the
+   implementation delivered the harness-only report contract, deterministic
+   no-database attributable workloads, validation, documentation/graph
+   reconciliation, smoke calibration, and five-repetition baseline on
+   2026-12-02. Production owners remain unchanged; the evidence-review stop is
+   active.
 4. `PENDING` - Stage 10.2B: after separately approving isolated test-database
    mutation, add cursor, lifecycle, durable-quiescence, and restart workloads.
 5. `PENDING` - Stage 10.3: capture the baseline, quantify variance, rank

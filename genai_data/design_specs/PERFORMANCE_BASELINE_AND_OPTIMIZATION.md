@@ -3,15 +3,16 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Stage 10.1 measurement plan approved on 2026-12-02; Stage 10.2A implementation approval pending |
+| Operator approval | Stage 10.1 measurement plan and Stage 10.2A harness-only implementation explicitly approved on 2026-12-02 |
 | Checklist or objective | Post-modular-monolith Stage 10 |
-| Last evidence review | 2026-12-02 `prod` at `1a2745ba` |
-| Implementation | Not started |
+| Last evidence review | 2026-12-02 Stage 10.2A baseline from `prod` at `5b8cc8ec` plus the task worktree |
+| Implementation | Stage 10.2A complete; evidence-review stop active |
 
 > This accepted design records the objective that follows the completed
-> modular-monolith boundary checklist. It does not authorize implementation,
-> runtime instrumentation,
-> optimization, database mutation, live exchange work, or process extraction.
+> modular-monolith boundary checklist. Separate approval activated and
+> completed only the Stage 10.2A harness boundary; runtime instrumentation,
+> optimization, database mutation, live exchange work, and process extraction
+> remain unauthorized.
 
 ## Problem
 
@@ -44,6 +45,12 @@ optimization.
   file-descriptor, and bounded-state evidence for cancellation and private-feed
   recovery paths. They are useful foundations, not component-level latency
   baselines.
+- [`scripts/performance_reporting.py`](../../scripts/performance_reporting.py),
+  [`scripts/performance_baseline.py`](../../scripts/performance_baseline.py),
+  and [`scripts/run_performance_baseline.sh`](../../scripts/run_performance_baseline.sh)
+  now implement the Stage 10.2A bounded report contract and the four approved
+  no-database, no-exchange workloads. Their regression contract is
+  [`tests/regression/test_performance_baseline.py`](../../tests/regression/test_performance_baseline.py).
 - [`business/public_market_data.py::PublicMarketDataComponent._process_ticker_event`](../../business/public_market_data.py)
   retains the ingress monotonic timestamp, then holds `ticker_lock` across
   strategy publication, projection, telemetry submission, metrics, volume
@@ -253,6 +260,20 @@ is deferred and requires a separate runtime and protocol/UI review.
 - Run the complete local gate, graph reconciliation, and approved no-database
   workloads. Stop and review the evidence before widening measurement.
 
+Completed on 2026-12-02 within the approved harness-only surface. The default
+smoke profile passed before the default baseline ran five repetitions. The
+`performance-baseline/v1` report recorded zero violations and all four
+workloads passed their ordering, concurrency, recovery, bounded-state,
+quiescence, and no-I/O assertions. Fixture setup and warm-up occur before the
+wall/CPU/throughput window; teardown occurs after that window and before net
+resource-growth accounting. Aggregate per-repetition wall-time p50/p95 was
+3.313/3.610 ms for public ticker, 269.148/270.066 ms for keyed dispatch,
+32.036/32.101 ms for fake REST admission, and 73.845/76.352 ms for operator
+publication on the recorded Python 3.14.8/Linux host. Maximum thread and
+file-descriptor growth were zero. These measurements are a reproducible
+snapshot for later review, not speed thresholds, SLOs, bottleneck conclusions,
+or optimization approval.
+
 ### Stage 10.2B - Isolated-database and recovery baseline
 
 - After separate approval for isolated test-database mutation, add controlled
@@ -323,10 +344,11 @@ Stage 10 is complete only when:
 
 ## Implementation Mapping
 
-Not started. Stage 10.0 documentation and read-only investigation are complete,
-and the Stage 10.1 measurement plan is accepted. The approved plan does not
-activate implementation. Stage 10.2A would change harness, test,
-documentation, and graph artifacts only, but still requires separate explicit
-implementation approval. Stage 10.2B additionally permits isolated
-test-database work and remains independently gated. Production runtime
-instrumentation and optimization remain later, separately approved work.
+Stage 10.0 documentation and read-only investigation are complete, the Stage
+10.1 measurement plan is accepted, and the separately approved Stage 10.2A
+implementation completed on 2026-12-02. Stage 10.2A changed harness, test,
+documentation, and graph artifacts only and produced a passing smoke plus
+five-repetition baseline. Stage 10.2B additionally permits isolated
+test-database work and remains independently gated. Stage 10.3 measurement
+analysis and all production runtime instrumentation or optimization are later,
+separately approved work.

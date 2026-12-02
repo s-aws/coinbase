@@ -13,7 +13,6 @@ import argparse
 import asyncio
 import gc
 import json
-import os
 from pathlib import Path
 import sys
 import threading
@@ -35,6 +34,10 @@ from operator_projection import (  # noqa: E402
     MAX_OPERATOR_LOGS,
     MAX_TERMINAL_OPERATOR_ORDERS,
     OperatorProjectionStore,
+)
+from scripts.performance_reporting import (  # noqa: E402
+    current_rss_bytes as _current_rss_bytes,
+    open_fd_count as _open_fd_count,
 )
 
 
@@ -89,6 +92,8 @@ def _fresh_operator_projection() -> OperatorProjectionStore:
 
 def _fresh_operator_transport(
     projection: OperatorProjectionStore,
+    *,
+    state_publish_interval_seconds: float = STATE_PUBLISH_INTERVAL_SECONDS,
 ) -> dashboard_server.OperatorWebSocketTransport:
     controller = RuntimeController()
     controller.complete_startup()
@@ -107,22 +112,8 @@ def _fresh_operator_transport(
         access_policy=browser_test_policy(),
         host="127.0.0.1",
         port=0,
-        state_publish_interval_seconds=STATE_PUBLISH_INTERVAL_SECONDS,
+        state_publish_interval_seconds=state_publish_interval_seconds,
     )
-
-
-def _current_rss_bytes() -> int:
-    """Read current resident memory from Linux procfs."""
-
-    with open("/proc/self/status", encoding="utf-8") as status_file:
-        for line in status_file:
-            if line.startswith("VmRSS:"):
-                return int(line.split()[1]) * 1024
-    raise RuntimeError("VmRSS is unavailable in /proc/self/status")
-
-
-def _open_fd_count() -> int:
-    return len(os.listdir("/proc/self/fd"))
 
 
 def _emit_cancellation_batch(

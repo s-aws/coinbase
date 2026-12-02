@@ -1,6 +1,6 @@
 # Test Suite
 
-Reconciled with the checkout on 2026-12-01. The required gate for every
+Reconciled with the checkout on 2026-12-02. The required gate for every
 non-agent-file change is the complete local non-external suite, including
 regression tests. Run it from the repository root on Linux:
 
@@ -51,12 +51,34 @@ pytest. Override an isolated test target only with `COINBASE_TEST_DB_*`.
 Set `COINBASE_TEST_DB_AUTOSTART=0` only when another process manages that test
 server.
 
-Two exchange-free Linux resource checks are available outside the required
-gate: `./scripts/run_cancel_stress.sh` exercises dashboard publication alone;
+Three exchange-free Linux resource checks are available outside the required
+gate: `./scripts/run_performance_baseline.sh --profile smoke` exercises the
+attributable public-ticker, keyed-dispatch, fake REST-admission, and operator-
+publication workloads; `./scripts/run_cancel_stress.sh` exercises dashboard
+publication alone;
 `./scripts/run_cancel_pipeline_stress.sh` traverses authenticated user-event
 reduction, the engine worker pool, the isolated database, and the dashboard;
 `./scripts/run_user_recovery_stress.sh` exercises private-feed generation
 fencing and database-backed process restart recovery.
+
+The Stage 10.2A baseline is intentionally database-free and exchange-free:
+
+```bash
+./scripts/run_performance_baseline.sh --profile smoke
+./scripts/run_performance_baseline.sh \
+    --profile baseline \
+    --output /tmp/coinbase-performance-baseline.json
+```
+
+The baseline profile requires at least five repetitions. It writes the
+versioned `performance-baseline/v1` JSON contract to stdout and, when requested,
+atomically to `--output`. Reports contain p50/p95/p99 timing distributions,
+throughput, Linux process-resource deltas, correctness assertions, and host/Git
+metadata. Fixture setup and warm-up occur before the wall/CPU/throughput window;
+teardown follows that window before net resource-growth accounting. The initial
+harness has no host-sensitive speed threshold and is not part of the recurring
+test gate; compare measurements only between equivalent workloads and inspect
+correctness before ranking bottlenecks.
 
 ## Inventory
 
@@ -64,7 +86,7 @@ fencing and database-backed process restart recovery.
 | --- | ---: | --- |
 | `unit/` | 45 | Component logic, concurrency primitives, graph contracts |
 | `integration/` | 7 | Cross-module workflows and bridge wiring |
-| `regression/` | 86 | Lifecycle, persistence, deployment, architecture, UI, ID, and race boundaries |
+| `regression/` | 88 | Lifecycle, persistence, deployment, architecture, UI, ID, performance, and race boundaries |
 | `e2e/` | 2 | In-process trading/user-message workflows |
 | `external/` | 1 | Opt-in Coinbase contracts and network smoke |
 | `tests/` root | 2 | Exception and lot-tracking integration checks |
