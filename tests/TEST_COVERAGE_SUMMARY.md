@@ -25,7 +25,7 @@ and module summaries are in [TEST_FILES_INDEX.md](TEST_FILES_INDEX.md).
 | Hotpoint persistence/origination/decay | `unit/test_hotpoint_persistence_adapter.py`, `regression/test_hotpoint_placer.py`, `regression/test_hotpoint_engine_integration.py`, `regression/test_hotpoint_decay_sweeper.py`, `regression/test_hotpoint_rate_limiter.py`, `regression/test_cross_source_reconciliation.py` |
 | Price/size/fee boundaries | `regression/test_price_normalization.py`, `regression/test_size_validation.py`, `regression/test_two_sided_fee_accounting.py`, `regression/test_filtered_fee_schedules.py` |
 | Product classification | `regression/test_product_type_resolution.py`, `unit/test_product_type_profitability_fix.py` |
-| UI visibility/span repricing | `regression/test_stealth_order_visibility_ui.py`, `regression/test_span_builder_anchor_repricing_ui.py` |
+| Operator UI visibility/composition safety | `../operator_console/tests/strategy-exposure.test.ts`, `../operator_console/tests/strategy-composer.test.ts`, `../operator_console/tests/strategy-composer-view.test.ts`, `../operator_console/tests/view-model.test.ts` |
 | Graph freshness/review fingerprints | `unit/test_codex_repo_graph_lifecycle.py`, `unit/test_codex_repo_graph_evidence.py` |
 
 External tests live in `external/test_coinbase_api.py` and are opt-in. They are

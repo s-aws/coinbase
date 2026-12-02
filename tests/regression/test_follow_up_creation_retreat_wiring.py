@@ -347,28 +347,3 @@ def test_follow_up_audit_records_no_op_when_retreat_disabled():
     assert audit is not None
     assert audit["retreat_applied"] is False
     assert audit["anchor_price"] == audit["posted_price"] == 50_000.0
-
-
-@pytest.mark.regression
-def test_ui_field_names_match_policy_field_names():
-    """Producer/consumer guard: the UI input IDs that buildAnchorRepricingPolicy
-    reads must match the Python-side dataclass field names. If anyone
-    renames either side without the other, this guard trips."""
-    from pathlib import Path
-
-    repo_root = Path(__file__).resolve().parents[2]
-    html = (repo_root / "ui_stealth_orders_manager.html").read_text(encoding="utf-8")
-
-    # The buildAnchorRepricingPolicy block must reference both new fields
-    # by their Python-side name AND read from the matching HTML id.
-    for field in ("follow_up_retreat_distance", "follow_up_retreat_jitter"):
-        # Python-side key in the JSON object
-        assert f"{field}:" in html, (
-            f"buildAnchorRepricingPolicy must emit the {field!r} key so the "
-            f"backend's RepricingPolicy.from_dict can pick it up."
-        )
-        # Matching HTML id (anchor_<field>) the JS reads from
-        assert f"id=\"anchor_{field}\"" in html, (
-            f"UI must expose an input with id='anchor_{field}' so operators "
-            f"can configure {field!r}."
-        )

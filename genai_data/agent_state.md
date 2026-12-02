@@ -2,6 +2,55 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for approved unified operator-console Stage 6B
+  production cutover.
+- Completed objective: close the final operator-visible parity defects, retire the
+  two standalone HTML prototypes and their exclusive tests, and make the
+  TypeScript console the only supported browser operator client.
+- Approval: after a read-only Stage 6B production-parity and deletion audit,
+  the operator explicitly approved the proposed implementation boundary on
+  2026-12-01, including prototype deletion, one task-ending commit, and a
+  graceful canonical-runtime restart.
+- Implemented behavior and scope: make percentage movement and anchor-distance
+  units explicit in the composer and immutable review; expose failed and
+  not-attempted span rungs with correlated server error details; preserve both
+  typed move-reason choices in the Move Revealed review; correct the deferred-
+  policy compatibility copy; migrate meaningful page-only assertions into
+  focused Vitest coverage; delete `ui_stealth_orders_manager.html`,
+  `ui_order_span_builder.html`, their three exclusive regression files, and
+  the three page-only tests embedded in retained regression modules; add an
+  absence contract; reconcile living docs, test indexes, tracking state, and
+  repository-graph evidence; run the canonical frontend, complete local,
+  regression, release, graph, and static-asset gates; create one cutover
+  commit; and restart the canonical runtime with exact `PAUSED` verification.
+- Accepted cutover decisions: retain the unified console's safer zero automatic
+  replacement/target-movement defaults and three-rung span default; retire
+  browser-local draft history and speculative calculators; retain historical
+  decoding/import compatibility for deferred policies while rejecting new
+  unsupported originations; and preserve every backend RPC and schema member.
+- Explicit non-goals: no backend, protocol, schema, database, exchange, order,
+  intervention, recovery, cleanup, production-data-reset, Git-push, browser
+  Pause/Shutdown, deferred-policy repair, or `products.json` change. The
+  unauthenticated trusted-boundary transport remains a separately documented
+  risk and is not expanded by this local browser-client cutover.
+- Baseline and preserved user state: implementation began from `prod` at
+  `4e67f7a7`; the pre-existing runtime-generated `products.json` modification
+  remains unstaged and untouched. Canonical runtime PID 391540 received SIGINT,
+  exited, and released port 8765. The same canonical
+  `./.venv/bin/python3.14 -m main` command now runs as PID 396103 on
+  `100.67.27.6:8765`.
+- Completion evidence: canonical frontend validation passes deterministic
+  protocol generation, ESLint, strict typecheck, all 115 Vitest cases,
+  production build, and two-asset verification with manifest
+  `6d485a9823d739bfabe43783ea6368617fdef696c995f6f4bfdfad461ea7c215`.
+  The complete local non-external gate passes 2,174 tests with 11 external
+  tests deselected, including the mandatory regression suite. Repository-graph
+  write/check and the clean candidate release wrapper pass. Post-restart HTTP
+  and JSON-RPC health report the new manifest, exact `PAUSED` state, admission
+  closed, zero in-flight work, a running lifecycle-delivery worker, no
+  undelivered events, and no quarantines. No live order, intervention,
+  recovery, cleanup, database, or exchange mutation was sent.
+
 - Workflow stage: `COMPLETE` for approved unified operator-console Stage 6A
   safety parity.
 - Completed objective: make the unified console safe enough for a later legacy

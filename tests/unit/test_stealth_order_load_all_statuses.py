@@ -1,11 +1,11 @@
 """
 Test for verifying EXECUTED orders are loaded after engine restart.
 
-This test verifies the fix for: "ui_stealth_orders_manager.html is not displaying 
-EXECUTED orders if engine is restarted"
+This test verifies that the operator projection still includes EXECUTED orders
+after an engine restart.
 
 The issue was that load_all_active_orders_from_db() only loaded HIDDEN orders,
-causing EXECUTED orders to not appear in the UI after restart.
+causing EXECUTED orders to disappear from operator projections after restart.
 """
 
 import pytest
@@ -155,8 +155,7 @@ class TestLoadAllStealthOrderStatuses:
         """
         CRITICAL TEST: Verify that EXECUTED orders are loaded from database.
         
-        This is the fix for: "ui_stealth_orders_manager.html is not displaying 
-        EXECUTED orders if engine is restarted"
+        This pins restart hydration for EXECUTED operator-projection rows.
         """
         # Create manager with mock database
         def mock_log(level, data):
@@ -182,10 +181,10 @@ class TestLoadAllStealthOrderStatuses:
     
     def test_executed_orders_are_in_serializable_output(self, mock_db_with_all_statuses):
         """
-        Verify that EXECUTED orders are included when getting serializable orders for UI.
+        Verify that EXECUTED orders are included in serializable projections.
         
-        The UI calls stealth_manager.get_serializable_orders() which returns in_memory_orders.
-        If EXECUTED orders are not in in_memory_orders, they won't show in the UI.
+        The operator projection uses ``get_serializable_orders()``. If EXECUTED
+        rows are absent from memory, they cannot appear in the console.
         """
         def mock_log(level, data):
             pass
@@ -193,12 +192,12 @@ class TestLoadAllStealthOrderStatuses:
         manager = _manager(mock_db_with_all_statuses, mock_log)
         manager.load_all_active_orders_from_db()
         
-        # Get serializable orders (what the UI receives)
+        # Get the serializable operator projection.
         serializable = manager.get_serializable_orders()
         
         # Verify EXECUTED order is in the serializable output
         assert 'order-executed-1' in serializable, \
-            "EXECUTED order should be in serializable output for UI"
+            "EXECUTED order should be in the serializable operator projection"
         
         # Verify other statuses are also present
         assert 'order-hidden-1' in serializable, "HIDDEN order should be present"

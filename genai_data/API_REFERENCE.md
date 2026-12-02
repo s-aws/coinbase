@@ -393,8 +393,8 @@ This barrier establishes response-before-notification ordering; it is not a
 lossless stream-resume protocol. Notifications carry no sequence cursor, and
 the server does not replay market events that occurred before activation.
 
-The Stage 6A unified browser client opens one WebSocket against the HTTP page's
-same origin and sends `v1.session.bootstrap` before accepting any projection
+The unified browser client opens one WebSocket against the HTTP page's same
+origin and sends `v1.session.bootstrap` before accepting any projection
 notification. It correlates responses by request ID, reports malformed or
 unknown variants visibly, polls the read-only `v1.runtime.status` method every
 10 seconds while bootstrapped, and reconnects with exponential delay capped at
@@ -469,7 +469,7 @@ pre-send failure alone preserves the exact review for deliberate resend. A
 sent timeout, disconnect, malformed success, or other indeterminate outcome is
 not replayable.
 
-Stage 6A adds no wire method. It centralizes one conservative client-side
+Stage 6A added no wire method. It centralized one conservative client-side
 exposure classifier across navigation, default selection, intervention
 eligibility, and cleanup review. Terminal logical rows remain active and show
 `CANCEL PENDING` while exchange exposure is unresolved. Only a cancelled row
@@ -478,6 +478,18 @@ and no operator cancellation or pending rearm is treated as a proven external
 close. Overview and selected-strategy views project condition, sizing, anchor,
 status, exposure, repricing, and fee-regime evidence already present in the
 authoritative bootstrap and notification payloads.
+
+Stage 6B also adds no wire method. It makes the unified console the sole
+supported browser client and retires both standalone HTML prototypes. Creation
+review renders fractional target movement as both percentage and underlying
+fraction, labels quote-denominated movement in quote units, and exposes anchor
+target/max units and the maximum-replacement ceiling. Partial span outcomes
+render every failed or not-attempted rung with its `client_order_id`, status,
+and available error detail before an operator may deliberately resume the exact
+reviewed span. Move-revealed review requires an explicit existing
+`StealthMoveReason` value (`manual_user_move` or `operator_reprice`) and freezes
+that value into the reviewed request. These presentation safeguards do not
+alter the backend method, identifier, admission, or replay contracts above.
 
 ### Stealth message contract rules
 

@@ -3,6 +3,7 @@ import type {
   StrategyInterventionKind,
   StrategyInterventionState,
 } from "./strategy-interventions";
+import type { StealthMoveReason } from "./protocol/generated/operator-api";
 
 export interface StrategyInterventionViewCallbacks {
   readonly onReview: (kind: StrategyInterventionKind) => void;
@@ -27,6 +28,11 @@ const REVIEW_LABELS: Readonly<Record<StrategyInterventionKind, string>> = {
   rehide: "Rehide revealed order",
   reprice: "Run manual reprice",
   move: "Move revealed placement",
+};
+
+const MOVE_REASON_LABELS: Readonly<Record<StealthMoveReason, string>> = {
+  manual_user_move: "Manual user move",
+  operator_reprice: "Operator reprice",
 };
 
 function requiredElement(
@@ -58,6 +64,17 @@ function requiredInput(
   const node = root.querySelector<HTMLInputElement>(selector);
   if (node === null) {
     throw new Error(`Intervention input is missing: ${selector}`);
+  }
+  return node;
+}
+
+function requiredSelect(
+  root: ParentNode,
+  selector: string,
+): HTMLSelectElement {
+  const node = root.querySelector<HTMLSelectElement>(selector);
+  if (node === null) {
+    throw new Error(`Intervention select is missing: ${selector}`);
   }
   return node;
 }
@@ -167,6 +184,7 @@ export class StrategyInterventionView {
     }
 
     const movePrice = requiredInput(this.#root, "#intervention-move-price");
+    const moveReason = requiredSelect(this.#root, "#intervention-move-reason");
     const moveNotes = requiredInput(this.#root, "#intervention-move-notes");
     if (movePrice.value !== state.moveDraft.newLimitPrice) {
       movePrice.value = state.moveDraft.newLimitPrice;
@@ -174,7 +192,11 @@ export class StrategyInterventionView {
     if (moveNotes.value !== state.moveDraft.notes) {
       moveNotes.value = state.moveDraft.notes;
     }
+    if (moveReason.value !== state.moveDraft.reason) {
+      moveReason.value = state.moveDraft.reason;
+    }
     movePrice.disabled = state.phase === "submitting" || state.phase === "outcome";
+    moveReason.disabled = movePrice.disabled;
     moveNotes.disabled = movePrice.disabled;
 
     const validation = requiredElement(this.#root, "#intervention-validation");
@@ -228,6 +250,13 @@ export class StrategyInterventionView {
             <label>
               <span>New limit price</span>
               <input id="intervention-move-price" inputmode="decimal" autocomplete="off" />
+            </label>
+            <label>
+              <span>Audit reason</span>
+              <select id="intervention-move-reason">
+                <option value="manual_user_move">Manual user move</option>
+                <option value="operator_reprice">Operator reprice</option>
+              </select>
             </label>
             <label>
               <span>Operator notes <small>optional</small></span>
@@ -327,6 +356,14 @@ export class StrategyInterventionView {
         }
       },
     );
+    requiredSelect(this.#root, "#intervention-move-reason").addEventListener(
+      "change",
+      (event) => {
+        if (event.currentTarget instanceof HTMLSelectElement) {
+          this.#callbacks.onMoveDraftChange("reason", event.currentTarget.value);
+        }
+      },
+    );
   }
 
   #renderReview(state: StrategyInterventionState): void {
@@ -361,7 +398,9 @@ export class StrategyInterventionView {
       this.#root,
       "#intervention-review-request",
       review.kind === "move"
-        ? `Move to ${formatPrice(review.request.new_limit_price)}${
+        ? `Move to ${formatPrice(review.request.new_limit_price)} · ${
+            MOVE_REASON_LABELS[review.request.reason ?? "manual_user_move"]
+          }${
             review.request.notes == null ? "" : " with operator notes"
           }`
         : ACTION_LABELS[review.kind],

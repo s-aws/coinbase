@@ -1072,10 +1072,11 @@ Stage 7.2 is implemented as the approved operator-command boundary:
 - Guarded cleanup cancels active local strategies first and deletes only after
   both local and durable unresolved-exposure checks pass. There is no global
   kill switch and no database migration or existing-data rewrite.
-- The retained manager prototype receives only the minimum wire adaptation for
-  the new replacement-limit method. UI redesign, authentication, CLI,
-  TypeScript/build-chain work, deployment changes, and WebSocket
-  session/fanout ownership remain outside this stage.
+- At this stage, the then-retained manager prototype received only the minimum
+  wire adaptation for the new replacement-limit method. UI redesign,
+  authentication, CLI, TypeScript/build-chain work, deployment changes, and
+  WebSocket session/fanout ownership remained outside Stage 7.2. The later
+  Operator Console Stage 6B retired that prototype.
 
 The known pre-reveal cancel/parent-projection hazard is not hidden inside this
 boundary change; it remains a separately tracked cancellation issue. Stage 7.2

@@ -98,7 +98,7 @@ standalone runtime. `main.py` verifies and constructs one
 `OperatorStaticAssets` adapter, then constructs one
 `OperatorWebSocketTransport` with that adapter, the composed `ExecutionCore`,
 `OperatorProjectionStore`, host, port, and publish interval. The same
-`ExecutionCore` is installed in the legacy `order.py`
+`ExecutionCore` is installed in the compatibility `order.py`
 adapter; that adapter additionally receives the shared detached
 product-metadata reader. Originating calls fail closed if the facade dependency
 is absent:
@@ -118,7 +118,7 @@ The built `dist/operator-console/` directory, `index.html`, Vite manifest, and
 every manifest-referenced asset are verified before binding. The listener
 serves ordinary HTTP requests and upgrades WebSocket requests on the same host
 and port. `/healthz` proves the loaded manifest digest and asset count; `/`
-serves the Stage 2B shell. Startup logs show the supplied host and port; a
+serves the unified operator console. Startup logs show the supplied host and port; a
 wildcard bind address is not a
 usable browser destination, and port `0` does not report its OS-assigned port.
 
@@ -128,21 +128,13 @@ The listener uses plain `ws` and has no application authentication. A
 resolve to a local interface, and clients must use a reachable server address.
 Keep this operator API off untrusted networks.
 
-Client endpoint selection is split by client:
-
-- the built TypeScript shell is served by the configured listener and therefore
-  uses its HTTP origin; Stage 2B intentionally exposes no protocol workflow yet;
-
-- `ui_stealth_orders_manager.html`: page hostname or `localhost`, fixed port
-  `8765`, plain `ws`.
-- `ui_order_span_builder.html`: page host/port and matching `ws`/`wss` when
-  served, otherwise `ws://localhost:8765`.
-
-Custom server bindings require matching legacy-client URLs or proxy routing.
-HTTPS pages selecting `wss` require TLS termination outside this plain
-listener. Static delivery adds no authentication, TLS, or remote-exposure
-permission; the whole operator listener remains loopback-only in supported
-deployment.
+The built TypeScript console is the sole supported browser client. It is served
+by the configured listener and opens its WebSocket against that HTTP page's
+same origin. Custom bindings therefore require a browser-reachable listener or
+proxy route, not a second client-specific endpoint. HTTPS deployment requires
+TLS termination outside this plain listener. Static delivery adds no
+authentication, TLS, or remote-exposure permission; the whole operator listener
+remains loopback-only in supported deployment.
 
 ### Runtime toggles
 - `ENGINE_START_PAUSED`

@@ -102,10 +102,9 @@ tracks the corresponding Coinbase placement.
   quarantine, exact requeue, and operator health. The former synchronous
   lifecycle registry is retired; secondary reveal history remains
   non-authoritative.
-- One unified TypeScript operator console plus two retained legacy HTML pages,
-  all using the embedded versioned JSON-RPC operator transport. The HTML pages
-  remain only for the separately gated cutover and are not the current source
-  of operator-policy truth.
+- One unified TypeScript operator console using the embedded versioned
+  JSON-RPC operator transport. The former standalone HTML prototypes are
+  retired; the verified console is the only supported browser operator client.
 - Optional hotpoint auto-replication with per-order opt-in, rate limiting,
   and decay cleanup. Per-strategy opt-in is the sole enablement gate.
 - Optional fail-soft cross-venue market-intelligence libraries remain for
@@ -266,7 +265,7 @@ console:
 xdg-open http://localhost:8765/
 ```
 
-The Stage 6A console can inspect a paused engine. Its creation composer,
+The unified console can inspect a paused engine. Its creation composer,
 originating Rehide/reprice-now/move-revealed interventions, and backup import
 are enabled only while the runtime is exactly `RUNNING` and admitting new
 work. Reviewed per-order Cancel remains available as a wind-down action through
@@ -275,7 +274,6 @@ maintenance remain available in `RUNNING` or `PAUSED`, while lossless active-roo
 export is read-only and requires only a live session. The Overview recovery
 card provides reviewed Resume and exact lifecycle requeue; its separate guarded
 cleanup card provides reviewed Clear All through every state except `STOPPED`.
-Use a retained legacy page only for a compatibility workflow not yet cut over.
 
 Startup and periodic reconciliation are mandatory. There is no supported
 environment bypass: unresolved owned terminal, rearm, retry, effect, or
@@ -284,14 +282,13 @@ quarantine work prevents strategy activation instead of being skipped.
 ### 5. Connect an operator UI
 
 With the configuration above, the engine exposes its unauthenticated JSON-RPC
-operator protocol at `ws://localhost:8765` and the built Stage 6A console at
+operator protocol at `ws://localhost:8765` and the built unified console at
 `http://localhost:8765/`. The console shows runtime, lifecycle, market,
 strategy-family, and execution evidence and provides a review-bound composer
 for new single stealth orders and deterministic spans plus reviewed per-order
 Cancel, Rehide, reprice-now, and move-revealed interventions, root-owned
 maintenance, active-root backup portability, explicit runtime recovery, and
-reviewed guarded cleanup. The two legacy pages remain present only for the
-separately gated Stage 6B cutover. `main` reads
+reviewed guarded cleanup. `main` reads
 `DASHBOARD_SERVER_HOST`, falling
 back to `HOSTNAME`, then `localhost`; `DASHBOARD_SERVER_PORT` defaults to
 `8765`. Settings are read when `main()` starts and are passed explicitly to the
@@ -300,17 +297,12 @@ port to an untrusted network. See [dashboard configuration](genai_data/CONFIGURA
 for parsing rules and Python overrides.
 
 The built console is served from the configured listener and uses that
-same-origin WebSocket endpoint. The retained legacy clients still select
-their endpoints independently; changing the server environment does not update
-their browser URLs. The manager page uses the page hostname (or
-`localhost` for a local file) and fixed port `8765`. The span
-builder instead uses the page host/port when served over HTTP(S).
-For a custom listener, match the client URL to a reachable server address and
-port, or configure a proxy for the page's expected endpoint. A wildcard bind
-such as `0.0.0.0` is not a client destination. The server provides plain `ws`,
-so pages choosing `wss` under HTTPS need TLS termination in front of it.
+same-origin WebSocket endpoint. For a custom listener, open a reachable server
+address and port or configure a same-origin proxy. A wildcard bind such as
+`0.0.0.0` is not a client destination. The server provides plain `ws`, so an
+HTTPS deployment needs TLS termination in front of the listener.
 
-#### Use the Stage 6A console
+#### Use the unified console
 
 When running from a source checkout, build and verify the production assets
 before starting `python -m main`:
@@ -369,7 +361,7 @@ Use the three console views as follows:
   the typed schema for historical projection and backup compatibility, but new
   single, span, and import originations reject them before persistence.
 
-The legacy pages' browser-local draft autosave, local history, and speculative
+The retired prototypes' browser-local draft autosave, local history, and speculative
 price/fee calculators are intentionally not migrated. Reviewed immutable
 requests, canonical server span plans, authoritative projections, and durable
 audit records replace those non-authoritative browser copies.
@@ -504,12 +496,11 @@ logical ownership. Market rows, navigation rows, logs, and execution evidence
 are deliberately bounded browser projections, not substitutes for durable
 audit history.
 
-The Stage 6A console still contains no runtime Pause or runtime Shutdown
+The unified console contains no runtime Pause or runtime Shutdown
 controls. Filtering, searching, and selecting rows are browser-local and send
-no mutation. The legacy pages remain present only until the separately reviewed
-Stage 6B cutover. Their local calculations and unsupported deferred-condition
-controls must not be treated as execution authority; the server creation
-boundary rejects unsupported new policies.
+no mutation. Unsupported deferred-condition controls from the retired
+prototypes were not carried forward; the server creation boundary rejects
+unsupported new policies.
 
 If the page does not reach **Live**, first verify the listener and built assets:
 
@@ -521,19 +512,7 @@ Then check the engine terminal for bootstrap or listener errors. For a custom
 host, port, HTTPS proxy, or TLS terminator, use the same reachable origin in
 the browser; never use a wildcard bind address such as `0.0.0.0` as the URL.
 
-For a retained compatibility workflow, open one of the local HTML files
-directly:
-
-- `ui_stealth_orders_manager.html` — create/manage stealth orders and display
-  authoritative engine state. Its **Resume Engine** button is enabled only
-  while connected and exactly `PAUSED`, and requires confirmation.
-- `ui_order_span_builder.html` — create a ladder/span of stealth orders with a
-  single declarative server-planned request and a configurable price-hold
-  duration, including zero seconds. It remains a compatibility workflow; new
-  unified-console work should use **Compose**. Open it only after the engine
-  reports `RUNNING`.
-
-Both pages first call `v1.session.bootstrap`; mutation requests remain disabled
+The console first calls `v1.session.bootstrap`; mutation requests remain disabled
 until that response supplies runtime state, products, capabilities, and the
 authoritative manager-owned stealth projection. Hydration completes before the
 listener starts, and bootstrap reads that owner directly rather than waiting
@@ -543,10 +522,6 @@ notifications until its successful bootstrap response is sent; it then gets
 fresh runtime and stealth catch-up projections before normal live updates.
 Correlated read responses such as deployment health remain available without
 bootstrap. Legacy ad-hoc `type` messages are unsupported.
-
-Neither retained page bypasses the Stage 6A creation policy. New
-cumulative-volume, product-ratio, composite, or adaptive-sizing requests fail
-closed even if an old control can still construct such a payload.
 
 Hotpoint replication is an off-by-default option on each created strategy (or
 span). That checkbox is the only enablement control; there is no global
@@ -655,7 +630,7 @@ and verifies terminal cleanup without retained per-order state.
 | `dashboard_server.py` | Instance-owned embedded HTTP/WebSocket operator listener, JSON-RPC dispatch, bounded fanout, and state-notification adapter composed by `main.py` |
 | `order.py` | Legacy Python compatibility adapter; originating spans route through the shared `ExecutionCore` |
 | `operator_api/` | Strict JSON-RPC framing, verified production static delivery, and complete method-param/result and notification schemas |
-| `operator_console/` | Stage 6A TypeScript/Vite operator console, bounded projection state, conservative unresolved-exposure classification, condition/sizing/anchor/repricing/fee monitoring, review-bound single/span creation, per-order interventions, root maintenance, backup portability, explicit recovery, guarded cleanup, and schema-derived client contracts |
+| `operator_console/` | Unified TypeScript/Vite operator console and sole supported browser client, with bounded projection state, conservative unresolved-exposure classification, condition/sizing/anchor/repricing/fee monitoring, review-bound single/span creation, per-order interventions, root maintenance, backup portability, explicit recovery, guarded cleanup, and schema-derived client contracts |
 
 Deeper architecture, configuration, and message-contract references are
 indexed by [ai-context.md](ai-context.md). Current code, schema, configuration,

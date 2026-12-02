@@ -489,8 +489,8 @@ export class OperatorConsoleView {
         </main>
 
         <footer class="console-footer">
-          <span>Unified Operator Console · Stage 6A</span>
-          <span>Reviewed operations with conservative exchange-exposure monitoring · Legacy trading pages retained only for the gated cutover</span>
+          <span>Unified Operator Console</span>
+          <span>Reviewed operations with conservative exchange-exposure monitoring · Sole supported browser operator client</span>
         </footer>
       </div>
     `;

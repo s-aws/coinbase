@@ -24,6 +24,7 @@ class ViewGateway implements StrategyComposerGateway {
   public readonly singles: CreateOrderParams[] = [];
   public readonly spans: CreateSpanParams[] = [];
   public singleError: Error | null = null;
+  public spanOutcome: "succeeded" | "partial" = "succeeded";
 
   public planStealthSpan(
     params: CreateSpanParams,
@@ -75,6 +76,63 @@ class ViewGateway implements StrategyComposerGateway {
     params: CreateSpanParams,
   ): Promise<StealthCreateSpanResult> {
     this.spans.push(params);
+    if (this.spanOutcome === "partial") {
+      const result = {
+        outcome: "partial",
+        span: {
+          span_id: params.span_id,
+          status: "partial",
+          creation_mode: params.creation_mode,
+          size_distribution: params.size_distribution,
+          requested_count: params.order_count,
+          requested_total_size: params.total_size,
+          effective_total_size: params.total_size,
+          created_count: 1,
+          existing_count: 0,
+          failed_count: 1,
+          orders: [
+            {
+              index: 0,
+              client_order_id: "20000000-0000-4000-8000-000000000001",
+              parent_order_id: null,
+              product_id: params.product_id,
+              side: params.side,
+              size: params.total_size / params.order_count,
+              price: params.start_price,
+              reveal_condition: params.reveal_condition,
+              anchor_repricing_policy: { enabled: false },
+              status: "created",
+            },
+            {
+              index: 1,
+              client_order_id: "20000000-0000-4000-8000-000000000002",
+              parent_order_id: null,
+              product_id: params.product_id,
+              side: params.side,
+              size: params.total_size / params.order_count,
+              price: params.start_price - params.price_step,
+              reveal_condition: params.reveal_condition,
+              anchor_repricing_policy: { enabled: false },
+              status: "failed",
+              error: "venue rejected rung two",
+            },
+            {
+              index: 2,
+              client_order_id: "20000000-0000-4000-8000-000000000003",
+              parent_order_id: null,
+              product_id: params.product_id,
+              side: params.side,
+              size: params.total_size / params.order_count,
+              price: params.start_price - params.price_step * 2,
+              reveal_condition: params.reveal_condition,
+              anchor_repricing_policy: { enabled: false },
+              status: "not_attempted",
+            },
+          ],
+        },
+      } as StealthCreateSpanResult;
+      return Promise.resolve(result);
+    }
     return Promise.resolve({
       outcome: "succeeded",
       span: {
@@ -146,6 +204,22 @@ function updateControl(
   );
 }
 
+function updateCheckbox(
+  root: ParentNode,
+  field: string,
+  checked: boolean,
+): void {
+  const control = requiredElement(
+    root,
+    `[data-composer-field="${field}"]`,
+  );
+  if (!(control instanceof HTMLInputElement) || control.type !== "checkbox") {
+    throw new Error(`Expected a checkbox for ${field}`);
+  }
+  control.checked = checked;
+  control.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
 async function flushPromises(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
@@ -200,6 +274,48 @@ beforeEach(() => {
 });
 
 describe("strategy composer view", () => {
+  it("makes fractional units and supported-origin policy limits explicit", async () => {
+    const gateway = new ViewGateway();
+    const { root } = mount(gateway);
+
+    expect(root.textContent).toContain(
+      "Percentage values are fractions (0.002 = 0.2%)",
+    );
+    expect(root.textContent).toContain(
+      "Percentage values are fractions (0.01 = 1%)",
+    );
+    expect(root.textContent).toContain("Quote units");
+    expect(root.textContent).toContain(
+      "Historical cumulative-volume, product-ratio, composite, and adaptive policies remain decodable",
+    );
+    expect(root.textContent).toContain("New single, span, and import originations reject them");
+    expect(root.textContent).not.toContain("remain available through the typed API");
+
+    const direction = requiredSelect(
+      root,
+      '[data-composer-field="followUpRevealDirection"]',
+    );
+    expect([...direction.options].map((option) => option.value)).toEqual([
+      "opposite",
+      "same",
+    ]);
+    expect(direction.value).toBe("opposite");
+
+    updateControl(root, "totalSize", "0.01");
+    updateControl(root, "singleLimitPrice", "90000");
+    updateControl(root, "priceThreshold", "89500");
+    updateControl(root, "targetMovement", "0.002");
+    updateCheckbox(root, "anchorEnabled", true);
+    requiredForm(root, "#strategy-composer-form").dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+
+    expect(root.textContent).toContain("0.2% (fraction 0.002)");
+    expect(root.textContent).toContain("target 1% (fraction 0.01)");
+    expect(root.textContent).toContain("maximum 2% (fraction 0.02)");
+  });
+
   it("plans and renders a span before enabling its exact submission", async () => {
     const gateway = new ViewGateway();
     const { root } = mount(gateway);
@@ -263,5 +379,36 @@ describe("strategy composer view", () => {
     expect(root.textContent).toContain("Do not retry from this screen");
     expect(root.querySelector('[data-composer-action="submit"]')).toBeNull();
     expect(root.querySelector('[data-composer-action="resume"]')).toBeNull();
+  });
+
+  it("renders every failed or not-attempted span rung before offering resume", async () => {
+    const gateway = new ViewGateway();
+    gateway.spanOutcome = "partial";
+    const { root } = mount(gateway);
+
+    requiredButton(root, '[data-composer-mode="span"]').click();
+    updateControl(root, "totalSize", "0.03");
+    updateControl(root, "spanStartPrice", "90000");
+    updateControl(root, "spanPriceStep", "100");
+    updateControl(root, "spanOrderCount", "3");
+    updateControl(root, "priceThreshold", "90000");
+    requiredForm(root, "#strategy-composer-form").dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+    requiredButton(root, '[data-composer-action="submit"]').click();
+    await flushPromises();
+
+    expect(root.textContent).toContain("Incomplete rungs");
+    expect(root.textContent).toContain("venue rejected rung two");
+    expect(root.textContent).toContain("not attempted");
+    expect(root.textContent).toContain(
+      "Not attempted after an earlier rung failed.",
+    );
+    expect(root.textContent).toContain("20000000-0…00000002");
+    expect(root.textContent).toContain("20000000-0…00000003");
+    expect(
+      requiredButton(root, '[data-composer-action="resume"]').disabled,
+    ).toBe(false);
   });
 });

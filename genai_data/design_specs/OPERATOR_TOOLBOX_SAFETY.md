@@ -364,10 +364,11 @@ for later hardening.
 - Transactions and existing data: no database query, schema, migration, data,
   or exchange command is run. Only the reviewed tracked files are deleted.
 - Failure, retry, recovery, and reconciliation: no supported behavior change.
-- UI, API, CLI, and protocol: `ui_order_span_builder.html` and typed
-  `v1.stealth.create_span` remain. Version-1 backup import compatibility and
-  canonical version-2 export/import remain unchanged. No replacement CLI is
-  added.
+- UI, API, CLI, and protocol: at this toolbox stage,
+  `ui_order_span_builder.html` and typed `v1.stealth.create_span` remained.
+  The later Operator Console Stage 6B retired the page without changing the
+  typed method. Version-1 backup import compatibility and canonical version-2
+  export/import remain unchanged. No replacement CLI is added.
 - Deployment, bootstrap, and reset: no change. Candle backfill remains the sole
   declared toolbox DDL/write path and its reset caller remains intact.
 - Cross-venue scope: `market_intel/` and external-venue client libraries plus

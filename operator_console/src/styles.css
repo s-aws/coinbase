@@ -1672,11 +1672,24 @@ progress::-moz-progress-bar {
   line-height: 1.45;
 }
 
-.composer-outcome > p:last-child {
+.composer-outcome-guidance {
   margin: 0.45rem 0 0;
   color: var(--muted);
   font-size: 0.65rem;
   line-height: 1.55;
+}
+
+.composer-incomplete-heading {
+  margin-top: 0.8rem !important;
+  color: var(--amber) !important;
+}
+
+.composer-outcome-table {
+  margin-top: 0.55rem;
+}
+
+.composer-outcome-table .data-table {
+  min-width: 620px;
 }
 
 .outcome-succeeded {
@@ -1835,7 +1848,10 @@ progress::-moz-progress-bar {
 
 .move-editor-fields {
   display: grid;
-  grid-template-columns: minmax(140px, 0.45fr) minmax(180px, 1fr);
+  grid-template-columns:
+    minmax(140px, 0.45fr)
+    minmax(160px, 0.55fr)
+    minmax(180px, 1fr);
   gap: 0.65rem;
   margin-top: 0.8rem;
 }
@@ -1852,7 +1868,8 @@ progress::-moz-progress-bar {
   font-size: inherit;
 }
 
-.move-editor-fields input {
+.move-editor-fields input,
+.move-editor-fields select {
   width: 100%;
   min-height: 36px;
   padding: 0.48rem 0.58rem;
@@ -1862,7 +1879,8 @@ progress::-moz-progress-bar {
   background: var(--surface);
 }
 
-.move-editor-fields input:disabled {
+.move-editor-fields input:disabled,
+.move-editor-fields select:disabled {
   cursor: not-allowed;
   opacity: 0.5;
 }

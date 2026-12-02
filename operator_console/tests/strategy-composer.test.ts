@@ -13,6 +13,8 @@ import {
   OperatorRpcError,
 } from "../src/protocol/session";
 import {
+  buildSingleComposerRequest,
+  createDefaultComposerDraft,
   StrategyComposerController,
   type StrategyComposerGateway,
 } from "../src/strategy-composer";
@@ -161,6 +163,57 @@ function fillSpan(controller: StrategyComposerController): void {
 }
 
 describe("strategy composer", () => {
+  it("keeps safe defaults and serializes the complete supported policy contract", () => {
+    const defaults = createDefaultComposerDraft("BTC-USD");
+    expect(defaults).toMatchObject({
+      spanOrderCount: "3",
+      holdDurationSeconds: "0",
+      followUpRevealDirection: "opposite",
+      maxOrderReplacements: "0",
+      targetMovement: "0",
+      targetMovementType: "P",
+    });
+
+    const built = buildSingleComposerRequest(
+      {
+        ...defaults,
+        totalSize: "1",
+        singleLimitPrice: "100",
+        priceThreshold: "99",
+        targetMovement: "0.002",
+        anchorEnabled: true,
+      },
+      IDS[0] ?? "10000000-0000-4000-8000-000000000001",
+    );
+
+    expect(built.ok).toBe(true);
+    if (!built.ok) {
+      throw new Error("Expected the supported composer policy to validate");
+    }
+    expect(built.request).toMatchObject({
+      client_order_id: IDS[0],
+      follow_up_reveal_direction: "opposite",
+      max_order_replacements: 0,
+      target_movement: 0.002,
+      target_movement_type: "P",
+      reveal_condition: {
+        type: "price",
+        hold_duration_seconds: 0,
+      },
+      anchor_repricing_policy: {
+        enabled: true,
+        reference_price_source: "midpoint",
+        distance_type: "P",
+        target_distance: 0.01,
+        max_distance: 0.02,
+        min_price_change: 0.01,
+        max_step_per_reprice: 0,
+        follow_up_retreat_distance: 0.0005,
+        follow_up_retreat_jitter: 0.5,
+      },
+    });
+  });
+
   it("freezes a review-bound single request and invalidates it on edit", async () => {
     const gateway = new Gateway();
     const controller = new StrategyComposerController(gateway, sequentialIds());

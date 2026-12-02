@@ -1,6 +1,6 @@
 # Test Files Index
 
-Generated from the current checkout on 2026-11-30. Module summaries
+Generated from the current checkout on 2026-12-01. Module summaries
 describe test intent, not measured coverage. Case counts vary with parametrization.
 Run the complete gate from [README.md](README.md); focused selections require
 an explicit user request.
@@ -74,7 +74,7 @@ an explicit user request.
 | [test_order_processing.py](integration/test_order_processing.py) | 13 | Integration tests for complete order processing workflows. |
 | [test_stealth_order_workflow.py](integration/test_stealth_order_workflow.py) | 6 | Integration tests for stealth order workflows. |
 
-## tests/regression (89 files)
+## tests/regression (86 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -89,7 +89,7 @@ an explicit user request.
 | [test_cross_source_reconciliation.py](regression/test_cross_source_reconciliation.py) | 16 | Authoritative REST execution convergence, exact-fill persistence, atomic Hotpoint acceptance, retry, quarantine, and drift-routing contracts. |
 | [test_dashboard_move_revealed_handler.py](regression/test_dashboard_move_revealed_handler.py) | 6 | Regression tests for the move_revealed_stealth_order dashboard |
 | [test_dashboard_rehide.py](regression/test_dashboard_rehide.py) | 6 | Manual Rehide uses the bridge and reports intent, never inferred exchange truth. |
-| [test_dashboard_startup_admission.py](regression/test_dashboard_startup_admission.py) | 9 | Dashboard admission remains fail-closed through runtime startup. |
+| [test_dashboard_startup_admission.py](regression/test_dashboard_startup_admission.py) | 8 | Dashboard admission remains fail-closed through runtime startup. |
 | [test_database_schema_bootstrap.py](regression/test_database_schema_bootstrap.py) | 19 | Complete schema provisioning, atomic lifecycle transactions/projection, and guarded fresh-runtime deployment validation. |
 | [test_db_cursor_thread_safety.py](regression/test_db_cursor_thread_safety.py) | 2 | Regression: PostgresDB.get_cursor() must serialize cursor access across threads. |
 | [test_deployment_automation.py](regression/test_deployment_automation.py) | 9 | Pinned frontend setup/release/deployment composition, exclusions, and stable paused-health contracts. |
@@ -100,7 +100,7 @@ an explicit user request.
 | [test_filtered_fee_schedules.py](regression/test_filtered_fee_schedules.py) | 8 | Regression contract for filtered, isolated Coinbase fee schedules. |
 | [test_flat_hierarchy_stealth_placement.py](regression/test_flat_hierarchy_stealth_placement.py) | 6 | Regression: flat-hierarchy rule must not be violated by stealth placements. |
 | [test_follow_up_claim_api.py](regression/test_follow_up_claim_api.py) | 12 | Regression: follow-up claim API must work after the OrderBook v2 cleanup. |
-| [test_follow_up_creation_retreat_wiring.py](regression/test_follow_up_creation_retreat_wiring.py) | 7 | Regression: create_follow_up_stealth_order actually applies the |
+| [test_follow_up_creation_retreat_wiring.py](regression/test_follow_up_creation_retreat_wiring.py) | 6 | Regression: create_follow_up_stealth_order actually applies the |
 | [test_follow_up_retreat.py](regression/test_follow_up_retreat.py) | 14 | Regression: RepricingPolicy.compute_follow_up_price (post-fill |
 | [test_hotpoint_decay_sweeper.py](regression/test_hotpoint_decay_sweeper.py) | 10 | Exchange-ID cancellation and requested/rejected/indeterminate decay outcomes. |
 | [test_hotpoint_detector.py](regression/test_hotpoint_detector.py) | 14 | Tests for business.hotpoint_detector. |
@@ -122,7 +122,7 @@ an explicit user request.
 | [test_operator_cancel_deletion_guards.py](regression/test_operator_cancel_deletion_guards.py) | 2 | Destructive cleanup keeps durable cancellation and parent recovery evidence. |
 | [test_operator_cancel_followups.py](regression/test_operator_cancel_followups.py) | 8 | An accepted project cancel stops new automation, not exchange accounting. |
 | [test_operator_cancel_lifecycle.py](regression/test_operator_cancel_lifecycle.py) | 15 | Intentional stealth cancellation stops automation without losing venue truth. |
-| [test_operator_protocol.py](regression/test_operator_protocol.py) | 25 | Complete operator JSON-RPC contracts, producer recovery, response-first bootstrap notification gating and catch-up, correlation, discriminants, formats, and backup versions. |
+| [test_operator_protocol.py](regression/test_operator_protocol.py) | 29 | Complete operator JSON-RPC contracts, producer recovery, response-first bootstrap notification gating and catch-up, correlation, discriminants, formats, and backup versions. |
 | [test_operator_static_assets.py](regression/test_operator_static_assets.py) | 4 | Production-build verification, safe same-listener HTTP delivery, console health, and WebSocket-upgrade preservation. |
 | [test_operator_toolbox_safety.py](regression/test_operator_toolbox_safety.py) | 13 | Source-only exact Stage 1/2/3B retired-path absence plus schema-validated retained inventory, full-source digests, hardened Stage 3C-3E contracts, capability/debt baseline, sole database writer/reset caller, and known mutation/credential-output signatures. |
 | [test_operator_transport_lifecycle.py](regression/test_operator_transport_lifecycle.py) | 5 | Operator transport lifecycle, isolation, bind failure, and in-flight response shutdown contracts. |
@@ -154,13 +154,10 @@ an explicit user request.
 | [test_seed_child_placement_from_db.py](regression/test_seed_child_placement_from_db.py) | 14 | Regression: stealth reveal-placement persistence, identity, and exact-work seeding. |
 | [test_shutdown_followups.py](regression/test_shutdown_followups.py) | 6 | Regression tests for graceful-shutdown follow-up pieces. |
 | [test_size_validation.py](regression/test_size_validation.py) | 16 | Regression tests for calculation.size_validation. |
-| [test_span_builder_anchor_repricing_ui.py](regression/test_span_builder_anchor_repricing_ui.py) | 8 | Regression contracts for optional per-rung span repricing policies. |
 | [test_stealth_order_span.py](regression/test_stealth_order_span.py) | 10 | Canonical planning, resumable bridge coordination, and dashboard span result contracts. |
 | [test_stealth_move_revealed.py](regression/test_stealth_move_revealed.py) | 24 | Regression test pinning the v1 contract for "move REVEALED stealth order". |
-| [test_stealth_order_visibility_ui.py](regression/test_stealth_order_visibility_ui.py) | 5 | Regression contracts for actionable stealth-order visibility and labels. |
 | [test_stealth_placement_truth.py](regression/test_stealth_placement_truth.py) | 38 | Regression coverage for canonical stealth placement, lifecycle, and hydration truth. |
 | [test_stealth_placement_recovery.py](regression/test_stealth_placement_recovery.py) | 8 | Stage 9.2A startup placement-attempt recovery contracts. |
-| [test_stealth_price_hold_ui.py](regression/test_stealth_price_hold_ui.py) | 2 | Regression contracts for configurable zero-second price-condition holds. |
 | [test_tranche_iceberg_pacing.py](regression/test_tranche_iceberg_pacing.py) | 9 | Regression: tranche stealth orders must not burst-post slices. |
 | [test_transaction_summary_param_mapping.py](regression/test_transaction_summary_param_mapping.py) | 4 | Regression coverage for Coinbase transaction-summary filter forwarding. |
 | [test_terminal_follow_up_recovery.py](regression/test_terminal_follow_up_recovery.py) | 4 | Durable-claim disposal, post-commit hydration retry, and external terminal ownership-before-decision ordering. |

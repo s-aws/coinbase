@@ -2,26 +2,27 @@
 
 | Field | Value |
 |---|---|
-| Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stages 2B, 3, 4, 5A, 5B, 5C, 5D, and 6A approved 2026-12-01 |
+| Status | `IMPLEMENTED` |
+| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stages 2B, 3, 4, 5A, 5B, 5C, 5D, 6A, and 6B approved 2026-12-01 |
 | Checklist or objective | Replace the experimental browser UIs after the application command boundary is stable |
-| Last evidence review | 2026-12-01, Stage 6A complete after frontend, complete local Python, mandatory regression, runtime-restart, and repository-graph validation |
-| Implementation | Stages 1, 2A, 2B, 3, 4, 5A, 5B, 5C, 5D, and 6A implemented; prerequisite Execution Core checklist item 7 complete; destructive Stage 6B cutover not started |
+| Last evidence review | 2026-12-01, Stage 6B complete after frontend, complete local Python, clean release, repository-graph, and paused runtime-restart validation |
+| Implementation | Stages 1, 2A, 2B, 3, 4, 5A, 5B, 5C, 5D, 6A, and 6B implemented; prerequisite Execution Core checklist item 7 complete; standalone HTML prototypes retired |
 
-> `ACCEPTED` records the reviewed target between implementation stages. Stages
-> 1, 2A, 2B, 3, 4, 5A, 5B, 5C, 5D, and 6A are implemented. The unified
+> `IMPLEMENTED` records the completed reviewed target. Stages 1, 2A, 2B, 3, 4,
+> 5A, 5B, 5C, 5D, 6A, and 6B are implemented. The unified
 > console provides monitoring, review-bound single-order/span creation, and
 > reviewed per-order Cancel, Rehide, reprice-now, and move-revealed commands,
 > original-root strategy maintenance, active-root backup portability, explicit
 > runtime/lifecycle recovery, and reviewed guarded Clear All.
 > Stage 6A adds conservative unresolved-exposure parity, fail-closed creation
 > policy admission, complete strategy/repricing/fee monitoring, and the legacy
-> safety matrix. The HTML prototypes remain tracked but are not operator-policy
-> authority. Their deletion remains separately gated as Stage 6B.
+> safety matrix. Stage 6B closes the parity gaps in unit labels, partial-span
+> diagnostics, and move audit reason, then retires the HTML prototypes and their
+> exclusive tests. The TypeScript console is the sole supported browser client.
 
 ## Problem
 
-The two retained browser pages were experiments in AI-assisted frontend
+The two former browser pages were experiments in AI-assisted frontend
 development, not a deliberately designed operator workstation. They duplicate
 connection state, payload parsing, forms, and lifecycle interpretation; they
 also consume message names that are not consistently emitted by the server.
@@ -47,9 +48,9 @@ would not meet that requirement.
   `OperatorWebSocketTransport` ownership of its listener, thread, event loop,
   sessions, fanout coordination, and periodic tasks; bind failure is a startup
   error and shutdown preserves ingress through `DRAINING`.
-- `ui_stealth_orders_manager.html` and `ui_order_span_builder.html` are the two
-  retained mutation-capable browser clients. Both are standalone
-  HTML/JavaScript prototypes. The Stage 6A unified console provides runtime,
+- The former `ui_stealth_orders_manager.html` and
+  `ui_order_span_builder.html` clients were standalone HTML/JavaScript
+  prototypes. Stage 6B retired both after the unified console provided runtime,
   strategy-family, market, lifecycle-delivery, and execution evidence views
   plus reviewed single-order/span creation and reviewed per-order Cancel,
   Rehide, reprice-now, and move-revealed commands, reviewed original-root
@@ -65,9 +66,9 @@ would not meet that requirement.
   a missing or mismatched pinned Linux toolchain into the ignored project-local
   `.local/` tree through one checksum-verified helper; reproducible
   `node_modules/` and `dist/operator-console/` output remain ignored.
-- `operator_api/schema.json`, protocol enums, explicit server dispatch, both
-  retained HTML clients, and `scripts/runtime_healthcheck.py` now share one
-  JSON-RPC 2.0 contract. Ghost variants are removed. Backup document version 2
+- `operator_api/schema.json`, protocol enums, explicit server dispatch, the
+  unified console, and `scripts/runtime_healthcheck.py` share one JSON-RPC 2.0
+  contract. Ghost variants are removed. Backup document version 2
   preserves `enable_hotpoint_replication`; version 1 has an explicit lossy-field
   migration warning.
 - The executable schema now provides machine-consumable param/result maps for
@@ -92,8 +93,8 @@ would not meet that requirement.
 ## Accepted Design
 
 Build one unified operator console from a new TypeScript source tree using
-Vite. The old pages are feature references only; their DOM, CSS, and JavaScript
-are not compatibility constraints.
+Vite. The retired pages were feature references only; their DOM, CSS, and
+JavaScript were not compatibility constraints.
 
 The console is organized around operator workflows:
 
@@ -301,9 +302,12 @@ radius review before source changes.
      sizing, anchor, status, exposure, repricing, and fee-regime evidence. The
      legacy visibility safety matrix is ported to Vitest. Browser-local draft
      history and speculative calculators are explicitly retired, not migrated.
-   - **Stage 6B not started:** perform final production parity review, delete
-     both prototypes and their exclusive tests/assets, then run complete-suite,
-     release, graph, restart, and documentation reconciliation.
+   - **Stage 6B implemented:** make fractional-versus-quote movement units and
+     anchor/maximum-replacement review explicit; render each failed or
+     not-attempted span rung before deliberate resume; require the existing
+     audited move reason in every move review; retire both standalone HTML
+     prototypes and their exclusive tests; and reconcile the complete-suite,
+     release, graph, runtime-restart, and living-documentation evidence.
 
 ## Acceptance Criteria
 
@@ -326,17 +330,17 @@ radius review before source changes.
 
 ## Open Decisions
 
-No Stage 2B, Stage 3, Stage 4, Stage 5A, Stage 5B, Stage 5C, Stage 5D, or Stage 6A decision remains
-open. The repository pins Node.js 26.14.0, npm 11.21.3, and exact direct package
-versions; the lockfile owns the complete transitive resolution. Stage 6B and any
-browser pause/shutdown controls still require separate scope review and operator
-approval before implementation.
+No Stage 2B, Stage 3, Stage 4, Stage 5A, Stage 5B, Stage 5C, Stage 5D, Stage 6A,
+or Stage 6B decision remains open. The repository pins Node.js 26.14.0, npm
+11.21.3, and exact direct package versions; the lockfile owns the complete
+transitive resolution. Browser pause/shutdown controls remain out of scope and
+require separate justification, review, and operator approval.
 
 ## Implementation Mapping
 
 Stages 1 and 2A are implemented by `operator_api/`, the operator enums in
-`core/enums.py`, `dashboard_server.py`, the two retained prototype clients,
-`scripts/runtime_healthcheck.py`, and operator-protocol regression coverage.
+`core/enums.py`, `dashboard_server.py`, `scripts/runtime_healthcheck.py`, and
+operator-protocol regression coverage.
 The living wire contract is `API_REFERENCE.md`; the committed executable schema
 is `operator_api/schema.json`. Stage 2B is implemented by the pinned root Node
 configuration and lockfile, `operator_console/`, the deterministic generator,
@@ -377,7 +381,12 @@ until authoritative refresh. Stage 6A is implemented by
 `strategy-exposure.ts`, its shared consumers, the creation-policy admission
 boundary, `view-model.ts`, `view.ts`, and complete TypeScript/Python safety
 coverage. Historical schema variants remain decodable but cannot be newly
-originated. Stage 6B deletion remains separately gated.
+originated. Stage 6B is implemented by the unit-aware composer review and
+per-rung partial-outcome diagnostics in `strategy-composer-view.ts`, explicit
+`StealthMoveReason` selection and review in the intervention controller/view,
+focused Vitest coverage, absence guards in operator-protocol regression
+coverage, and deletion of the two prototype pages and their three exclusive UI
+regression modules.
 
 The prerequisite application boundary is also implemented: every retained
 mutation and runtime control reaches `ExecutionCore`, generic parent CRUD is

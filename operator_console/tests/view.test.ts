@@ -96,6 +96,8 @@ describe("operator console monitoring view", () => {
     expect(requiredElement(root, "#strategy-facts").textContent).toContain(
       "Cancellation pending · unresolved exchange exposure",
     );
-    expect(root.textContent).toContain("Unified Operator Console · Stage 6A");
+    expect(root.textContent).toContain(
+      "Sole supported browser operator client",
+    );
   });
 });

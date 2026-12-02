@@ -3,6 +3,7 @@ import type {
   OperatorStealthOrder,
   StealthCancelResult,
   StealthMoveRevealedResult,
+  StealthMoveReason,
   StealthRehideResult,
   StealthRepriceNowResult,
 } from "./protocol/generated/operator-api";
@@ -59,6 +60,7 @@ export type InterventionAvailabilityMap = Readonly<
 
 export interface MoveInterventionDraft {
   readonly newLimitPrice: string;
+  readonly reason: StealthMoveReason;
   readonly notes: string;
 }
 
@@ -358,7 +360,11 @@ export class StrategyInterventionController {
       phase: "idle",
       context: EMPTY_CONTEXT,
       availability: buildInterventionAvailability(EMPTY_CONTEXT),
-      moveDraft: { newLimitPrice: "", notes: "" },
+      moveDraft: {
+        newLimitPrice: "",
+        reason: "manual_user_move",
+        notes: "",
+      },
       review: null,
       outcome: null,
       validationError: null,
@@ -392,6 +398,7 @@ export class StrategyInterventionController {
           context.selectedOrder?.limit_price === undefined
             ? ""
             : String(context.selectedOrder.limit_price),
+        reason: "manual_user_move",
         notes: "",
       };
       validationError = null;
@@ -416,6 +423,7 @@ export class StrategyInterventionController {
             context.selectedOrder?.limit_price === undefined
               ? ""
               : String(context.selectedOrder.limit_price),
+          reason: "manual_user_move",
           notes: "",
         };
       }
@@ -439,10 +447,19 @@ export class StrategyInterventionController {
     value: string,
   ): void {
     const reviewingMove = this.#state.review?.kind === "move";
+    let moveDraft: MoveInterventionDraft;
+    if (field === "reason") {
+      if (value !== "manual_user_move" && value !== "operator_reprice") {
+        return;
+      }
+      moveDraft = { ...this.#state.moveDraft, reason: value };
+    } else {
+      moveDraft = { ...this.#state.moveDraft, [field]: value };
+    }
     this.#state = {
       ...this.#state,
       phase: reviewingMove ? "idle" : this.#state.phase,
-      moveDraft: { ...this.#state.moveDraft, [field]: value },
+      moveDraft,
       review: reviewingMove ? null : this.#state.review,
       outcome: reviewingMove ? null : this.#state.outcome,
       validationError: null,
@@ -515,7 +532,7 @@ export class StrategyInterventionController {
           request: {
             client_order_id: order.client_order_id,
             new_limit_price: newLimitPrice,
-            reason: "manual_user_move",
+            reason: this.#state.moveDraft.reason,
             ...(notes === "" ? {} : { notes }),
           },
         };
@@ -558,6 +575,7 @@ export class StrategyInterventionController {
       moveDraft: {
         newLimitPrice:
           selectedLimitPrice === undefined ? "" : String(selectedLimitPrice),
+        reason: "manual_user_move",
         notes: "",
       },
       review: null,

@@ -88,29 +88,28 @@ listener precedence and browser endpoint limits. The operator API is
 unauthenticated, so bind explicitly to loopback for local-only access.
 
 ### Primary UIs and consumers
-- `operator_console/` (Stage 6A runtime, strategy, execution-exposure,
+- `operator_console/` (unified runtime, strategy, execution-exposure,
   repricing, and fee-regime monitoring;
   review-bound single-order/span composition; per-order interventions;
   root-owned maintenance; active-root backup portability; explicit runtime
   recovery; and reviewed guarded cleanup at the listener root)
-- `ui_stealth_orders_manager.html`
-- `ui_order_span_builder.html`
 
-The TypeScript/Vite console currently provides Stage 6A read projections,
+The TypeScript/Vite console is the only supported browser operator client. It
+provides read projections,
 navigation, canonical span planning, reviewed single-order/span creation,
 reviewed per-order Cancel/Rehide/reprice-now/move-revealed interventions,
 reviewed original-root target/replacement/price-condition maintenance, and
 lossless-v2 export plus reviewed v2/v1/legacy import. Runtime Resume, exact
 lifecycle-quarantine requeue, and guarded Clear All each have independent
 immutable reviews and no automatic replay after a sent/unknown outcome. The
-console does not expose Pause or Shutdown and does not yet replace the two
-legacy workflow clients. Terminal strategies with unresolved exchange exposure
+console does not expose Pause or Shutdown. Terminal strategies with unresolved exchange exposure
 remain active and cancellation-pending unless the shared classifier proves the
 strict external-close case. New creation/import/span requests admit only
 price/time-delay/spread conditions plus fixed/tranche sizing; historical
 cumulative-volume, product-ratio, composite, and adaptive rows remain readable.
-Browser-local legacy draft history and speculative calculators are intentionally
-not migrated; server review/plan/projection/audit evidence is authoritative.
+Browser-local prototype draft history and speculative calculators were
+intentionally retired; server review/plan/projection/audit evidence is
+authoritative.
 
 ### Operator protocol
 

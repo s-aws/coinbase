@@ -95,6 +95,14 @@ function requiredInput(root: ParentNode, selector: string): HTMLInputElement {
   return node;
 }
 
+function requiredSelect(root: ParentNode, selector: string): HTMLSelectElement {
+  const node = root.querySelector<HTMLSelectElement>(selector);
+  if (node === null) {
+    throw new Error(`Missing test select ${selector}`);
+  }
+  return node;
+}
+
 function readyOrder() {
   return makeChildOrder({
     limit_price: 90_000,
@@ -183,16 +191,22 @@ describe("strategy intervention view", () => {
     const gateway = new ViewGateway();
     const { root } = mount(gateway);
     const price = requiredInput(root, "#intervention-move-price");
+    const reason = requiredSelect(root, "#intervention-move-reason");
     const notes = requiredInput(root, "#intervention-move-notes");
     price.value = "89950.25";
     price.dispatchEvent(new Event("input", { bubbles: true }));
     notes.value = "Move closer";
     notes.dispatchEvent(new Event("input", { bubbles: true }));
+    reason.value = "operator_reprice";
+    reason.dispatchEvent(new Event("change", { bubbles: true }));
 
     requiredButton(root, '[data-intervention-kind="move"]').click();
 
     expect(requiredElement(root, "#intervention-review-request").textContent).toContain(
       "89,950.25",
+    );
+    expect(requiredElement(root, "#intervention-review-request").textContent).toContain(
+      "Operator reprice",
     );
     expect(gateway.moveCalls).toHaveLength(0);
 
@@ -203,7 +217,7 @@ describe("strategy intervention view", () => {
       {
         client_order_id: "strategy-child",
         new_limit_price: 89_950.25,
-        reason: "manual_user_move",
+        reason: "operator_reprice",
         notes: "Move closer",
       },
     ]);

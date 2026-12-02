@@ -63,13 +63,13 @@ This is a multithreaded Coinbase trading engine with:
   `operator_api/`) over the typed Execution Core, with complete method
   param/result and notification schemas plus method-correlated producer
   validation, a response-first bootstrap notification barrier, one current
-  TypeScript consumer, and two retained prototype consumers. The Stage 6A
+  TypeScript consumer, and no parallel browser implementation. The unified
   TypeScript/Vite console has a
   pinned, locked, deterministic build and is served as verified production
   assets from the same operator listener. It provides authoritative monitoring,
   reviewed creation/intervention/maintenance/portability/recovery/cleanup, and
-  one conservative unresolved-exposure classification while retaining the
-  legacy files only until the separately gated Stage 6B deletion.
+  one conservative unresolved-exposure classification. The two standalone HTML
+  prototypes and their exclusive regression surfaces were retired in Stage 6B.
 - Instance-owned finite-only market metrics, bounded best-effort `market_tick`
   persistence with unconstrained numeric prices, additive public-source and
   exact-execution identities, target-aware warm replay, and isolated legacy
@@ -151,11 +151,11 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
 ## UI and Ops Entry Points
 
 - Unified browser console: `operator_console/`, served at the operator listener
-  root. Stage 6A provides authoritative runtime/strategy/exposure/repricing/fee
+  root. It is the sole supported browser operator client and provides
+  authoritative runtime/strategy/exposure/repricing/fee
   monitoring plus reviewed creation, interventions, maintenance, portability,
-  recovery, and guarded cleanup. `ui_stealth_orders_manager.html` and
-  `ui_order_span_builder.html` remain tracked only until the separately gated
-  Stage 6B cutover; their browser-local history and calculators are not
+  recovery, and guarded cleanup. Browser-local prototype history and
+  speculative calculators were intentionally retired rather than promoted to
   execution authority. See `design_specs/OPERATOR_CONSOLE.md`.
 - Hotpoint replication is configured per strategy/span and defaults off; no
   global Hotpoint control surface is supported.

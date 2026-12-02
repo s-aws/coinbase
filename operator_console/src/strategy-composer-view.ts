@@ -1,7 +1,6 @@
 import type {
   AnchorRepricingPolicy,
   RevealCondition,
-  StealthSpanPlan,
 } from "./protocol/generated/operator-api";
 import {
   composerSubmissionBlockedReason,
@@ -63,6 +62,12 @@ function formatNumber(value: number): string {
   }).format(value);
 }
 
+function movementSummary(value: number, type: "P" | "A"): string {
+  return type === "P"
+    ? `${formatNumber(value * 100)}% (fraction ${formatNumber(value)})`
+    : `${formatNumber(value)} quote units`;
+}
+
 function shortId(value: string): string {
   return value.length > 22 ? `${value.slice(0, 10)}…${value.slice(-8)}` : value;
 }
@@ -112,7 +117,12 @@ function anchorSummary(policy: AnchorRepricingPolicy | null | undefined): string
   if (policy?.enabled !== true) {
     return "Disabled";
   }
-  return `${policy.reference_price_source ?? "midpoint"}, target ${formatNumber(policy.target_distance)} ${policy.distance_type ?? "P"}`;
+  const distanceType = policy.distance_type ?? "P";
+  const maximum =
+    policy.max_distance === undefined
+      ? ""
+      : `, maximum ${movementSummary(policy.max_distance, distanceType)}`;
+  return `${policy.reference_price_source ?? "midpoint"}, target ${movementSummary(policy.target_distance, distanceType)}${maximum}`;
 }
 
 function outcomeTitle(outcome: ComposerOutcome): string {
@@ -230,7 +240,7 @@ export class StrategyComposerView {
                   ${field("Hold seconds", '<input type="number" min="0" step="1" data-composer-field="holdDurationSeconds" />')}
                 </div>
               </div>
-              <p class="composer-section-note">Cumulative-volume, product-ratio, composite, and adaptive policies remain available through the typed API but are intentionally deferred from this UI.</p>
+              <p class="composer-section-note">Historical cumulative-volume, product-ratio, composite, and adaptive policies remain decodable for projection and backup compatibility. New single, span, and import originations reject them.</p>
             </section>
 
             <section class="composer-section">
@@ -245,7 +255,7 @@ export class StrategyComposerView {
                 </div>
                 ${field("Reveal pricing", '<select data-composer-field="revealPricingPolicy"><option value="configured_limit">Configured limit</option><option value="top_of_book">Top of book</option><option value="midpoint">Midpoint</option></select>')}
                 ${field("Follow-up direction", '<select data-composer-field="followUpRevealDirection"><option value="opposite">Opposite</option><option value="same">Same</option></select>')}
-                ${field("Target movement", '<input type="number" min="0" step="any" data-composer-field="targetMovement" />')}
+                ${field("Target movement", '<input type="number" min="0" step="any" data-composer-field="targetMovement" />', "Percentage values are fractions (0.002 = 0.2%); absolute values are quote units.")}
                 ${field("Movement type", '<select data-composer-field="targetMovementType"><option value="P">Percentage</option><option value="A">Absolute</option></select>')}
                 ${field("Maximum replacements", '<input type="number" min="0" step="1" data-composer-field="maxOrderReplacements" />')}
               </div>
@@ -263,8 +273,8 @@ export class StrategyComposerView {
                 <div class="composer-field-grid three-columns">
                   ${field("Reference source", '<select data-composer-field="anchorReferencePriceSource"><option value="midpoint">Midpoint</option><option value="last_trade">Last trade</option><option value="top_of_book">Top of book</option></select>')}
                   ${field("Distance type", '<select data-composer-field="anchorDistanceType"><option value="P">Percentage</option><option value="A">Absolute</option></select>')}
-                  ${field("Target distance", '<input type="number" min="0" step="any" data-composer-field="anchorTargetDistance" />')}
-                  ${field("Maximum distance", '<input type="number" min="0" step="any" data-composer-field="anchorMaxDistance" />')}
+                  ${field("Target distance", '<input type="number" min="0" step="any" data-composer-field="anchorTargetDistance" />', "Percentage values are fractions (0.01 = 1%); absolute values are quote units.")}
+                  ${field("Maximum distance", '<input type="number" min="0" step="any" data-composer-field="anchorMaxDistance" />', "Uses the selected distance type: fraction or quote units.")}
                   ${field("Update mode", '<select data-composer-field="anchorUpdateMode"><option value="adaptive">Adaptive</option><option value="fixed">Fixed interval</option></select>')}
                   <div data-fixed-anchor-field hidden>
                     ${field("Fixed interval seconds", '<input type="number" min="1" step="1" data-composer-field="anchorFixedIntervalSeconds" />')}
@@ -280,15 +290,15 @@ export class StrategyComposerView {
                 <details class="composer-advanced">
                   <summary>Advanced guardrails</summary>
                   <div class="composer-field-grid three-columns">
-                    ${field("Minimum price change", '<input type="number" min="0" step="any" data-composer-field="anchorMinPriceChange" />')}
+                    ${field("Minimum price change", '<input type="number" min="0" step="any" data-composer-field="anchorMinPriceChange" />', "Quote units.")}
                     ${field("Hysteresis (bps)", '<input type="number" min="0" step="any" data-composer-field="anchorHysteresisBps" />')}
                     ${field("Minimum interval (seconds)", '<input type="number" min="0" step="1" data-composer-field="anchorMinRepriceIntervalSeconds" />')}
                     ${field("Maximum reprices/hour", '<input type="number" min="1" step="1" data-composer-field="anchorMaxRepricesPerHour" />')}
-                    ${field("Maximum step/reprice", '<input type="number" min="0" step="any" data-composer-field="anchorMaxStepPerReprice" />')}
+                    ${field("Maximum step/reprice", '<input type="number" min="0" step="any" data-composer-field="anchorMaxStepPerReprice" />', "Quote units; used only when slide mode is enabled.")}
                     ${field("Volatility sensitivity", '<input type="number" min="0.1" max="2" step="any" data-composer-field="anchorVolatilitySensitivity" />')}
                     ${field("Maximum window (seconds)", '<input type="number" min="1" step="1" data-composer-field="anchorMaxRepriceWindowSeconds" />')}
                     ${field("Required minimum volume", '<input type="number" min="0" step="any" data-composer-field="anchorRequireMinimumVolume" />')}
-                    ${field("Follow-up retreat distance", '<input type="number" min="0" step="any" data-composer-field="anchorFollowUpRetreatDistance" />')}
+                    ${field("Follow-up retreat distance", '<input type="number" min="0" step="any" data-composer-field="anchorFollowUpRetreatDistance" />', "Fraction of reference price (0.0005 = 0.05%).")}
                     ${field("Follow-up retreat jitter", '<input type="number" min="0" max="1" step="any" data-composer-field="anchorFollowUpRetreatJitter" />')}
                   </div>
                   <div class="composer-checkbox-row wrap">
@@ -589,7 +599,7 @@ export class StrategyComposerView {
     if (state.review.mode === "single") {
       root.append(this.#singleReview(state.review));
     } else {
-      root.append(this.#spanReview(state.review.plan));
+      root.append(this.#spanReview(state.review));
     }
     if (state.outcome !== null) {
       root.append(this.#outcomeCard(state.outcome));
@@ -632,6 +642,14 @@ export class StrategyComposerView {
       ["Reveal", conditionSummary(request.reveal_condition)],
       ["Reveal pricing", request.reveal_pricing_policy ?? "configured_limit"],
       ["Sizing", request.sizing_strategy?.type ?? "fixed"],
+      [
+        "Target movement",
+        movementSummary(
+          request.target_movement ?? 0,
+          request.target_movement_type ?? "P",
+        ),
+      ],
+      ["Maximum replacements", String(request.max_order_replacements ?? 0)],
       ["Anchor", anchorSummary(request.anchor_repricing_policy)],
     ];
     for (const [label, value] of entries) {
@@ -646,8 +664,34 @@ export class StrategyComposerView {
     return wrapper;
   }
 
-  #spanReview(plan: StealthSpanPlan): HTMLElement {
+  #spanReview(
+    review: Extract<ReviewedComposerSubmission, { readonly mode: "span" }>,
+  ): HTMLElement {
+    const plan = review.plan;
+    const request = review.request;
     const wrapper = element("div", "composer-review-body");
+    const facts = element("div", "composer-review-facts");
+    const entries: readonly [string, string][] = [
+      ["Product", request.product_id],
+      ["Side", request.side],
+      [
+        "Target movement",
+        movementSummary(
+          request.target_movement ?? 0,
+          request.target_movement_type ?? "P",
+        ),
+      ],
+      ["Maximum replacements", String(request.max_order_replacements ?? 0)],
+      ["Anchor", anchorSummary(request.anchor_repricing_policy)],
+    ];
+    for (const [label, value] of entries) {
+      const item = element("div");
+      item.append(
+        element("span", undefined, label),
+        element("strong", undefined, value),
+      );
+      facts.append(item);
+    }
     const summary = element("div", "composer-plan-summary");
     summary.append(
       this.#summaryMetric("Orders", String(plan.requested_count)),
@@ -681,7 +725,7 @@ export class StrategyComposerView {
     }
     table.append(head, body);
     scroll.append(table);
-    wrapper.append(summary, scroll);
+    wrapper.append(facts, summary, scroll);
     return wrapper;
   }
 
@@ -696,8 +740,46 @@ export class StrategyComposerView {
     card.append(
       element("p", "panel-kicker", outcomeTitle(outcome)),
       element("strong", undefined, outcome.message),
-      element("p", undefined, outcomeGuidance(outcome)),
+      element("p", "composer-outcome-guidance", outcomeGuidance(outcome)),
     );
+    if (outcome.kind === "partial") {
+      const incomplete = outcome.result.span.orders.filter(
+        (order) => order.status === "failed" || order.status === "not_attempted",
+      );
+      if (incomplete.length > 0) {
+        const heading = element("strong", "composer-incomplete-heading", "Incomplete rungs");
+        const scroll = element("div", "table-scroll composer-outcome-table");
+        const table = element("table", "data-table");
+        const head = element("thead");
+        const headRow = element("tr");
+        for (const label of ["#", "Client ID", "Status", "Detail"]) {
+          headRow.append(element("th", undefined, label));
+        }
+        head.append(headRow);
+        const body = element("tbody");
+        for (const order of incomplete) {
+          const row = element("tr");
+          const identity = element("td", "mono-cell", shortId(order.client_order_id));
+          identity.title = order.client_order_id;
+          row.append(
+            element("td", undefined, String(order.index + 1)),
+            identity,
+            element("td", undefined, order.status.replaceAll("_", " ")),
+            element(
+              "td",
+              undefined,
+              order.status === "failed"
+                ? order.error ?? "Unknown creation failure"
+                : "Not attempted after an earlier rung failed.",
+            ),
+          );
+          body.append(row);
+        }
+        table.append(head, body);
+        scroll.append(table);
+        card.append(heading, scroll);
+      }
+    }
     return card;
   }
 

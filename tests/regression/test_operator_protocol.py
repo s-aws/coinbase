@@ -1460,21 +1460,11 @@ def test_operator_projection_uses_explicit_client_order_id_names():
     assert "parent_order_id" not in order
 
 
-def test_operator_pages_contain_only_the_versioned_wire_contract():
-    manager = (REPO_ROOT / "ui_stealth_orders_manager.html").read_text(
-        encoding="utf-8"
-    )
-    span = (REPO_ROOT / "ui_order_span_builder.html").read_text(
-        encoding="utf-8"
-    )
-    for page in (manager, span):
-        assert "jsonrpc: '2.0'" in page
-        assert "v1.session.bootstrap" in page
-        assert "data.type" not in page
-        assert "request_stealth_orders" not in page
-        assert "order_update" not in page
-        assert "stealth_order_update" not in page
-    assert "client_order_id: newRpcRequestId()" in manager
-    assert "defaultSpotProductId = catalog.default_spot_product_id" in manager
-    assert "ticker.source_product_id || ticker.product_id" in manager
-    assert "sendRpc(RPC_METHODS.CREATE_SPAN" in span
+def test_legacy_operator_pages_are_retired():
+    """The TypeScript console is the sole supported browser command client."""
+
+    for filename in (
+        "ui_stealth_orders_manager.html",
+        "ui_order_span_builder.html",
+    ):
+        assert not (REPO_ROOT / filename).exists()

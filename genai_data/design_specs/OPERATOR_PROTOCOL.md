@@ -5,8 +5,8 @@
 | Status | `IMPLEMENTED` |
 | Operator approval | Stage 1, Stage 2A, outbound bootstrap notification barrier, and Stage 7.2 clean command-contract break approved through 2026-11-29; product-routing projection amendment approved 2026-11-30 |
 | Checklist or objective | Normalize the operator transport and complete its bidirectional schema before TypeScript generation |
-| Last evidence review | 2026-11-30, product-routing projection amendment based on `27359689` |
-| Implementation | Stage 1 framing, Stage 2A bidirectional contracts and producer validation, response-first bootstrap notification gating/catch-up, Stage 7.1 truthful reads, Stage 7.2 typed mutations, and product-routing projection amendment implemented |
+| Last evidence review | 2026-12-01, Stage 6B unified-console consumer cutover; no wire change |
+| Implementation | Stage 1 framing, Stage 2A bidirectional contracts and producer validation, response-first bootstrap notification gating/catch-up, Stage 7.1 truthful reads, Stage 7.2 typed mutations, product-routing projection amendment, and sole-console consumer mapping implemented |
 
 ## Decision
 
@@ -31,7 +31,7 @@ supplied create `client_order_id` retain their own contracts.
 | Bounded operator state and fresh stealth/metrics reads | `operator_projection.py` |
 | Atomic originating, maintenance, and wind-down command guards | `ExecutionCore` and `RuntimeController` |
 | Lifecycle/persistence/exchange truth | Existing engine, manager, bridge, and persistence owners |
-| Browser correlation and presentation | Current retained pages; future unified console |
+| Browser correlation and presentation | Unified TypeScript console, the sole supported browser client |
 
 `operator_api` is transport-only. It must not acquire lifecycle, persistence,
 exchange, or admission behavior. `dashboard_server.py` must not dispatch by
@@ -101,9 +101,8 @@ identity, retryability, or retained-order evidence when available.
 The authoritative method and notification inventories are the enums and
 committed schema, checked against `dashboard_server._RPC_HANDLERS` by regression
 tests. Params, results, and notifications are ordinary closed schema maps
-intended as input to a future pinned generator; no TypeScript generator has
-been selected or proven compatible yet. The living human-readable table is in
-`API_REFERENCE.md`.
+consumed by the pinned deterministic TypeScript generator. The living
+human-readable table is in `API_REFERENCE.md`.
 
 The originating set remains exactly single create, span create, import,
 Rehide, manual reprice, and move-revealed. Stage 7.2 moves every other retained
@@ -180,14 +179,15 @@ In scope:
 
 - protocol enums, complete bidirectional JSON Schema, strict framing, explicit
   dispatch, and method-correlated producer validation;
-- both retained browser clients and deployment healthcheck;
+- the unified browser console and deployment healthcheck;
 - removal of ghost wire variants;
 - backup versioning, contract regression tests, docs, and graph evidence.
 
 Not in scope:
 
-- the TypeScript/Vite toolchain or unified console;
-- static asset serving;
+- implementation details of the TypeScript/Vite toolchain and console, which
+  are owned by `OPERATOR_CONSOLE.md`;
+- static asset serving, which is likewise implemented under the console spec;
 - operator authentication or remote exposure;
 - new order types or strategy-economic changes;
 - extraction of WebSocket session/fanout ownership from
@@ -214,8 +214,9 @@ its schemas, bootstrap ordering, or request/notification vocabulary.
 - Pending sockets receive no notifications; successful bootstrap sends its
   response before targeted catch-up and live fanout, while failure stays
   barred. Correlated runtime health reads remain available while pending.
-- Both retained pages bootstrap, correlate requests, use `client_order_id`, and
-  contain no legacy `data.type`/ghost branches.
+- The unified console bootstraps, correlates requests, uses `client_order_id`,
+  and contains no legacy `data.type`/ghost branches; the two standalone HTML
+  consumers are absent after Stage 6B.
 - Runtime deployment health uses `v1.runtime.status`.
 - Every mutation and lifecycle control routes through `ExecutionCore`; strategy
   maintenance is atomically restricted to `RUNNING`/`PAUSED`, while cancel and

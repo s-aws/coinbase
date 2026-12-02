@@ -168,7 +168,7 @@ WebSocket upgrades and owns no lifecycle, persistence, exchange, or admission
 behavior.
 
 ### `operator_console/`
-Unified TypeScript/Vite client through Stage 5B.
+Sole supported browser operator client, implemented through Stage 6B.
 `src/protocol/contracts.ts` derives request/result/notification types from the
 tracked generated declarations; `src/protocol/generated/operator-api.ts` is
 reproducibly compiled from `operator_api/schema.json`. `src/protocol/session.ts`
@@ -187,11 +187,12 @@ future target movement, future replacement ceiling, and price-condition edits;
 they use `client_order_id`, preserve root ownership, and remain available only
 in live `RUNNING` or `PAUSED` state. `strategy-backup.ts` and its view own
 read-only lossless-v2 active-root export plus frozen-document v2/v1/legacy
-import review, lossy-legacy warnings, bounded previews, and per-entry partial
+import review, lossy-document warnings, bounded previews, and per-entry partial
 outcomes. Import requires `RUNNING` admission and is never automatically
-replayed after a sent or unknown outcome. Runtime Resume, cleanup, lifecycle
-requeue, Pause, and shutdown remain outside the unified console; the two legacy
-HTML clients remain operational for supported workflows that have not migrated.
+replayed after a sent or unknown outcome. The console also owns independently
+reviewed runtime Resume, exact lifecycle-quarantine requeue, and guarded Clear
+All cleanup. Pause and shutdown remain outside the browser console. The former
+standalone HTML prototypes were retired after the Stage 6B parity cutover.
 
 ### `configuration.py`
 Passive configuration model and loader. Importing it performs no environment,

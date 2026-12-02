@@ -245,6 +245,7 @@ describe("strategy intervention controller", () => {
     const controller = new StrategyInterventionController(gateway);
     controller.updateContext(readyContext());
     controller.updateMoveDraft("newLimitPrice", "89950.25");
+    controller.updateMoveDraft("reason", "operator_reprice");
     controller.updateMoveDraft("notes", "Reduce distance to market");
     controller.review("move");
 
@@ -252,7 +253,7 @@ describe("strategy intervention controller", () => {
     expect(request).toEqual({
       client_order_id: "strategy-child",
       new_limit_price: 89_950.25,
-      reason: "manual_user_move",
+      reason: "operator_reprice",
       notes: "Reduce distance to market",
     });
     expect(Object.isFrozen(request)).toBe(true);
