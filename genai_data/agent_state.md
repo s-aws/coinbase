@@ -2,12 +2,11 @@
 
 ## Status
 
-- Workflow stage: `IMPLEMENTING` for the explicitly approved Stage 10.4
-  lifecycle wake-hint iteration.
-- Active objective: eliminate the confirmed production-default idle lifecycle
-  claim delay by notifying the existing dispatcher after a canonical outbox-
-  producing transaction commits, while retaining the unchanged one-second
-  durable poll as the recovery fallback.
+- Workflow stage: `COMPLETE` for the explicitly approved first Stage 10.4
+  lifecycle wake-hint iteration. Stage 10.5 is not activated.
+- Completed objective: the canonical persistence adapter now notifies the
+  existing dispatcher after an outbox-producing helper returns from commit,
+  while the unchanged one-second durable poll remains the recovery fallback.
 - Implementation approval: immediately after the Stage 10.3 confirmation
   closeout, the operator explicitly approved Stage 10.4 on 2026-12-02. The
   approved boundary includes one bounded coalescing in-process signal shared
@@ -17,23 +16,33 @@
   `stealth_lifecycle_idle_poll` before/after workload; focused unit/regression
   coverage; isolated-test-database smoke plus five-repetition evidence;
   documentation/graph reconciliation; complete validation; and task commits.
-- Safety boundary: a producer notification occurs only after its canonical
-  database helper returns from commit and only when its typed result proves an
-  outbox row was inserted. Notification failures are logged and suppressed so
-  committed state is never reported as rolled back. The signal is coalescing,
-  owns no queue, and changes neither the one-second fallback nor claim,
-  leasing, ordering, retry, quarantine, exact-requeue, restart, or bounded-stop
-  semantics.
+- Implementation: `main.py` composes one `StealthLifecycleWakeSignal` into the
+  canonical execution-persistence adapter and dispatcher. All seven runtime
+  adapter operations that can create lifecycle outbox work notify after their
+  existing helper returns and only when the typed result or successful
+  transition batch establishes new work. Notification failures are logged and
+  suppressed. The signal is coalescing, owns no queue, and changes neither the
+  one-second fallback nor claim, leasing, ordering, retry, quarantine, exact-
+  requeue, restart, or bounded-stop semantics.
+- Evidence: the one-repetition smoke passed at 1.327 ms append-to-claim p95.
+  The clean five-repetition baseline at `3a570745` passed all five workloads
+  with zero violations and report SHA-256
+  `80948ebb0459058a07e73282dc28dd134112b04bb3c09dad96ff8763aadbfd60`.
+  The identical already-idle workload reduced append-to-claim p95 from
+  1,010.755 ms to 1.380 ms (99.86%; 732.4x), retained the 1.0-second poll,
+  observed exactly one empty pre-append claim and one post-commit hint in every
+  repetition, made zero exchange calls, preserved exact projections and no
+  quarantine, and recorded zero p95 file-descriptor or thread growth. The
+  complete local suite passed 2,228 tests with 11 external tests deselected.
 - Explicit non-goals: no schema, SQL, protocol, UI, configuration, polling-
   interval, exchange, production-database, deployment, process-boundary,
   production-SLO, recurring-gate, `products.json`, Git-push, or unrelated
   optimization change. Runtime deployment/restart is not authorized by this
   isolated implementation and evidence boundary.
-- Acceptance target: the unchanged already-idle dispatcher workload must keep
-  exact append/claim/delivery/projection, no-quarantine, no-exchange, exact-
-  cleanup, bounded-stop, and resource gates; append-to-claim p95 must be at or
-  below 100 ms across at least five clean repetitions; and idle polling must
-  not be made more frequent.
+- Acceptance result: the required append-to-claim p95 ceiling was 100 ms; the
+  measured 1.380 ms result passes it without more frequent polling, and every
+  correctness, cleanup, offline, fallback, bounded-stop, and resource gate
+  passes. This is reference-host evidence, not a production SLO.
 
 - Workflow stage: `COMPLETE` for the separately approved Stage 10.3
   production-equivalent lifecycle confirmation gate. The task stops after
@@ -2132,12 +2141,12 @@ backpressure, or recovery.
    production default poll interval and one post-start committed event. Five
    clean repetitions attribute about 1.01 seconds to append-to-claim while the
    delivery transaction remains about 2 ms, with all correctness, cleanup,
-   offline, and resource gates passing. The wake hint is now reviewable but
-   remains unapproved; the evidence-review stop is active.
-7. `IMPLEMENTING` - Stage 10.4: the operator explicitly approved the first
-   measured iteration on 2026-12-02: one bounded post-commit lifecycle wake
-   hint with the durable poll retained, compared through the identical idle-
-   dispatcher workload and every existing correctness/resource gate.
+   offline, and resource gates passing. This supplied the target for the later
+   separately approved first Stage 10.4 iteration.
+7. `COMPLETE` - Stage 10.4 first iteration: one bounded post-commit lifecycle
+   wake hint retains the durable poll and reduces identical-workload append-to-
+   claim p95 from 1,010.755 ms to 1.380 ms, with every existing correctness,
+   fallback, cleanup, offline, and resource gate passing.
 8. `DEFERRED` - Stage 10.5: promote stable regression limits and reopen process
    extraction only if a measured Stage 9.4 trigger survives smaller in-process
    remedies.

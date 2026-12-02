@@ -149,6 +149,12 @@ durable projection, retry, quarantine, and exact-requeue owner for those rows.
   atomically. The owned dispatcher projects event, history, eligible snapshot,
   and latest-marker rows with the delivery acknowledgement in one idempotent
   transaction; retry or quarantine is isolated per logical order lane.
+  `main.py` composes one coalescing signal into the canonical persistence
+  adapter and that dispatcher. An outbox-producing adapter operation signals
+  only after its database helper returns from commit; signaling is best-effort
+  and cannot change the committed producer result. The signal is only a local
+  latency hint: the unchanged one-second durable poll remains authoritative
+  when a hint is absent or lost.
   Lifecycle history and eligible snapshots are non-cascading retained audit
   projections. Guarded cleanup removes terminal canonical stealth state only
   after delivery, while read-only audit derives archived logical ownership
@@ -1109,7 +1115,10 @@ in-process because worker liveness, readiness, exact-requeue wake-up,
 supervision, health aggregation, and multi-process database-lock behavior are
 not independent contracts today, and no measured load requires the extra
 deployment unit. A dedicated database connection is a smaller future response
-if serialized cursor contention is the first demonstrated problem.
+if serialized cursor contention is the first demonstrated problem. Stage 10.4
+confirmed that the measured idle-delivery delay was removable with one shared
+in-process post-commit wake hint while retaining the durable outbox poll; this
+strengthens the no-split decision rather than creating an extraction trigger.
 
 Public market data is not process-ready despite its component boundary: its
 ordered ticker worker synchronously calls strategy, continuity, anchor,

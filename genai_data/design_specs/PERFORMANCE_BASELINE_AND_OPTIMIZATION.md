@@ -3,19 +3,20 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Stage 10.1 plan, Stage 10.2A no-database harness, Stage 10.2B isolated-database harness, Stage 10.3 evidence analysis, and the Stage 10.3 lifecycle confirmation harness explicitly approved on 2026-12-02 |
+| Operator approval | Stage 10.1 plan, Stage 10.2A no-database harness, Stage 10.2B isolated-database harness, Stage 10.3 evidence analysis and lifecycle confirmation, and the first Stage 10.4 lifecycle wake-hint optimization explicitly approved on 2026-12-02 |
 | Checklist or objective | Post-modular-monolith Stage 10 |
-| Last evidence review | 2026-12-02 clean five-repetition lifecycle idle-poll confirmation at `51ac296e` |
-| Implementation | Stages 10.2A, 10.2B, Stage 10.3 analysis, and the Stage 10.3 confirmation gate complete; Stage 10.4 remains separately gated |
+| Last evidence review | 2026-12-02 clean five-repetition lifecycle wake-hint comparison at `3a570745` |
+| Implementation | Stages 10.2A, 10.2B, and 10.3 plus the first Stage 10.4 optimization iteration are complete; Stage 10.5 remains separately gated |
 
 > This accepted design records the objective that follows the completed
 > modular-monolith boundary checklist. Separate approval activated and
 > completed the Stage 10.2A no-database and Stage 10.2B isolated-test-database
 > harness boundaries plus the Stage 10.3 evidence analysis and confirmation
-> gate. The latest evidence confirms one reviewable idle-poll optimization
-> candidate; it does not authorize implementing it. Production instrumentation,
-> optimization, production-database mutation, live exchange work, and process
-> extraction remain unauthorized.
+> gate. Separate approval also activated and completed the first Stage 10.4
+> optimization: a bounded post-commit lifecycle wake hint with the unchanged
+> durable poll retained as fallback. Production instrumentation, production-
+> database mutation, live exchange work, recurring performance gates,
+> deployment, and process extraction remain separately gated.
 
 ## Problem
 
@@ -394,9 +395,9 @@ about whether the metric is a benchmark regression budget or a production
 SLI. The current evidence does not justify production-owned instrumentation or
 an operator-health protocol addition.
 
-#### Conditional first optimization candidate
+#### First optimization decision
 
-The smallest coherent candidate is a bounded in-process wake hint from the
+The smallest coherent optimization is a bounded in-process wake hint from the
 canonical post-commit lifecycle path to `StealthLifecycleDispatcher`, while
 retaining its one-second durable polling fallback. This would avoid lowering
 the poll interval and increasing idle database traffic; a lost hint would
@@ -437,18 +438,54 @@ Append-to-claim accounts for 99.8% of enqueue-to-delivery p95, so the default
 poll wait—not projection delivery—is the confirmed dominant mechanism in this
 steady-state case.
 
-This result confirms the wake-hint premise but not a production SLO, user-
+This result confirmed the wake-hint premise but not a production SLO, user-
 visible impact, production event-rate distribution, or process-split trigger.
-The candidate is now ready only for a separately reviewed Stage 10.4 plan and
-implementation decision. A future before/after iteration must use this exact
-workload and should require p95 append-to-claim at or below 100 ms, no increase
-in idle claim polling, durable fallback delivery when the hint is absent,
-bounded stop, and unchanged leasing, ordering, quarantine, and requeue
-behavior. No Stage 10.4 implementation follows from completing this gate.
+It supplied the separately reviewed Stage 10.4 acceptance target: use the exact
+same workload, require p95 append-to-claim at or below 100 ms, do not increase
+idle claim polling, retain durable fallback delivery when the hint is absent,
+and preserve bounded stop, leasing, ordering, quarantine, and requeue behavior.
+
+#### Stage 10.4 first optimization evidence
+
+Completed on 2026-12-02 under the separately approved implementation boundary.
+`main.py` now composes one coalescing `StealthLifecycleWakeSignal` into the
+canonical execution-persistence adapter and existing dispatcher. The adapter
+signals only after an outbox-producing helper has returned from its commit and
+only when the helper's typed result or successful transition batch establishes
+that new outbox work exists. This covers terminal-child creation, canonical
+stealth-state and execution-state commits, distinct placement blocks, and
+placement-attempt prepare, finalize, and accepted-recovery commits. A notifier
+failure is logged and suppressed, so it cannot turn committed producer truth
+into an apparent rollback. The signal owns no queue or durable truth; it merely
+wakes the existing claimant. The code-owned one-second poll remains unchanged
+and delivers when no hint is sent.
+
+The clean five-repetition report from `3a570745` used Python 3.14.8/Linux on
+the same four-CPU reference host, recorded `git_dirty=false`, passed all five
+database workloads with zero violations, and had SHA-256
+`80948ebb0459058a07e73282dc28dd134112b04bb3c09dad96ff8763aadbfd60`.
+The identical already-idle workload produced:
+
+| Metric | Stage 10.3 before p95 | Stage 10.4 after p95 | Change |
+|---|---:|---:|---:|
+| Append to claim | 1,010.755 ms | 1.380 ms | -99.86% (732.4x faster) |
+| Delivery transaction | 2.191 ms | 1.482 ms | descriptive only; delivery was not changed |
+
+The after report also recorded 1.232 ms append-to-claim p50, 1.380 ms maximum,
+and 4.321 ms creation-to-delivery p95. Every repetition observed exactly one
+empty pre-append claim, one post-commit wake hint, one measured append/claim/
+delivery, exact outbox/history/event-stream/snapshot rows, no quarantine, and
+zero exchange calls. All five workloads retained exact correctness and zero
+p95 file-descriptor or thread growth. The acceptance target is therefore met
+without a shorter poll interval or a parallel delivery path. These reference-
+host results still do not establish production-tail behavior, a production
+SLO, a user-visible impact estimate, or a process-split trigger.
 
 ### Stage 10.4 - Evidence-driven optimization iterations
 
-- Give every bottleneck its own reviewed plan and implementation approval.
+- The first reviewed iteration, post-commit lifecycle wake-up, is complete.
+- Give every additional bottleneck its own reviewed plan and implementation
+  approval.
 - Compare before/after results with the identical workload and reject any
   correctness, recovery, or resource regression.
 
@@ -487,14 +524,15 @@ Stage 10 is complete only when:
 
 ## Decisions After Baseline Evidence
 
-1. No measured surface yet justifies production-owned bounded counters; the
-   next evidence should remain harness-owned.
+1. No measured surface yet justifies production-owned bounded counters;
+   performance evidence remains harness-owned.
 2. A production instrumentation overhead budget remains deferred because no
    production instrumentation is proposed.
 3. No performance metric is ready for operator health. Production UI
    freshness, multi-client fanout, real Coinbase transport, lifecycle event
-   rates, and user-visible impact remain unknown; only the default lifecycle
-   polling mechanism is now attributable.
+   rates, and user-visible impact remain unknown. The reference-host lifecycle
+   polling mechanism is attributable and its first in-process remedy is
+   verified, but that is not a production SLI.
 
 ## Implementation Mapping
 
@@ -509,6 +547,10 @@ plus five-repetition baseline. The separately approved Stage 10.3 analysis
 completed on 2026-12-02 and found no optimization-ready bottleneck or process-
 split trigger. The later, separately approved confirmation harness added the
 production-default idle-poll case to the same database runner and confirmed the
-poll wait as one attributable, reviewable optimization candidate. All
-production runtime instrumentation and every optimization remain later,
-separately approved work.
+poll wait as one attributable, reviewable optimization candidate. The first
+separately approved Stage 10.4 iteration then composed a best-effort post-commit
+wake hint into the existing producer and dispatcher path and reduced the exact
+idle append-to-claim p95 from 1,010.755 ms to 1.380 ms without changing the
+durable poll or correctness contracts. Additional optimization, production
+instrumentation, recurring regression limits, deployment, and Stage 10.5
+remain separately reviewed work.

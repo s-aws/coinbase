@@ -502,8 +502,10 @@ lifecycle truth.
 - `business/stealth_lifecycle_delivery.py`: owned in-process outbox dispatcher.
   It probes storage at startup, leases ordered batches, delegates atomic
   projection/acknowledgement, isolates retry or quarantine to one logical
-  order lane, exposes detached health, and supports exact event requeue. It
-  contains no SQL and does not produce lifecycle transitions.
+  order lane, exposes detached health, and supports exact event requeue. One
+  composition-owned coalescing signal can wake its existing claim loop after a
+  producer commit; the code-owned one-second durable poll remains the fallback.
+  It contains no SQL and does not produce lifecycle transitions.
 - `database/execution_persistence.py`: concrete adapter for accepted execution
   identity, provisional observation merge/audit, exact fill commit, retry,
   quarantine, effect acknowledgement, and exact fill reads.
@@ -630,7 +632,11 @@ Hotpoint root/execution-identity transaction. Event-stream storage
 initialization retains its five existing helper calls and partial-failure
 behavior. Approved persistence ports extend this one adapter rather than
 introduce parallel implementations. Stage 9.2D adds lifecycle delivery
-delegation here; the adapter still adds no SQL or transaction scope.
+delegation here; the adapter still adds no SQL or transaction scope. Stage
+10.4 adds one optional consumer-owned wake capability: after an existing
+helper returns from a commit that created lifecycle outbox work, the adapter
+notifies the existing dispatcher. Notification is best-effort, coalescing, and
+suppressed on failure so it cannot change committed producer truth.
 
 ### `database/market_data_persistence.py`
 Concrete `market_tick` adapter composed by `main.py`. It owns lazy table/index

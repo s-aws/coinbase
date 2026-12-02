@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Stage 9.4 single-process retention and architecture closeout approved on 2026-11-30 |
+| Operator approval | Stage 9.4 single-process retention and architecture closeout approved on 2026-11-30; Stage 10.4 in-process lifecycle wake optimization approved on 2026-12-02 |
 | Checklist or objective | Modular-monolith checklist item 9, Stage 9.4 |
-| Last evidence review | 2026-11-30 `prod` at `fdded240` |
-| Implementation | Stage 9.4 documentation and repository-graph closeout complete; no runtime change |
+| Last evidence review | 2026-12-02 clean five-repetition Stage 10.4 comparison at `3a570745` |
+| Implementation | Stage 9.4 no-split closeout remains authoritative; Stage 10.4 removed measured idle lifecycle delay inside the existing process |
 
 ## Problem
 
@@ -132,6 +132,17 @@ be met cleanly inside the current process:
 
 Code organization, thread count, or the existence of a protocol alone is not a
 trigger.
+
+### Stage 10.4 confirmation of the no-split decision
+
+The first measured lifecycle bottleneck did not require extraction. An
+approved shared post-commit wake hint reduced identical-workload idle append-
+to-claim p95 from 1,010.755 ms to 1.380 ms while retaining the one-second
+durable poll, exact projection/recovery behavior, and zero thread/file-
+descriptor growth. The clean report at `3a570745` passed all five workloads
+with zero violations and zero exchange calls. This is the smaller in-process
+remedy required by the reassessment rule, not a production SLO or evidence for
+independent worker deployment.
 
 ## Required Contract Before Any Future Split
 

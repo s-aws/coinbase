@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Status | `IMPLEMENTED` |
-| Operator approval | Durable lifecycle direction, quarantine recovery, Stages 9.2A, 9.2B, 9.2D, 9.2C, and 9.3A implementation, plus the separate Stage 9.4 no-split decision approved on 2026-11-30 |
+| Operator approval | Durable lifecycle direction, quarantine recovery, Stages 9.2A, 9.2B, 9.2D, 9.2C, and 9.3A implementation, the Stage 9.4 no-split decision approved on 2026-11-30, and the Stage 10.4 post-commit wake optimization approved on 2026-12-02 |
 | Checklist or objective | Modular-monolith checklist item 9 |
-| Last evidence review | 2026-11-30 lifecycle producer, transaction, projection, reveal-history serialization/hydration, retention, deployment, test, documentation, and dependency review |
-| Completed implementation | Stages 9.2A placement recovery, 9.2B transition/outbox foundation, 9.2D delivery, 9.2C atomic producer cutover, and 9.3A cleanup-safe projection retention |
+| Last evidence review | 2026-12-02 clean five-repetition post-commit wake comparison with exact durable-fallback and projection checks |
+| Completed implementation | Stages 9.2A placement recovery, 9.2B transition/outbox foundation, 9.2D delivery, 9.2C atomic producer cutover, 9.3A cleanup-safe projection retention, and the Stage 10.4 in-process wake optimization |
 
 ## Problem
 
@@ -218,6 +218,11 @@ writers are removed in the same change so no transition has two producer paths.
   `FOR UPDATE SKIP LOCKED`. An earlier non-delivered row blocks later rows for
   the same logical `client_order_id`, including when the earlier row is
   quarantined. Other logical lanes may continue.
+- One composition-owned coalescing signal wakes that same dispatcher after a
+  canonical producer helper returns from a successful outbox-producing commit.
+  It owns no queue or truth, notification failure cannot change the committed
+  producer result, and the unchanged one-second durable poll remains the
+  recovery path for a lost or absent hint.
 - An expired lease is reclaimable. Each claim increments its attempt count.
   Projection failure rolls back every projection and acknowledgement, then
   releases the exact lease to bounded exponential retry or quarantine.
@@ -286,7 +291,20 @@ splitting remain separately gated. The separately approved Stage 9.4
 reassessment retains the current in-process dispatcher and names it only as the
 first future extraction candidate; see
 `PROCESS_BOUNDARY_REASSESSMENT.md`. That decision changes no producer,
-delivery, retention, or operator behavior.
+retention, or operator behavior. The later Stage 10.4 wake hint improves the
+retained in-process path and does not satisfy any process-extraction trigger.
+
+## Stage 10.4 Wake-Hint Evidence
+
+The clean five-repetition isolated-database report at `3a570745` retained the
+production-default one-second poll and reduced the identical already-idle
+append-to-claim p95 from 1,010.755 ms to 1.380 ms. Every repetition observed
+one empty pre-append claim and one post-commit hint, exact append/claim/delivery
+and projection counts, no quarantine, zero exchange calls, and zero net thread
+or file-descriptor growth. The report SHA-256 is
+`80948ebb0459058a07e73282dc28dd134112b04bb3c09dad96ff8763aadbfd60`.
+This proves the bounded reference-host remedy, not a production SLO or a new
+delivery authority.
 
 ## Acceptance Evidence
 
