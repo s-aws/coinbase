@@ -2,7 +2,7 @@
 
 ## Status
 
-- Workflow stage: `VALIDATING` for the separately approved Stage 10.3
+- Workflow stage: `COMPLETE` for the separately approved Stage 10.3
   production-equivalent lifecycle confirmation gate. The task stops after
   isolated-database evidence review and does not activate Stage 10.4.
 - Active objective: extend the existing isolated-database baseline with one
@@ -36,9 +36,26 @@
   Append-to-claim was 1,009.854 ms while the delivery transaction was 1.835 ms,
   confirming that the production-default idle wait rather than delivery work
   dominates this case. `./scripts/run_tests.sh` then passed 2,223 tests with 11
-  intentionally deselected in 20.50 seconds. Next: commit the validated harness,
-  capture five clean repetitions from that commit, reconcile evidence and the
-  repository graph, then stop before any wake implementation.
+  intentionally deselected in 20.50 seconds, and the validated harness was
+  committed as `51ac296e`.
+- Clean baseline evidence: five repetitions from a detached clean
+  `51ac296e` checkout passed all five database workloads with zero violations
+  and report SHA-256
+  `c9c6a54d8193a457af312d150909a73d1dc6df50a4ac232c4bd7ccf5d1c96295`.
+  Idle-poll append-to-claim p50/p95 was 1,009.341/1,010.755 ms, while delivery-
+  transaction p50/p95 was 1.958/2.191 ms; append-to-claim was 99.8% of
+  enqueue-to-delivery p95. Every repetition proved one empty pre-append claim,
+  one exact measured append/claim/delivery and projection set, no quarantine,
+  no exchange access, exact cleanup, and zero net RSS/thread/file-descriptor
+  growth. This confirms the mechanism and makes the wake hint reviewable, but
+  does not approve it or establish a production SLO.
+- Closeout validation: the smoke and clean five-repetition database reports
+  passed; the final `./scripts/run_tests.sh` passed 2,223 tests with 11
+  intentionally deselected in 20.57 seconds; diff and JSONL checks passed; and
+  the isolated clean-product repository graph passed with 441 files, 12,413
+  symbols, 1,772 indexed tests, 223 semantic records, zero mismatches, and zero
+  findings. The evidence-review stop is active before any Stage 10.4 plan or
+  implementation.
 
 - Workflow stage: `COMPLETE` for the explicitly approved Stage 10.3
   baseline analysis, bottleneck ranking, and provisional benchmark-budget
@@ -2077,11 +2094,13 @@ backpressure, or recovery.
    reference-host ceilings proposed, and one conditional first optimization
    recorded. The evidence does not yet attribute an optimization-ready
    bottleneck or justify a process split.
-6. `PENDING` - Stage 10.3 confirmation gate: before considering the conditional
-   lifecycle wake hint, measure an already-idle dispatcher using the production
-   default poll interval and one post-start committed event. This isolated-test-
-   database harness mutation requires separate approval and must stop again for
-   evidence review.
+6. `COMPLETE` - Stage 10.3 confirmation gate: the separately approved
+   isolated-database workload measured an already-idle dispatcher using the
+   production default poll interval and one post-start committed event. Five
+   clean repetitions attribute about 1.01 seconds to append-to-claim while the
+   delivery transaction remains about 2 ms, with all correctness, cleanup,
+   offline, and resource gates passing. The wake hint is now reviewable but
+   remains unapproved; the evidence-review stop is active.
 7. `DEFERRED` - Stage 10.4: optimize one measured bottleneck per reviewed and
    separately approved iteration, always comparing the identical workload.
 8. `DEFERRED` - Stage 10.5: promote stable regression limits and reopen process

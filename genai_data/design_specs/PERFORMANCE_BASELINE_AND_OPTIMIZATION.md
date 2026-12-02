@@ -3,16 +3,17 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Stage 10.1 plan, Stage 10.2A no-database harness, Stage 10.2B isolated-database harness, and Stage 10.3 evidence analysis explicitly approved on 2026-12-02 |
+| Operator approval | Stage 10.1 plan, Stage 10.2A no-database harness, Stage 10.2B isolated-database harness, Stage 10.3 evidence analysis, and the Stage 10.3 lifecycle confirmation harness explicitly approved on 2026-12-02 |
 | Checklist or objective | Post-modular-monolith Stage 10 |
-| Last evidence review | 2026-12-02 Stage 10.3 analysis of the clean no-database rerun at `a730a4da` and the Stage 10.2B isolated-database report |
-| Implementation | Stages 10.2A, 10.2B, and 10.3 complete; confirmation and optimization remain separately gated |
+| Last evidence review | 2026-12-02 clean five-repetition lifecycle idle-poll confirmation at `51ac296e` |
+| Implementation | Stages 10.2A, 10.2B, Stage 10.3 analysis, and the Stage 10.3 confirmation gate complete; Stage 10.4 remains separately gated |
 
 > This accepted design records the objective that follows the completed
 > modular-monolith boundary checklist. Separate approval activated and
 > completed the Stage 10.2A no-database and Stage 10.2B isolated-test-database
-> harness boundaries plus the Stage 10.3 evidence analysis. The evidence does
-> not yet justify a runtime optimization. Production instrumentation,
+> harness boundaries plus the Stage 10.3 evidence analysis and confirmation
+> gate. The latest evidence confirms one reviewable idle-poll optimization
+> candidate; it does not authorize implementing it. Production instrumentation,
 > optimization, production-database mutation, live exchange work, and process
 > extraction remain unauthorized.
 
@@ -403,16 +404,47 @@ still converge through the durable outbox. It must not run before commit,
 bypass leasing/order, make delivery success part of the producer transaction,
 or weaken restart recovery.
 
-That candidate is **not ready for Stage 10.4 approval**. First, the existing
-isolated-database harness must gain one production-equivalent steady-state case:
-start an idle dispatcher with the default poll interval, commit one lifecycle
-event, and measure append-to-claim and append-to-delivery before and after the
-same wake mechanism. Acceptance for the future optimization would require an
-identical workload, p95 append-to-claim at or below 100 ms, no increase in idle
-claim polling, durable fallback delivery when the hint is absent, bounded stop,
-and unchanged ordering/quarantine/requeue behavior. This confirmation harness,
-its isolated test-database mutation, and any later runtime optimization each
-require separate approval.
+#### Production-default idle-poll confirmation
+
+Completed on 2026-12-02 under the separately approved isolated-test-database
+boundary. The existing runner now includes one
+`stealth_lifecycle_idle_poll` workload. Fixture setup and warm-up remain outside
+the measured event interval. The workload starts the real dispatcher without a
+`poll_seconds` override, waits for one completed empty claim and health cycle,
+then commits exactly one measured lifecycle event through the canonical
+persistence path. It does not add a runtime wake mechanism.
+
+The clean five-repetition report from `51ac296e` used Python 3.14.8/Linux on
+the four-CPU reference host, recorded `git_dirty=false`, passed all five
+database workloads with zero violations, and had SHA-256
+`c9c6a54d8193a457af312d150909a73d1dc6df50a4ac232c4bd7ccf5d1c96295`.
+The confirmation workload produced:
+
+| Metric | p50 | p95 |
+|---|---:|---:|
+| Append transaction | 1.157 ms | 1.463 ms |
+| Append to claim | 1,009.341 ms | 1,010.755 ms |
+| Claim transaction | 10.913 ms | 11.881 ms |
+| Delivery transaction | 1.958 ms | 2.191 ms |
+| Enqueue to delivery | 1,011.309 ms | 1,012.955 ms |
+| Workload wall time | 1,017.323 ms | 1,018.357 ms |
+
+Every repetition observed exactly one empty pre-append claim, then exactly one
+measured append, claim, delivery, outbox row, lifecycle-history row,
+event-stream row, and snapshot with no quarantine or exchange access. Cleanup
+was exact, and maximum net RSS, thread, and file-descriptor growth were zero.
+Append-to-claim accounts for 99.8% of enqueue-to-delivery p95, so the default
+poll wait—not projection delivery—is the confirmed dominant mechanism in this
+steady-state case.
+
+This result confirms the wake-hint premise but not a production SLO, user-
+visible impact, production event-rate distribution, or process-split trigger.
+The candidate is now ready only for a separately reviewed Stage 10.4 plan and
+implementation decision. A future before/after iteration must use this exact
+workload and should require p95 append-to-claim at or below 100 ms, no increase
+in idle claim polling, durable fallback delivery when the hint is absent,
+bounded stop, and unchanged leasing, ordering, quarantine, and requeue
+behavior. No Stage 10.4 implementation follows from completing this gate.
 
 ### Stage 10.4 - Evidence-driven optimization iterations
 
@@ -460,8 +492,9 @@ Stage 10 is complete only when:
 2. A production instrumentation overhead budget remains deferred because no
    production instrumentation is proposed.
 3. No performance metric is ready for operator health. Production UI
-   freshness, multi-client fanout, real Coinbase transport, and production-
-   default lifecycle claim latency remain unknown.
+   freshness, multi-client fanout, real Coinbase transport, lifecycle event
+   rates, and user-visible impact remain unknown; only the default lifecycle
+   polling mechanism is now attributable.
 
 ## Implementation Mapping
 
@@ -474,6 +507,8 @@ extracted its existing private-dispatch quiescence wait so benchmark and stress
 commands retain a single behavior path. Both stages produced a passing smoke
 plus five-repetition baseline. The separately approved Stage 10.3 analysis
 completed on 2026-12-02 and found no optimization-ready bottleneck or process-
-split trigger. A production-equivalent lifecycle confirmation harness, all
-production runtime instrumentation, and every optimization remain later,
+split trigger. The later, separately approved confirmation harness added the
+production-default idle-poll case to the same database runner and confirmed the
+poll wait as one attributable, reviewable optimization candidate. All
+production runtime instrumentation and every optimization remain later,
 separately approved work.
