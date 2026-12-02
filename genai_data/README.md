@@ -10,7 +10,7 @@ This repo evolves quickly. Use these files for intended design and navigation,
 then verify behavioral claims against the current code, schema, configuration,
 and tests.
 
-The living references were reconciled with the `prod` checkout on 2026-12-01.
+The living references were reconciled with the `prod` checkout on 2026-12-02.
 The checkout retains current references only.
 
 ## Read Order
@@ -112,6 +112,12 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
 - `scripts/validate_release.sh` - clean-worktree full-suite, graph, and diff
   gate, including the canonical locked frontend validation/build, with no
   live/runtime mutation.
+- `scripts/run_performance_baseline.sh` and
+  `scripts/run_performance_database_baseline.sh` - exchange-free Stage 10
+  evidence entry points for the no-database and isolated-test-database
+  attributable workloads. Their baseline profiles require at least five
+  repetitions and produce `performance-baseline/v1`; neither is an SLO or a
+  recurring speed gate.
 - `scripts/bootstrap_node_toolchain.sh` - setup-owned, checksum-pinned Linux
   Node/npm provisioning into the ignored project-local toolchain, with a
   verified user-owned `libatomic` fallback for minimal Rocky hosts.

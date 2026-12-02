@@ -51,11 +51,13 @@ pytest. Override an isolated test target only with `COINBASE_TEST_DB_*`.
 Set `COINBASE_TEST_DB_AUTOSTART=0` only when another process manages that test
 server.
 
-Three exchange-free Linux resource checks are available outside the required
+Five exchange-free Linux resource checks are available outside the required
 gate: `./scripts/run_performance_baseline.sh --profile smoke` exercises the
 attributable public-ticker, keyed-dispatch, fake REST-admission, and operator-
-publication workloads; `./scripts/run_cancel_stress.sh` exercises dashboard
-publication alone;
+publication workloads; `./scripts/run_performance_database_baseline.sh
+--profile smoke` exercises shared-cursor, lifecycle-delivery, private durable-
+quiescence, and restart-recovery workloads on isolated PostgreSQL;
+`./scripts/run_cancel_stress.sh` exercises dashboard publication alone;
 `./scripts/run_cancel_pipeline_stress.sh` traverses authenticated user-event
 reduction, the engine worker pool, the isolated database, and the dashboard;
 `./scripts/run_user_recovery_stress.sh` exercises private-feed generation
@@ -80,13 +82,30 @@ harness has no host-sensitive speed threshold and is not part of the recurring
 test gate; compare measurements only between equivalent workloads and inspect
 correctness before ranking bottlenecks.
 
+The separately approved Stage 10.2B baseline uses the same report schema and
+repetition floor while deliberately mutating only the loopback test database:
+
+```bash
+./scripts/run_performance_database_baseline.sh --profile smoke
+./scripts/run_performance_database_baseline.sh \
+    --profile baseline \
+    --output /tmp/coinbase-performance-database-baseline.json
+```
+
+Its launcher starts the existing isolated database and inherits the production-
+port refusal and exchange-free guards. Setup, schema initialization, warm-up,
+and exact UUID cleanup stay outside the measured interval. A run is invalid if
+durable row counts differ, lifecycle projections are incomplete, queues or
+runtime claims remain, recovery fails to converge, or cleanup leaves generated
+rows. The resulting host snapshot is not an SLO or optimization decision.
+
 ## Inventory
 
 | Directory | Test files | Purpose |
 | --- | ---: | --- |
-| `unit/` | 45 | Component logic, concurrency primitives, graph contracts |
+| `unit/` | 46 | Component logic, concurrency primitives, graph contracts |
 | `integration/` | 7 | Cross-module workflows and bridge wiring |
-| `regression/` | 88 | Lifecycle, persistence, deployment, architecture, UI, ID, performance, and race boundaries |
+| `regression/` | 89 | Lifecycle, persistence, deployment, architecture, UI, ID, performance, and race boundaries |
 | `e2e/` | 2 | In-process trading/user-message workflows |
 | `external/` | 1 | Opt-in Coinbase contracts and network smoke |
 | `tests/` root | 2 | Exception and lot-tracking integration checks |

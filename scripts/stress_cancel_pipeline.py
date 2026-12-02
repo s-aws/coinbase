@@ -289,6 +289,16 @@ async def _wait_for_engine_quiescence(
     operator_transport: dashboard_server.OperatorWebSocketTransport,
     timeout_seconds: float,
 ) -> None:
+    await _wait_for_dispatch_quiescence(engine, timeout_seconds)
+    await _wait_for_publisher(operator_transport, timeout_seconds)
+
+
+async def _wait_for_dispatch_quiescence(
+    engine: OrderEngine,
+    timeout_seconds: float,
+) -> None:
+    """Wait until private-order dispatch and its durable work are complete."""
+
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
     while True:
@@ -304,7 +314,6 @@ async def _wait_for_engine_quiescence(
         if loop.time() >= deadline:
             raise TimeoutError("order pipeline did not quiesce")
         await asyncio.sleep(0.005)
-    await _wait_for_publisher(operator_transport, timeout_seconds)
 
 
 async def _run_batch(

@@ -74,7 +74,7 @@ an explicit user request.
 | [test_order_processing.py](integration/test_order_processing.py) | 13 | Integration tests for complete order processing workflows. |
 | [test_stealth_order_workflow.py](integration/test_stealth_order_workflow.py) | 6 | Integration tests for stealth order workflows. |
 
-## tests/regression (88 files)
+## tests/regression (89 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -131,6 +131,7 @@ an explicit user request.
 | [test_parent_child_strategy_authority.py](regression/test_parent_child_strategy_authority.py) | 7 | Root-owned strategy definitions remain distinct from child execution ownership. |
 | [test_parent_row_before_ws_delta.py](regression/test_parent_row_before_ws_delta.py) | 6 | Regression: order_parent row must exist BEFORE _process_ws_order_delta. |
 | [test_performance_baseline.py](regression/test_performance_baseline.py) | 7 | Versioned exchange-free performance reporting, attributable workload correctness, measurement-window isolation, and baseline repetition-floor contracts. |
+| [test_performance_database_baseline.py](regression/test_performance_database_baseline.py) | 4 | Isolated-database shared-cursor, lifecycle-delivery, private durable-quiescence, restart-recovery, cleanup, and safety contracts. |
 | [test_per_side_mandatory_fee.py](regression/test_per_side_mandatory_fee.py) | 7 | Regression: Coinbase Derivatives per-side mandatory fee schedule. |
 | [test_place_limit_order_returns_dict.py](regression/test_place_limit_order_returns_dict.py) | 7 | Regression: CoinbaseClient.place_limit_order must return the SDK's |
 | [test_placement_response_truth.py](regression/test_placement_response_truth.py) | 2 | Regression guards for false-positive REST placement success. |

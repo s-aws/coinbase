@@ -2,9 +2,78 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for Stage 10.2B, the isolated-test-database and
+  recovery performance baseline. The required evidence-review stop is active
+  before Stage 10.3 analysis or any optimization.
+- Active objective: extend the Stage 10 baseline with attributable shared-
+  cursor contention, lifecycle backlog/delivery, private event-to-durable
+  quiescence, and restart/recovery measurements while preserving every
+  existing correctness, ordering, durability, and recovery owner.
+- Implementation approval: after the Stage 10.2A evidence stop and focused
+  Stage 10.2B plan, the operator explicitly approved Stage 10.2B
+  implementation on 2026-12-02. The approved boundary includes one
+  `performance-baseline/v1` isolated-database runner and launcher under
+  `scripts/`; reuse/refactoring of the existing cancellation-pipeline and
+  user-recovery harness paths where required to avoid duplicate behavior;
+  controlled test-database mutation and workload-owned UUID cleanup; complete
+  regression coverage, documentation, graph reconciliation, smoke plus at
+  least five baseline repetitions, validation, and the task-ending commit.
+- Approved safety boundary: use only the existing loopback test-database
+  contract and production-port refusal; make exchange clients impossible;
+  exclude fixture/schema setup, warm-up, and teardown from measured
+  wall/CPU/throughput windows; fail the report on incomplete durable rows,
+  undrained queues, lost ordering/recovery evidence, resource leaks, or cleanup
+  residue. Existing owners retain their locks and transaction boundaries;
+  harness timing must not widen either.
+- Explicit non-goals: no production database or credential access, live
+  Coinbase work, Resume, placement, cancellation, runtime restart, production
+  instrumentation, runtime/schema/protocol/UI/configuration/deployment change,
+  performance SLO, bottleneck ranking, optimization, process extraction,
+  manual row repair, reset, `products.json` edit/stage, Git push, or Stage
+  10.3 work.
+- Known risk and control: database and recovery timings are host-sensitive and
+  may vary with the local PostgreSQL cache. Stage 10.2B records bounded raw
+  attribution and correctness evidence only; it does not convert one host
+  snapshot into an SLO or optimization conclusion. The pre-existing
+  `products.json` modification also makes an in-place graph check differ, so
+  final graph evidence must be verified against an isolated clean-product
+  checkout without modifying the operator-owned file.
+- Implementation evidence: `scripts/performance_database_baseline.py` and its
+  pinned Python 3.14 launcher add one shared-report-contract runner for actual
+  shared-cursor contention, canonical lifecycle commit and dispatcher
+  delivery, the existing private cancellation pipeline through durable
+  quiescence, and the existing restart/recovery scenario. The latter two were
+  factored into shared fixtures rather than duplicated paths. Regression
+  contracts enforce exact persistence, ordering, cleanup, offline execution,
+  production-port refusal, at least five baseline repetitions, and launcher/
+  output equivalence.
+- Measurement evidence: the smoke profile passed, followed by five baseline
+  repetitions on Python 3.14.8/Linux with report schema
+  `performance-baseline/v1` and zero violations. Shared-cursor lock-wait
+  p50/p95 was 3.787/8.416 ms and transaction-hold p50/p95 was 1.186/1.296 ms;
+  lifecycle creation-to-delivery p50/p95 was 53.358/67.092 ms; 25-order
+  private-event batches reached durable quiescence at p50/p95
+  102.490/108.342 ms; and restart snapshot recovery p50/p95 was
+  95.279/102.009 ms. All generated rows were exact, queues and claims drained,
+  restart continuity held, cleanup removed only generated UUID rows, exchange
+  calls were zero, and maximum net thread/file-descriptor growth was zero.
+- Closeout validation: changed Python compilation, Bash syntax, focused smoke,
+  the backward-compatible recovery launcher, strict baseline report/output
+  comparison, and diff checking pass. The complete local non-external gate
+  passes 2,223 tests with 11 external tests deselected. Repository-graph
+  build/check also passes in an isolated clean-product checkout with 441
+  files, 12,400 symbols, 1,772 indexed tests, 223 semantic records, and zero
+  findings or mismatches. This durable completion record is included in the
+  task-ending closeout commit.
+- Next three actions: preserve this evidence-review stop; obtain separate
+  approval for Stage 10.3 analysis if bottleneck ranking and SLO proposals are
+  desired; only after that analysis, separately plan and approve one measured
+  optimization. No runtime optimization follows implicitly.
+
 - Workflow stage: `COMPLETE` for Stage 10.2A, the no-database attributable
-  performance baseline harness. The required evidence-review stop is active;
-  Stage 10.2B, Stage 10.3 analysis, and optimization remain unauthorized.
+  performance baseline harness. Stage 10.2B was subsequently completed under
+  separate approval as recorded above; Stage 10.3 analysis and optimization
+  remain unauthorized.
 - Active objective: finish the original consistency-and-speed objective by
   establishing a reproducible component-level baseline, ranking measured
   bottlenecks, and optimizing one reviewed bottleneck at a time without
@@ -26,9 +95,10 @@
   than fixed speed thresholds. Reports must include commit/dirty/platform/CPU,
   workload parameters, warm-up/repetition/sample counts, deterministic
   nearest-rank percentiles, resource evidence, and correctness assertions.
-  Fake transports and injected sinks must make exchange and database access
-  impossible, timing collection must remain bounded, and the implementation
-  must stop for evidence review before Stage 10.2B or any optimization.
+  Fake transports and injected sinks make exchange and database access
+  impossible, timing collection remains bounded, and this stage stopped for
+  separate review before the subsequently approved Stage 10.2B work recorded
+  above. Optimization remains separately gated.
 - Verified motivation: modular-monolith checklist items 1 through 9 are
   complete, but their completion proves structural ownership and consistency,
   not speed. No current accepted artifact records comparable before/after
@@ -36,14 +106,16 @@
   performance SLOs. Stage 9.4 explicitly requires measured contention,
   backlog, resource, availability, trust-zone, scaling, or release-cadence
   evidence before process extraction.
-- Investigation evidence: the repository already has exchange-free
+- Investigation evidence: the repository already had exchange-free
   cancellation-pipeline, cancellation-publication, and private-feed recovery
   stress harnesses with whole-run wall/CPU/memory/resource bounds. Current
   public-feed and private-feed health expose bounded queue/counter state;
-  lifecycle health exposes durable backlog age/count; however, queue wait
-  versus service time, lock wait/hold time, database transaction duration,
-  lifecycle delivery latency, REST read-admission delay, operator fanout cost,
-  and percentile distributions are not attributable today.
+  lifecycle health exposes durable backlog age/count. At investigation time,
+  queue wait versus service time, lock wait/hold time, database transaction
+  duration, lifecycle delivery latency, REST read-admission delay, operator
+  fanout cost, and percentile distributions were not attributable; the
+  completed Stage 10.2A/10.2B harnesses now provide bounded attribution for
+  the approved workloads without changing production owners.
 - Candidate boundary, not conclusion: the broad ticker critical section, the
   shared PostgreSQL cursor/transaction lock, lifecycle delivery, and serialized
   REST read admission are measurement candidates. None is yet proven to be the
@@ -51,15 +123,16 @@
 - Current design authority: the `ACCEPTED`
   `design_specs/PERFORMANCE_BASELINE_AND_OPTIMIZATION.md` records the Stage 10
   objective, invariants, staged plan, acceptance criteria, and open decisions.
-  The separately recorded operator approval activates only its Stage 10.2A
-  no-database implementation boundary.
+  Separately recorded operator approvals activated and completed its Stage
+  10.2A no-database and Stage 10.2B isolated-test-database boundaries only.
 - Implementation conclusion: the harness-first boundary leaves production
   owners untouched. Stage 10.2A adds one versioned JSON report contract plus
   no-database public-ticker, keyed-dispatch, fake-REST-admission, and existing
-  operator-publication workloads. Stage 10.2B should separately extend the
+  operator-publication workloads. Stage 10.2B separately extended the
   isolated-test-database cancellation/recovery foundation for cursor,
-  lifecycle, durable-quiescence, and restart attribution. Fixed speed SLOs and
-  production metrics wait for separately approved evidence analysis.
+  lifecycle, durable-quiescence, and restart attribution. Fixed speed SLOs,
+  bottleneck ranking, production metrics, and optimization wait for separately
+  approved Stage 10.3 evidence analysis.
 - Stage 10.2A implementation evidence: `scripts/performance_reporting.py`
   provides bounded nearest-rank percentile/resource reporting and strict JSON;
   `scripts/performance_baseline.py` runs deterministic public-ticker,
@@ -97,11 +170,10 @@
   implementation evidence. The complete local non-external gate passes 2,211
   tests with 11 external tests deselected, and graph build/check passes with
   zero findings or mismatches.
-- Next three actions: stop at the evidence-review boundary; review the
-  no-database evidence to choose between separately approved Stage 10.2B
-  isolated-test-database measurement and Stage 10.3 ranking/SLO analysis; then
-  obtain separate approval for the selected stage. No runtime optimization
-  follows implicitly.
+- Historical next step: Stage 10.2B isolated-test-database measurement was
+  separately approved and completed as recorded above. The current boundary
+  remains stopped before Stage 10.3 ranking/SLO analysis, which still requires
+  separate approval. No runtime optimization follows implicitly.
 
 - Workflow stage: `COMPLETE` for the narrow terminal, externally created,
   base-sized market-order exact-reconciliation boundary. After approving the
@@ -1898,8 +1970,13 @@ backpressure, or recovery.
    reconciliation, smoke calibration, and five-repetition baseline on
    2026-12-02. Production owners remain unchanged; the evidence-review stop is
    active.
-4. `PENDING` - Stage 10.2B: after separately approving isolated test-database
-   mutation, add cursor, lifecycle, durable-quiescence, and restart workloads.
+4. `COMPLETE` - Stage 10.2B: the operator separately approved isolated test-
+   database mutation, and the implementation delivered shared-cursor,
+   lifecycle, durable-quiescence, and restart/recovery workloads through the
+   existing behavior paths. Smoke plus five-repetition baseline, exact UUID
+   cleanup, regression coverage, full validation, documentation, and graph
+   reconciliation completed on 2026-12-02. Production and live-exchange paths
+   remained untouched; the evidence-review stop is active before Stage 10.3.
 5. `PENDING` - Stage 10.3: capture the baseline, quantify variance, rank
    measured bottlenecks, and propose SLOs plus the first optimization.
 6. `DEFERRED` - Stage 10.4: optimize one measured bottleneck per reviewed and

@@ -3,16 +3,17 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Stage 10.1 measurement plan and Stage 10.2A harness-only implementation explicitly approved on 2026-12-02 |
+| Operator approval | Stage 10.1 plan, Stage 10.2A no-database harness, and Stage 10.2B isolated-database harness explicitly approved on 2026-12-02 |
 | Checklist or objective | Post-modular-monolith Stage 10 |
-| Last evidence review | 2026-12-02 Stage 10.2A baseline from `prod` at `5b8cc8ec` plus the task worktree |
-| Implementation | Stage 10.2A complete; evidence-review stop active |
+| Last evidence review | 2026-12-02 Stage 10.2B baseline from `prod` at `3285e3d1` plus the task worktree |
+| Implementation | Stages 10.2A and 10.2B complete; evidence-review stop active before Stage 10.3 |
 
 > This accepted design records the objective that follows the completed
 > modular-monolith boundary checklist. Separate approval activated and
-> completed only the Stage 10.2A harness boundary; runtime instrumentation,
-> optimization, database mutation, live exchange work, and process extraction
-> remain unauthorized.
+> completed the Stage 10.2A no-database and Stage 10.2B isolated-test-database
+> harness boundaries. Runtime instrumentation, optimization, production-
+> database mutation, live exchange work, and process extraction remain
+> unauthorized.
 
 ## Problem
 
@@ -51,6 +52,12 @@ optimization.
   now implement the Stage 10.2A bounded report contract and the four approved
   no-database, no-exchange workloads. Their regression contract is
   [`tests/regression/test_performance_baseline.py`](../../tests/regression/test_performance_baseline.py).
+- [`scripts/performance_database_baseline.py`](../../scripts/performance_database_baseline.py)
+  and [`scripts/run_performance_database_baseline.sh`](../../scripts/run_performance_database_baseline.sh)
+  now extend that same report contract through the canonical shared cursor,
+  lifecycle dispatcher, private cancellation pipeline, and restart/recovery
+  fixture. Their regression contract is
+  [`tests/regression/test_performance_database_baseline.py`](../../tests/regression/test_performance_database_baseline.py).
 - [`business/public_market_data.py::PublicMarketDataComponent._process_ticker_event`](../../business/public_market_data.py)
   retains the ingress monotonic timestamp, then holds `ticker_lock` across
   strategy publication, projection, telemetry submission, metrics, volume
@@ -286,6 +293,21 @@ or optimization approval.
 - Continue to make no production instrumentation, schema, protocol, or
   deployment change.
 
+Completed on 2026-12-02 within the separately approved isolated-test-database
+surface. The smoke profile passed before the default baseline ran five
+repetitions. The `performance-baseline/v1` report recorded zero violations;
+all generated lifecycle projections and private-event durable rows were exact,
+all queues/claims/locks drained, stale generations were fenced, restart state
+rehydrated, no exchange client was constructed, and every repetition removed
+only its generated UUID rows. On the recorded Python 3.14.8/Linux host, shared-
+cursor lock-wait p50/p95 was 3.787/8.416 ms while transaction-hold p50/p95 was
+1.186/1.296 ms; lifecycle creation-to-delivery p50/p95 was 53.358/67.092 ms;
+25-order private-event batches reached durable quiescence at p50/p95
+102.490/108.342 ms; and restart snapshot recovery p50/p95 was
+95.279/102.009 ms. Maximum net thread and file-descriptor growth were zero.
+These values are an attributable host snapshot, not an SLO, bottleneck ranking,
+or optimization approval. Stage 10.3 remains a separate evidence-review step.
+
 ### Stage 10.3 - Baseline report and bottleneck ranking
 
 - Record reproducible measurements, variance, correctness evidence, and host
@@ -346,9 +368,11 @@ Stage 10 is complete only when:
 
 Stage 10.0 documentation and read-only investigation are complete, the Stage
 10.1 measurement plan is accepted, and the separately approved Stage 10.2A
-implementation completed on 2026-12-02. Stage 10.2A changed harness, test,
-documentation, and graph artifacts only and produced a passing smoke plus
-five-repetition baseline. Stage 10.2B additionally permits isolated
-test-database work and remains independently gated. Stage 10.3 measurement
-analysis and all production runtime instrumentation or optimization are later,
-separately approved work.
+and Stage 10.2B implementations completed on 2026-12-02. Both stages changed
+harness, test, documentation, and graph artifacts only; Stage 10.2B also
+refactored the existing recovery stress scenario into one shared fixture and
+extracted its existing private-dispatch quiescence wait so benchmark and stress
+commands retain a single behavior path. Both stages produced a passing smoke
+plus five-repetition baseline. Stage 10.3 measurement analysis and all
+production runtime instrumentation or optimization are later, separately
+approved work.

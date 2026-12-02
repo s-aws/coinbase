@@ -49,6 +49,10 @@
       "reason": "unknown_or_binary_type"
     },
     {
+      "path": "scripts/run_performance_database_baseline.sh",
+      "reason": "unknown_or_binary_type"
+    },
+    {
       "path": "scripts/run_tests.sh",
       "reason": "unknown_or_binary_type"
     },
@@ -78,14 +82,14 @@
     }
   ],
   "counts": {
-    "commits": 2201,
-    "edges": 45562,
-    "files": 438,
+    "commits": 2202,
+    "edges": 46064,
+    "files": 441,
     "git_refs": 12,
-    "path_history": 1645,
+    "path_history": 1649,
     "semantic_records": 223,
-    "symbols": 12341,
-    "tests": 1768
+    "symbols": 12400,
+    "tests": 1772
   },
   "dangling_edge_ids": [],
   "duplicate_conflicts": {
@@ -100,27 +104,27 @@
   "explicit_exclusions": [],
   "fatal_errors": [],
   "index_hashes": {
-    "edges.jsonl": "55dcac5c138a11d25588e7dd060fbb073ce6e7bed4d07e5eb07dfbca5a30b081",
-    "files.jsonl": "957631c72282f282566e0dc6f4f2b24a480fc0c53708944fb622204df24a336b",
-    "git_commits.jsonl": "7b9d4e64b9c66cd6d80284819618f90aa6e248019b3a8c306c9d52450cfdd4f3",
-    "git_refs.jsonl": "20c61a5b63e7046ee09bf12a57e0ba1669dd1561408882aaa1f7ec5b7b3ad8bc",
-    "path_history.jsonl": "293c474dbc832dd69de8497d181e421627d07e3f06a7c0100d217de0b05ef20b",
-    "symbols.jsonl": "8f569e86931c7e8dd188d083de05aa7d1eef8417b35fdab1eb5c2816b0e0a6e4",
-    "tests.jsonl": "4b3e128c280567fcf490f439680744c450fd31b9acdd3336f05847009143e6e9"
+    "edges.jsonl": "c4c0b916a522bfb2dd84b54016a2fa5d39733bf1e389816b7255fab9c636c63b",
+    "files.jsonl": "0fcec5054d0e13218577ba4186da49c8af3f96f6dd0de2381e9b84cc140eb8aa",
+    "git_commits.jsonl": "65bbfd9f40e2d4bb151a1684f9448482e44ca3cf150eeb95aebda490f82d8619",
+    "git_refs.jsonl": "b4e78a6449bf24166abecf1424ce3fac843f8994fd1e973e95cf0d948254c15a",
+    "path_history.jsonl": "cbb9a326cb0bd1d0093e318cc2682afa6e8a3815efff0e678fec5fc615cd0bd0",
+    "symbols.jsonl": "ba41afdea31320abc122bb2871dc45623a8d2aa8419b938a3dfa41ee86576bef",
+    "tests.jsonl": "c3b57ffe27d007c3d180d8cb94a7cd2deceaaa0cfe0fddb99539941aa798658c"
   },
   "index_invariant_errors": [],
   "parse_findings": [],
   "redaction_errors": [],
-  "represented_path_count": 438,
+  "represented_path_count": 441,
   "schema_validation": {
     "error_count": 0,
-    "record_count": 64190,
+    "record_count": 64763,
     "validator": "built_in_json_schema_subset"
   },
   "semantic_reference_errors": [],
   "sensitive_output_findings": [],
   "source_edge_ids_missing": [],
-  "source_tree_digest": "3f23757179ec51d327eade24b8cb4105a6ce4aec49153069c3e555095b3b7e8f",
+  "source_tree_digest": "a032b457fd7a97ec8a7b40270352dd297ab6b01b4853ac8e4836e0a4053e1ffa",
   "status": "pass",
-  "unresolved_call_edge_count": 20277
+  "unresolved_call_edge_count": 20566
 }

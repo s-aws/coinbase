@@ -1,6 +1,6 @@
 # Testing Strategy
 
-Reconciled with the `prod` checkout on 2026-12-01. Current source and tests
+Reconciled with the `prod` checkout on 2026-12-02. Current source and tests
 remain the evidence for runtime behavior.
 
 This project uses pytest with one simple default gate: the complete local
@@ -24,9 +24,9 @@ Run the complete non-external suite sequentially. Tests frequently monkeypatch
 process globals and several tests touch shared files or the test database. This
 repository does not provide a parallel test runner.
 
-## Current Inventory (2026-12-01)
+## Current Inventory (2026-12-02)
 
-- `tests/unit/`: 45 test files
+- `tests/unit/`: 46 test files
 - `tests/integration/`: 7 test files
 - `tests/regression/`: 89 test files
 - `tests/e2e/`: 2 test files
@@ -194,6 +194,23 @@ then persists active external orders across engine replacement. A new engine
 must reload durable external provenance, hydrate live venue state, process the
 terminal cancellations, and release generated parent, order, claim, lock,
 dispatcher, and generation-inflight state.
+
+### Attributable performance baselines
+
+```bash
+./scripts/run_performance_baseline.sh --profile smoke
+./scripts/run_performance_database_baseline.sh --profile smoke
+```
+
+The first command is database-free and measures public ticker, keyed dispatch,
+fake REST admission, and operator publication. The second starts the isolated
+test PostgreSQL instance and measures shared-cursor contention, lifecycle
+backlog/delivery, private event-to-durable quiescence, and restart recovery.
+Both emit `performance-baseline/v1`; their baseline profile requires at least
+five repetitions. The database launcher retains the loopback and port-5432
+refusal, never constructs an exchange client, and removes only workload-owned
+UUID rows. These commands are evidence harnesses, not substitutes for the
+complete suite and not host-independent speed gates.
 
 ### Focused runs
 

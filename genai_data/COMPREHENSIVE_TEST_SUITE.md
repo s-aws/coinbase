@@ -1,6 +1,6 @@
 # Comprehensive Test Suite
 
-Reconciled with the `prod` checkout on 2026-12-01. Current source and tests
+Reconciled with the `prod` checkout on 2026-12-02. Current source and tests
 remain the evidence for runtime behavior.
 
 ## Overview
@@ -10,9 +10,9 @@ non-external validation gate. The suite is designed to protect
 concurrency safety, ID discipline, and stealth/follow-up lifecycle behavior
 with a simple, repeatable execution policy.
 
-## Current Inventory (2026-12-01)
+## Current Inventory (2026-12-02)
 
-- `tests/unit/`: 45 test files
+- `tests/unit/`: 46 test files
 - `tests/integration/`: 7 test files
 - `tests/regression/`: 89 test files
 - `tests/e2e/`: 2 test files
@@ -67,6 +67,9 @@ test cases unless the user explicitly requests them.
 - engine ID workflow and order processing interactions
 
 ### Regression coverage highlights
+- versioned exchange-free performance reporting for no-database and isolated-
+  database workloads, including repetition floors, production-port refusal,
+  exact durable projections, restart recovery, and UUID-scoped cleanup
 - flat hierarchy guarantees
 - order id/client order id discipline
 - durable terminal-decision replay, filled/cancelled namespace independence,

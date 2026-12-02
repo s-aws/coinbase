@@ -25,7 +25,7 @@ and module summaries are in [TEST_FILES_INDEX.md](TEST_FILES_INDEX.md).
 | Hotpoint persistence/origination/decay | `unit/test_hotpoint_persistence_adapter.py`, `regression/test_hotpoint_placer.py`, `regression/test_hotpoint_engine_integration.py`, `regression/test_hotpoint_decay_sweeper.py`, `regression/test_hotpoint_rate_limiter.py`, `regression/test_cross_source_reconciliation.py` |
 | Price/size/fee boundaries | `regression/test_price_normalization.py`, `regression/test_size_validation.py`, `regression/test_two_sided_fee_accounting.py`, `regression/test_filtered_fee_schedules.py` |
 | Product classification | `regression/test_product_type_resolution.py`, `unit/test_product_type_profitability_fix.py` |
-| Exchange-free performance baseline/reporting | `regression/test_performance_baseline.py`, `regression/test_cancel_burst_resource_bounds.py` |
+| Exchange-free performance baselines/reporting | `regression/test_performance_baseline.py`, `regression/test_performance_database_baseline.py`, `regression/test_cancel_burst_resource_bounds.py` |
 | Operator UI visibility/composition safety | `../operator_console/tests/strategy-exposure.test.ts`, `../operator_console/tests/strategy-composer.test.ts`, `../operator_console/tests/strategy-composer-view.test.ts`, `../operator_console/tests/view-model.test.ts` |
 | Graph freshness/review fingerprints | `unit/test_codex_repo_graph_lifecycle.py`, `unit/test_codex_repo_graph_evidence.py` |
 
