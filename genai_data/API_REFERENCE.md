@@ -393,7 +393,7 @@ This barrier establishes response-before-notification ordering; it is not a
 lossless stream-resume protocol. Notifications carry no sequence cursor, and
 the server does not replay market events that occurred before activation.
 
-The Stage 4 unified browser client opens one WebSocket against the HTTP page's
+The Stage 6A unified browser client opens one WebSocket against the HTTP page's
 same origin and sends `v1.session.bootstrap` before accepting any projection
 notification. It correlates responses by request ID, reports malformed or
 unknown variants visibly, polls the read-only `v1.runtime.status` method every
@@ -403,7 +403,7 @@ creation request as having an unknown outcome; requests are never queued or
 replayed onto a replacement connection. Client presentation retains at most
 100 logs, 128 market products, 240 navigation rows, and 80 execution-evidence
 rows. These client bounds do not replace the server bounds or durable audit
-history. The Stage 4 composer submits only reviewed `v1.stealth.create` and
+history. The composer submits only reviewed `v1.stealth.create` and
 `v1.stealth.create_span` requests while runtime admission is open. It may
 explicitly resume a correlated partial span with the exact reviewed payload
 and `span_id`; it never offers an automatic retry for an unknown outcome.
@@ -469,11 +469,25 @@ pre-send failure alone preserves the exact review for deliberate resend. A
 sent timeout, disconnect, malformed success, or other indeterminate outcome is
 not replayable.
 
+Stage 6A adds no wire method. It centralizes one conservative client-side
+exposure classifier across navigation, default selection, intervention
+eligibility, and cleanup review. Terminal logical rows remain active and show
+`CANCEL PENDING` while exchange exposure is unresolved. Only a cancelled row
+with explicit null placement/exchange identities, one successful placement,
+and no operator cancellation or pending rearm is treated as a proven external
+close. Overview and selected-strategy views project condition, sizing, anchor,
+status, exposure, repricing, and fee-regime evidence already present in the
+authoritative bootstrap and notification payloads.
+
 ### Stealth message contract rules
 
 - A dashboard request type is considered active only when it is implemented end to end: browser/terminal caller, `dashboard_server.py` handler, bridge method if the handler routes through `StealthOrderBridge`, manager/domain method, and regression coverage.
 - Do not document speculative message types as active. If a design is not implemented, keep it in design notes, not in the request/response tables above.
-- The stealth-manager table displays a parent group when the parent or any child is `HIDDEN`, `PENDING`, `TRIGGERED`, `REVEALED`, or awaiting exchange confirmation of an operator cancellation. Terminal parents remain visible as containers for active children; all children in a displayed group remain available through the existing expansion control. A settled terminal-only group is omitted.
+- Strategy navigation displays a family when the parent or any child is
+  `HIDDEN`, `PENDING`, `TRIGGERED`, `REVEALED`, or conservatively classified as
+  unresolved exchange exposure after automation stops. Terminal parents remain
+  visible as containers for active children. A settled terminal-only family is
+  omitted only when the shared classifier proves exchange closure.
 - `v1.stealth.list`, bootstrap, and `v1.projection.stealth_orders` include revealed orders; the visibility rule is browser-side and does not change backend lifecycle.
 - The UI `Rehide` action calls `v1.stealth.rehide` with the existing `client_order_id`; it never creates a duplicate. It disables conflicting row actions while exchange withdrawal is pending and disables Rehide for known executed quantity. Terminal Cancel remains available to supersede a pending rehide.
 
@@ -562,16 +576,21 @@ Policy fields:
 `opposite`. The standalone stealth-manager UI emits only these enum values;
 `above` and `below` are reveal-condition directions, not follow-up policy values.
 
-New single-order and span creation crosses one strict, side-effect-free policy
-validator before persistence. `reveal_condition` is a discriminated object:
-`price`, `time_delay`, `spread`, `cumulative_volume`, `product_ratio`,
-or recursive `composite` with `AND`/`OR`. Unsupported fields, non-finite
-or out-of-range values, invalid hold/delay/jitter relationships, empty
-composites, excessive nesting, and invalid embedded reveal-pricing policies are
-rejected rather than silently normalized. `sizing_strategy` is `fixed`,
-`adaptive`, or `tranche`; tranche values are strictly increasing cumulative
-fractions ending at exactly 1. Historical row hydration remains tolerant, but
-new creation does not use that leniency.
+New single-order, span, and import creation crosses one strict, side-effect-free
+policy validator before persistence. The schema and structural decoder retain
+`price`, `time_delay`, `spread`, `cumulative_volume`, `product_ratio`, and
+recursive `composite` variants for historical projection and backup
+compatibility. The new-origination boundary currently admits only `price`,
+`time_delay`, and `spread`; it rejects `cumulative_volume`, `product_ratio`,
+and `composite` until their live evidence semantics are authoritative.
+Unsupported fields, non-finite or out-of-range values, invalid
+hold/delay/jitter relationships, empty composites, excessive nesting, and
+invalid embedded reveal-pricing policies are rejected rather than silently
+normalized. The schema retains `fixed`, `adaptive`, and `tranche` sizing, but
+new originations admit only `fixed` and `tranche`; adaptive sizing is rejected
+while its runtime volume providers are placeholders. Tranche values are
+strictly increasing cumulative fractions ending at exactly 1. Historical row
+hydration remains tolerant and existing persisted rows remain projectable.
 
 `anchor_repricing_policy` is optional. Omitting it or sending
 `{"enabled": false}` preserves normal order behavior. When enabled, the

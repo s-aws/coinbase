@@ -154,6 +154,36 @@ describe("strategy intervention eligibility", () => {
     );
     expect(pendingCancel.cancel.enabled).toBe(false);
   });
+
+  it("allows cancellation for ambiguous terminal exposure but not a proven close", () => {
+    const ambiguous = makeRootOrder({
+      status: "CANCELLED",
+      revealed_size: 1,
+      executed_size: 0,
+      anchor_repricing_state_json: {},
+      revealed_orders: [{ placement_success: true }],
+    });
+    const closed = makeRootOrder({
+      status: "CANCELLED",
+      revealed_size: 1,
+      executed_size: 0,
+      anchor_repricing_state_json: {
+        active_placement_client_order_id: null,
+        active_exchange_order_id: null,
+      },
+      revealed_orders: [{ placement_success: true }],
+    });
+
+    expect(
+      buildInterventionAvailability(
+        readyContext({ selectedOrder: ambiguous }),
+      ).cancel.enabled,
+    ).toBe(true);
+    expect(
+      buildInterventionAvailability(readyContext({ selectedOrder: closed }))
+        .cancel.enabled,
+    ).toBe(false);
+  });
 });
 
 describe("strategy intervention controller", () => {

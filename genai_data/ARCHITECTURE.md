@@ -157,12 +157,15 @@ durable projection, retry, quarantine, and exact-requeue owner for those rows.
 5. **Presentation Layer**
 - Named runtime, stealth-order, ticker, and spread JSON-RPC notifications for
   the retained legacy HTML consumers and unified console.
-- A verified Stage 4 TypeScript/Vite console served from the operator listener.
+- A verified Stage 6A TypeScript/Vite console served from the operator listener.
   One same-origin session projects runtime, lifecycle-delivery, market,
-  strategy-family, and execution evidence into bounded client state and offers
-  review-bound single-order/span creation.
-- Interventions, recovery, import/export, and admin lifecycle control remain in
-  the legacy consumers until later console stages provide parity and cutover.
+  strategy-family, conservative exchange exposure, repricing, fee-regime, and
+  execution evidence into bounded client state. It owns review-bound creation,
+  interventions, root maintenance, backup/import, recovery, and guarded cleanup
+  without a parallel command path.
+- The two legacy consumers remain tracked only until the separately gated Stage
+  6B deletion. Their browser-local histories and speculative calculators are
+  not authoritative state.
 
 ## Enforced In-Process Boundaries
 
@@ -957,7 +960,7 @@ no longer configures `order.py` as a side effect. Direct script execution
 exits with `python -m main` guidance.
 
 The same host and port serve ordinary HTTP requests and WebSocket upgrades.
-`/` serves the verified Stage 4 console, immutable hashed assets are served
+`/` serves the verified Stage 6A console, immutable hashed assets are served
 from the manifest, and `/healthz` reports the loaded manifest digest and asset
 count. The static adapter ignores WebSocket upgrades so the existing JSON-RPC
 protocol path is unchanged. The console opens one WebSocket against its same
@@ -1006,14 +1009,16 @@ The retained mutation-capable browser clients remain
 `ui_stealth_orders_manager.html` and `ui_order_span_builder.html`. Hotpoint
 replication is an off-by-default per-strategy field; there is no independent
 global kill switch or manager UI. The unified TypeScript/Vite console now
-implements Stage 4 read projections, navigation, and reviewed creation:
-runtime/admission and lifecycle-delivery health, bounded market/log/in-flight
-state, active/all flat
-strategy families, correlated execution evidence, a strict single-order
-composer, and deterministic spans previewed by the same canonical Python
-planner used for creation. It intentionally has no intervention, recovery,
-import/export, or runtime-control actions. Stages 5-6 must provide and validate
-parity and cutover before either legacy client is removed; see
+implements Stage 6A parity: runtime/admission and lifecycle-delivery health,
+bounded market/log/in-flight state, active/all flat strategy families,
+conservative unresolved-exchange-exposure classification, condition/sizing/
+anchor/status monitoring, repricing and fee-regime telemetry, correlated
+execution evidence, reviewed single/span creation, interventions, root
+maintenance, backup/import, runtime/lifecycle recovery, and guarded cleanup.
+New creation/import/span requests fail closed for cumulative-volume,
+product-ratio, composite, and adaptive policies while persisted historical rows
+remain projectable. Stage 6B must validate final cutover before either legacy
+client is removed; see
 `design_specs/OPERATOR_CONSOLE.md`.
 
 Publication model:

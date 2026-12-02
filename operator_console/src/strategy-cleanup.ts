@@ -9,6 +9,7 @@ import {
   OperatorRequestNotSentError,
   OperatorRpcError,
 } from "./protocol/session";
+import { hasUnresolvedExchangeExposure } from "./strategy-exposure";
 
 export const CLEAR_ALL_CONFIRMATION = "CLEAR ALL";
 
@@ -207,11 +208,7 @@ function orderSnapshot(order: OperatorStealthOrder): CleanupOrderSnapshot {
       "operator_cancel_requested_at",
     ),
     hasPendingRearm: pendingRearm !== null,
-    unresolvedExposure:
-      activePlacementClientOrderId !== null ||
-      activeExchangeOrderId !== null ||
-      pendingRearm !== null ||
-      (revealedSize ?? 0) > (executedSize ?? 0),
+    unresolvedExposure: hasUnresolvedExchangeExposure(order),
   };
 }
 

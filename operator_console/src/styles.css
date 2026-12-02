@@ -622,6 +622,13 @@ code {
   line-height: 1.5;
 }
 
+.status-count-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.8rem;
+}
+
 .subtle-count {
   color: var(--faint);
   font-size: 0.68rem;

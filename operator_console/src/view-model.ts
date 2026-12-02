@@ -7,17 +7,17 @@ import type {
   ConsoleState,
   MarketObservation,
 } from "./console-state";
+import {
+  classifyStrategyExposure,
+  isActiveStrategyOrder,
+  strategyDisplayStatus,
+} from "./strategy-exposure";
+
+export { isActiveStrategyOrder } from "./strategy-exposure";
 
 export const MAX_NAVIGATION_ITEMS = 240;
 export const MAX_EVIDENCE_ITEMS = 80;
 export const MAX_RECENT_LOGS = 12;
-
-const ACTIVE_STATUSES = new Set([
-  "HIDDEN",
-  "PENDING",
-  "TRIGGERED",
-  "REVEALED",
-]);
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
 
@@ -56,7 +56,11 @@ export interface SelectedStrategyViewModel {
   readonly selected: OperatorStealthOrder;
   readonly familyOrders: readonly OperatorStealthOrder[];
   readonly evidence: readonly EvidenceItem[];
+  readonly displayStatus: string;
   readonly conditionSummary: string;
+  readonly sizingSummary: string;
+  readonly anchorSummary: string;
+  readonly exposureSummary: string;
   readonly activePlacementClientOrderId: string | null;
   readonly activeExchangeOrderId: string | null;
 }
@@ -83,8 +87,36 @@ export interface OverviewViewModel {
   readonly activeStrategyCount: number;
   readonly directOrderCount: number;
   readonly positionCount: number;
+  readonly activeLogicalOrderCount: number;
+  readonly unresolvedExposureCount: number;
+  readonly statusCounts: readonly StrategyStatusCount[];
+  readonly repricing: RepricingOverviewViewModel;
+  readonly feeRegime: FeeRegimeViewModel;
   readonly market: readonly MarketObservation[];
   readonly logs: readonly DashboardLogEntry[];
+}
+
+export interface StrategyStatusCount {
+  readonly status: string;
+  readonly count: number;
+}
+
+export interface RepricingOverviewViewModel {
+  readonly activeCount: number;
+  readonly totalExecuted: number;
+  readonly lastTradeCount: number;
+  readonly midpointCount: number;
+  readonly topOfBookCount: number;
+}
+
+export interface FeeRegimeViewModel {
+  readonly effectiveFeeRate: number | null;
+  readonly takerFeeRate: number | null;
+  readonly targetMovementFactor: number | null;
+  readonly feeRegimeFactor: number | null;
+  readonly volumeRatio: number | null;
+  readonly overnightMarginActive: boolean | null;
+  readonly marginWindowType: string | null;
 }
 
 export interface OperatorConsoleViewModel {
@@ -109,11 +141,6 @@ function numberField(record: UnknownRecord, field: string): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-function recordField(record: UnknownRecord, field: string): UnknownRecord | null {
-  const value = record[field];
-  return isRecord(value) ? value : null;
-}
-
 function orderTimestamp(order: OperatorStealthOrder): number {
   const value = order.updated_at ?? order.created_at;
   if (value == null) {
@@ -121,27 +148,6 @@ function orderTimestamp(order: OperatorStealthOrder): number {
   }
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function cancellationIsPending(order: OperatorStealthOrder): boolean {
-  if (!isRecord(order.anchor_repricing_state_json)) {
-    return false;
-  }
-  const state = order.anchor_repricing_state_json;
-  const pendingRearm = recordField(state, "pending_rearm");
-  return (
-    stringField(state, "operator_cancel_requested_at") !== null ||
-    stringField(state, "active_placement_client_order_id") !== null ||
-    stringField(state, "active_exchange_order_id") !== null ||
-    (pendingRearm !== null && pendingRearm.return_to_hidden === false)
-  );
-}
-
-export function isActiveStrategyOrder(order: OperatorStealthOrder): boolean {
-  return (
-    (order.status !== undefined && ACTIVE_STATUSES.has(order.status)) ||
-    cancellationIsPending(order)
-  );
 }
 
 function compareOrders(
@@ -251,9 +257,7 @@ function navigationItem(
     depth,
     productId: order.product_id ?? "Unknown product",
     side: order.side ?? "—",
-    status: cancellationIsPending(order)
-      ? "CANCEL PENDING"
-      : (order.status ?? "UNKNOWN"),
+    status: strategyDisplayStatus(order),
     active: isActiveStrategyOrder(order),
     selected: selectedOrderId === order.client_order_id,
     childCount,
@@ -565,19 +569,186 @@ function buildEvidence(
     .slice(0, MAX_EVIDENCE_ITEMS);
 }
 
-function conditionSummary(order: OperatorStealthOrder): string {
+function summaryNumber(value: number | null): string {
+  return value === null ? "unknown" : String(value);
+}
+
+function summaryDuration(value: number | null): string | null {
+  return value === null ? null : `${value}s`;
+}
+
+function percentageOrAmount(
+  value: number | null,
+  distanceType: string | null,
+): string | null {
+  if (value === null) {
+    return null;
+  }
+  return distanceType === "P" ? `${value * 100}%` : String(value);
+}
+
+export function conditionSummary(order: OperatorStealthOrder): string {
   if (!isRecord(order.reveal_condition_json)) {
     return order.reveal_condition_type ?? "No reveal condition available";
   }
   const condition = order.reveal_condition_json;
+  const conditionType = (
+    stringField(condition, "type") ??
+    order.reveal_condition_type ??
+    "unknown"
+  ).toLowerCase();
+  const holdDuration = summaryDuration(
+    numberField(condition, "hold_duration_seconds"),
+  );
+  switch (conditionType) {
+    case "price":
+    case "price_threshold":
+      return joinEvidenceFacts([
+        `Price ${stringField(condition, "direction") ?? "threshold"}`,
+        summaryNumber(numberField(condition, "price_threshold")),
+        holdDuration === null ? null : `hold ${holdDuration}`,
+      ]);
+    case "time_delay": {
+      const jitter = summaryDuration(numberField(condition, "jitter_seconds"));
+      return joinEvidenceFacts([
+        `Time delay ${summaryDuration(numberField(condition, "delay_seconds")) ?? "0s"}`,
+        jitter === null ? null : `jitter ${jitter}`,
+      ]);
+    }
+    case "spread":
+      return joinEvidenceFacts([
+        `Spread at most ${summaryNumber(numberField(condition, "max_spread"))}`,
+        holdDuration === null ? null : `hold ${holdDuration}`,
+      ]);
+    case "cumulative_volume":
+      return joinEvidenceFacts([
+        "Historical cumulative volume",
+        stringField(condition, "product_id"),
+        `price ${summaryNumber(numberField(condition, "price_level"))}`,
+        `volume ${summaryNumber(numberField(condition, "volume_threshold"))}`,
+        summaryDuration(numberField(condition, "lookback_seconds")) === null
+          ? null
+          : `lookback ${summaryDuration(numberField(condition, "lookback_seconds"))}`,
+      ]);
+    case "product_ratio":
+      return joinEvidenceFacts([
+        "Historical product ratio",
+        `${stringField(condition, "product_a") ?? "?"}/${stringField(condition, "product_b") ?? "?"}`,
+        `${stringField(condition, "direction") ?? "threshold"} ${summaryNumber(numberField(condition, "ratio_threshold"))}`,
+      ]);
+    case "composite": {
+      const conditions = condition.conditions;
+      return joinEvidenceFacts([
+        "Historical composite",
+        stringField(condition, "operator"),
+        Array.isArray(conditions)
+          ? `${conditions.length} condition${conditions.length === 1 ? "" : "s"}`
+          : null,
+      ]);
+    }
+    default:
+      return joinEvidenceFacts([
+        order.reveal_condition_type ?? conditionType,
+        formattedNumber(numberField(condition, "price_threshold"), "threshold"),
+        holdDuration === null ? null : `hold ${holdDuration}`,
+      ]);
+  }
+}
+
+export function sizingSummary(order: OperatorStealthOrder): string {
+  if (!isRecord(order.sizing_strategy_json)) {
+    return "Fixed sizing (default)";
+  }
+  const sizing = order.sizing_strategy_json;
+  const sizingType = (stringField(sizing, "type") ?? "fixed").toLowerCase();
+  switch (sizingType) {
+    case "adaptive": {
+      const maximum = numberField(sizing, "max_reveal_percentage");
+      const window = summaryDuration(numberField(sizing, "volume_window"));
+      return joinEvidenceFacts([
+        "Historical adaptive sizing",
+        formattedNumber(numberField(sizing, "base_size"), "base"),
+        formattedNumber(numberField(sizing, "reveal_multiplier"), "multiplier"),
+        maximum === null ? null : `max ${maximum}%`,
+        window === null ? null : `window ${window}`,
+      ]);
+    }
+    case "tranche": {
+      const rawTranches = sizing.tranches;
+      const tranches = Array.isArray(rawTranches)
+        ? rawTranches.filter(
+            (value): value is number =>
+              typeof value === "number" && Number.isFinite(value),
+          )
+        : [];
+      return joinEvidenceFacts([
+        "Tranche sizing",
+        tranches.length === 0
+          ? null
+          : `${tranches.length} slice${tranches.length === 1 ? "" : "s"}`,
+        tranches.length === 0 ? null : tranches.join(" / "),
+        sizing.iceberg_mode === true ? "iceberg on" : "iceberg off",
+      ]);
+    }
+    case "fixed":
+      return "Fixed sizing";
+    default:
+      return `${sizingType} sizing`;
+  }
+}
+
+export function anchorSummary(order: OperatorStealthOrder): string {
+  if (
+    !isRecord(order.anchor_repricing_policy_json) ||
+    order.anchor_repricing_policy_json.enabled !== true
+  ) {
+    return "Anchor repricing disabled";
+  }
+  const policy = order.anchor_repricing_policy_json;
+  const state = isRecord(order.anchor_repricing_state_json)
+    ? order.anchor_repricing_state_json
+    : {};
+  const distanceType = stringField(policy, "distance_type");
+  const updateMode = stringField(policy, "update_mode");
+  const targetDistance = percentageOrAmount(
+    numberField(policy, "target_distance"),
+    distanceType,
+  );
+  const maximumDistance = percentageOrAmount(
+    numberField(policy, "max_distance"),
+    distanceType,
+  );
+  const interval = summaryDuration(
+    numberField(policy, "fixed_interval_seconds"),
+  );
+  const nextRepriceAt = stringField(state, "next_reprice_at");
   return joinEvidenceFacts([
-    order.reveal_condition_type ?? null,
-    formattedNumber(numberField(condition, "price_threshold"), "threshold"),
-    formattedNumber(
-      numberField(condition, "hold_duration_seconds"),
-      "hold seconds",
-    ),
+    `Anchor ${stringField(policy, "reference_price_source") ?? "last_trade"}`,
+    targetDistance === null ? null : `target ${targetDistance}`,
+    maximumDistance === null ? null : `max ${maximumDistance}`,
+    updateMode,
+    updateMode === "fixed" && interval !== null
+      ? `every ${interval}`
+      : null,
+    nextRepriceAt === null ? null : `next ${nextRepriceAt}`,
   ]);
+}
+
+export function exposureSummary(order: OperatorStealthOrder): string {
+  const exposure = classifyStrategyExposure(order);
+  if (exposure.provenClosedExternalCancellation) {
+    return "Exchange exposure proven closed externally";
+  }
+  if (exposure.exchangeCancellationPending) {
+    return "Cancellation pending · unresolved exchange exposure";
+  }
+  if (exposure.unresolvedExchangeExposure) {
+    return "Unresolved exchange exposure";
+  }
+  if (exposure.activeAutomation) {
+    return "Active automation · no projected exchange exposure";
+  }
+  return "No unresolved exchange exposure";
 }
 
 function selectedStrategy(
@@ -605,7 +776,11 @@ function selectedStrategy(
       selected,
       familyOrders,
       evidence: buildEvidence(state, familyOrders),
+      displayStatus: strategyDisplayStatus(selected),
       conditionSummary: conditionSummary(selected),
+      sizingSummary: sizingSummary(selected),
+      anchorSummary: anchorSummary(selected),
+      exposureSummary: exposureSummary(selected),
       activePlacementClientOrderId: stringField(
         anchorState,
         "active_placement_client_order_id",
@@ -653,6 +828,23 @@ export function buildOperatorConsoleViewModel(
 ): OperatorConsoleViewModel {
   const families = buildStrategyFamilies(state.stealth?.orders ?? {});
   const activeFamilies = families.filter((family) => family.active);
+  const orders = Object.values(state.stealth?.orders ?? {});
+  const statusCounts = new Map<string, number>();
+  let activeLogicalOrderCount = 0;
+  let unresolvedExposureCount = 0;
+  for (const order of orders) {
+    const exposure = classifyStrategyExposure(order);
+    const status = strategyDisplayStatus(order);
+    statusCounts.set(status, (statusCounts.get(status) ?? 0) + 1);
+    if (exposure.activeForOperator) {
+      activeLogicalOrderCount += 1;
+    }
+    if (exposure.unresolvedExchangeExposure) {
+      unresolvedExposureCount += 1;
+    }
+  }
+  const repricing = state.stealth?.repricing_stats;
+  const engineStatus = state.dashboard?.engine_status;
   const market = state.marketOrder
     .map((productId) => state.market[productId])
     .filter(
@@ -668,6 +860,31 @@ export function buildOperatorConsoleViewModel(
       activeStrategyCount: activeFamilies.length,
       directOrderCount: Object.keys(state.dashboard?.orders ?? {}).length,
       positionCount: Object.keys(state.dashboard?.positions ?? {}).length,
+      activeLogicalOrderCount,
+      unresolvedExposureCount,
+      statusCounts: [...statusCounts.entries()]
+        .map(([status, count]) => ({ status, count }))
+        .sort((left, right) =>
+          left.status === right.status
+            ? 0
+            : left.status.localeCompare(right.status),
+        ),
+      repricing: {
+        activeCount: repricing?.active_repricing_count ?? 0,
+        totalExecuted: repricing?.total_reprices_executed ?? 0,
+        lastTradeCount: repricing?.breakdown_by_source.last_trade ?? 0,
+        midpointCount: repricing?.breakdown_by_source.midpoint ?? 0,
+        topOfBookCount: repricing?.breakdown_by_source.top_of_book ?? 0,
+      },
+      feeRegime: {
+        effectiveFeeRate: engineStatus?.effective_fee_rate ?? null,
+        takerFeeRate: engineStatus?.taker_fee_rate ?? null,
+        targetMovementFactor: engineStatus?.target_movement_factor ?? null,
+        feeRegimeFactor: engineStatus?.fee_regime_factor ?? null,
+        volumeRatio: engineStatus?.volume_ratio ?? null,
+        overnightMarginActive: engineStatus?.overnight_margin_active ?? null,
+        marginWindowType: engineStatus?.margin_window_type ?? null,
+      },
       market,
       logs: (state.dashboard?.logs ?? []).slice(-MAX_RECENT_LOGS).reverse(),
     },

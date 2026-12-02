@@ -173,6 +173,34 @@ describe("strategy cleanup controller", () => {
     );
   });
 
+  it("does not count a proven external cancellation as unresolved exposure", () => {
+    const controller = new StrategyCleanupController(new Gateway());
+    controller.updateContext(
+      readyContext({
+        stealth: makeStealthProjection([
+          makeRootOrder({
+            client_order_id: ROOT_ID,
+            status: "CANCELLED",
+            revealed_size: 1,
+            executed_size: 0,
+            anchor_repricing_state_json: {
+              active_placement_client_order_id: null,
+              active_exchange_order_id: null,
+            },
+            revealed_orders: [{ placement_success: true }],
+          }),
+        ]),
+      }),
+    );
+
+    controller.reviewClearAll();
+
+    expect(controller.getState().review).toMatchObject({
+      unresolvedExposureCount: 0,
+      orders: [{ unresolvedExposure: false }],
+    });
+  });
+
   it("ignores capture timestamp churn but invalidates material order and lifecycle changes", () => {
     const controller = new StrategyCleanupController(new Gateway());
     const context = readyContext();

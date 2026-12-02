@@ -184,3 +184,58 @@ def test_complete_policy_validation_returns_canonical_detached_payloads() -> Non
     }
     assert validated.sizing_strategy == {"type": "fixed"}
     assert validated.anchor_repricing_policy == {"enabled": False}
+
+
+@pytest.mark.parametrize(
+    ("reveal_condition", "sizing_strategy", "message"),
+    (
+        (
+            {
+                "type": "cumulative_volume",
+                "product_id": "BTC-USD",
+                "price_level": 100,
+                "volume_threshold": 5,
+            },
+            {"type": "fixed"},
+            "cumulative_volume.*not operationally supported",
+        ),
+        (
+            {
+                "type": "product_ratio",
+                "product_a": "BTC-USD",
+                "product_b": "ETH-USD",
+                "ratio_threshold": 20,
+                "direction": "above",
+            },
+            {"type": "fixed"},
+            "product_ratio.*not operationally supported",
+        ),
+        (
+            {
+                "type": "composite",
+                "operator": "AND",
+                "conditions": [
+                    {"type": "time_delay", "delay_seconds": 0},
+                ],
+            },
+            {"type": "fixed"},
+            "composite.*not operationally supported",
+        ),
+        (
+            {"type": "time_delay", "delay_seconds": 0},
+            {"type": "adaptive"},
+            "adaptive.*not operationally supported",
+        ),
+    ),
+)
+def test_complete_policy_validation_rejects_deferred_runtime_semantics(
+    reveal_condition,
+    sizing_strategy,
+    message,
+) -> None:
+    with pytest.raises(StealthCreationPolicyValidationError, match=message):
+        validate_stealth_creation_policies(
+            reveal_condition=reveal_condition,
+            sizing_strategy=sizing_strategy,
+            anchor_repricing_policy={"enabled": False},
+        )

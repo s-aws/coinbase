@@ -322,6 +322,13 @@ Many important behaviors are configured per order, not globally.
 - `reveal_pricing_policy` (persisted column, default `configured_limit`)
 - `follow_up_reveal_direction` (persisted column, default `opposite`)
 
+For new single, span, or import originations, the shared creation-policy
+boundary admits price/time-delay/spread reveal conditions and fixed/tranche
+sizing. Cumulative-volume, product-ratio, composite, and adaptive shapes remain
+readable for persisted historical rows and backup compatibility but are
+rejected before new persistence. This is a runtime policy boundary, not an
+environment toggle.
+
 Distance-based cancel/re-entry and same-side hidden-order retreat policies are
 absent from this checkout.
 

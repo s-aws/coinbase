@@ -5,10 +5,14 @@ import {
   reduceConsoleState,
 } from "../src/console-state";
 import {
+  anchorSummary,
   buildOperatorConsoleViewModel,
   buildStrategyFamilies,
+  conditionSummary,
+  exposureSummary,
   MAX_EVIDENCE_ITEMS,
   MAX_NAVIGATION_ITEMS,
+  sizingSummary,
 } from "../src/view-model";
 import {
   makeBootstrap,
@@ -46,6 +50,141 @@ describe("operator console view model", () => {
     ]);
     expect(model.strategies.items[0]?.depth).toBe(0);
     expect(model.strategies.items[0]?.childCount).toBe(2);
+  });
+
+  it("keeps terminal unresolved exposure visible as cancellation pending", () => {
+    const root = makeRootOrder({
+      status: "CANCELLED",
+      revealed_size: 1,
+      executed_size: 0,
+      anchor_repricing_state_json: {},
+      revealed_orders: [{ placement_success: true }],
+    });
+    const bootstrap = makeBootstrap();
+    bootstrap.stealth_orders = makeStealthProjection([root]);
+    bootstrap.dashboard_state.stealth_orders = bootstrap.stealth_orders.orders;
+    const state = reduceConsoleState(createInitialConsoleState(), {
+      type: "bootstrap",
+      result: bootstrap,
+    });
+
+    const model = buildOperatorConsoleViewModel(state);
+
+    expect(model.strategies.activeFamilies).toBe(1);
+    expect(model.strategies.items[0]).toMatchObject({
+      clientOrderId: ROOT_CLIENT_ORDER_ID,
+      status: "CANCEL PENDING",
+      active: true,
+    });
+    expect(model.selectedStrategy).toMatchObject({
+      displayStatus: "CANCEL PENDING",
+      exposureSummary: "Cancellation pending · unresolved exchange exposure",
+    });
+  });
+
+  it("summarizes persisted historical policies without admitting them for creation", () => {
+    const historical = makeRootOrder({
+      reveal_condition_type: "CUMULATIVE_VOLUME",
+      reveal_condition_json: {
+        type: "cumulative_volume",
+        product_id: "BTC-USD",
+        price_level: 91_000,
+        volume_threshold: 12,
+        lookback_seconds: 60,
+      },
+      sizing_strategy_json: {
+        type: "adaptive",
+        base_size: 0.2,
+        reveal_multiplier: 1.5,
+        max_reveal_percentage: 25,
+        volume_window: 30,
+      },
+      anchor_repricing_policy_json: {
+        enabled: true,
+        reference_price_source: "midpoint",
+        distance_type: "P",
+        target_distance: 0.01,
+        max_distance: 0.05,
+        update_mode: "fixed",
+        fixed_interval_seconds: 60,
+      },
+      anchor_repricing_state_json: {
+        next_reprice_at: "2026-12-01T10:30:00Z",
+      },
+    });
+
+    expect(conditionSummary(historical)).toContain(
+      "Historical cumulative volume",
+    );
+    expect(conditionSummary(historical)).toContain("lookback 60s");
+    expect(sizingSummary(historical)).toContain("Historical adaptive sizing");
+    expect(sizingSummary(historical)).toContain("window 30s");
+    expect(anchorSummary(historical)).toContain("Anchor midpoint");
+    expect(anchorSummary(historical)).toContain("target 1%");
+    expect(exposureSummary(historical)).toBe(
+      "Active automation · no projected exchange exposure",
+    );
+  });
+
+  it("projects strategy, repricing, and fee-regime monitoring", () => {
+    const root = makeRootOrder({
+      status: "CANCELLED",
+      revealed_size: 1,
+      executed_size: 0,
+      anchor_repricing_state_json: {},
+      revealed_orders: [{ placement_success: true }],
+    });
+    const bootstrap = makeBootstrap();
+    bootstrap.stealth_orders = {
+      ...makeStealthProjection([root]),
+      repricing_stats: {
+        active_repricing_count: 2,
+        total_reprices_executed: 9,
+        breakdown_by_source: {
+          last_trade: 3,
+          midpoint: 4,
+          top_of_book: 2,
+        },
+      },
+    };
+    bootstrap.dashboard_state.stealth_orders = bootstrap.stealth_orders.orders;
+    Object.assign(bootstrap.dashboard_state.engine_status, {
+      taker_fee_rate: 0.006,
+      effective_fee_rate: 0.004,
+      target_movement_factor: 1.2,
+      fee_regime_factor: 1.1,
+      volume_ratio: 0.8,
+      overnight_margin_active: true,
+      margin_window_type: "overnight",
+    });
+    const state = reduceConsoleState(createInitialConsoleState(), {
+      type: "bootstrap",
+      result: bootstrap,
+    });
+
+    const overview = buildOperatorConsoleViewModel(state).overview;
+
+    expect(overview).toMatchObject({
+      activeLogicalOrderCount: 1,
+      unresolvedExposureCount: 1,
+      statusCounts: [{ status: "CANCEL PENDING", count: 1 }],
+      repricing: {
+        activeCount: 2,
+        totalExecuted: 9,
+        lastTradeCount: 3,
+        midpointCount: 4,
+        topOfBookCount: 2,
+      },
+      feeRegime: {
+        effectiveFeeRate: 0.004,
+        takerFeeRate: 0.006,
+        targetMovementFactor: 1.2,
+        feeRegimeFactor: 1.1,
+        volumeRatio: 0.8,
+        overnightMarginActive: true,
+        marginWindowType: "overnight",
+      },
+    });
   });
 
   it("makes orphaned children visible and applies scope plus search", () => {

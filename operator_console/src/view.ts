@@ -12,6 +12,7 @@ import type {
   SelectedStrategyViewModel,
   StrategyNavigationItem,
 } from "./view-model";
+import { strategyDisplayStatus } from "./strategy-exposure";
 
 export interface ConsoleViewCallbacks {
   readonly onSelectOrder: (clientOrderId: string) => void;
@@ -105,6 +106,13 @@ function formatPrice(value: number | null | undefined): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 8,
   }).format(value);
+}
+
+function formatRate(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) {
+    return "—";
+  }
+  return `${formatNumber(value * 100)}%`;
 }
 
 function shortId(value: string | null | undefined): string {
@@ -291,6 +299,31 @@ export class OperatorConsoleView {
                 <div class="panel-note" id="delivery-note">No lifecycle evidence received yet.</div>
               </section>
 
+              <section class="panel" aria-labelledby="strategy-health-heading">
+                <div class="panel-heading-row">
+                  <div>
+                    <p class="panel-kicker">Logical and exchange boundary</p>
+                    <h2 id="strategy-health-heading">Strategy activity</h2>
+                  </div>
+                  <span id="strategy-exposure-health" class="badge badge-neutral">Waiting</span>
+                </div>
+                <div class="delivery-stat-grid" id="strategy-health-stats"></div>
+                <div class="status-count-list" id="strategy-status-counts" aria-label="Strategy status counts"></div>
+                <div class="panel-note" id="strategy-repricing-note">No repricing evidence received yet.</div>
+              </section>
+
+              <section class="panel" aria-labelledby="fee-regime-heading">
+                <div class="panel-heading-row">
+                  <div>
+                    <p class="panel-kicker">Execution economics</p>
+                    <h2 id="fee-regime-heading">Fee regime</h2>
+                  </div>
+                  <span id="fee-regime-health" class="badge badge-neutral">Waiting</span>
+                </div>
+                <div class="delivery-stat-grid" id="fee-regime-stats"></div>
+                <div class="panel-note" id="fee-regime-note">No fee-regime evidence received yet.</div>
+              </section>
+
               <section class="panel" aria-labelledby="market-heading">
                 <div class="panel-heading-row">
                   <div>
@@ -456,8 +489,8 @@ export class OperatorConsoleView {
         </main>
 
         <footer class="console-footer">
-          <span>Unified Operator Console · Stage 5D</span>
-          <span>Reviewed creation, interventions, maintenance, backup portability, recovery, and guarded cleanup · Legacy trading pages remain supported</span>
+          <span>Unified Operator Console · Stage 6A</span>
+          <span>Reviewed operations with conservative exchange-exposure monitoring · Legacy trading pages retained only for the gated cutover</span>
         </footer>
       </div>
     `;
@@ -608,6 +641,8 @@ export class OperatorConsoleView {
     );
 
     this.#renderLifecycle(runtime?.lifecycle_delivery ?? null);
+    this.#renderStrategyHealth(model);
+    this.#renderFeeRegime(model);
     this.#renderInflight(runtime?.inflight ?? {});
     this.#renderMarket(model);
     this.#renderLogs(model);
@@ -645,6 +680,67 @@ export class OperatorConsoleView {
         : delivery.total_undelivered > 0
           ? `${delivery.total_undelivered} lifecycle events remain undelivered.`
           : `Last delivery ${formatTimestamp(delivery.last_success_at)}`,
+    );
+  }
+
+  #renderStrategyHealth(model: OperatorConsoleViewModel): void {
+    const stats = requiredElement(this.#root, "#strategy-health-stats");
+    stats.replaceChildren(
+      factCard("Families", String(model.overview.strategyCount)),
+      factCard("Active logical", String(model.overview.activeLogicalOrderCount)),
+      factCard("Unresolved exposure", String(model.overview.unresolvedExposureCount)),
+      factCard("Active repricing", String(model.overview.repricing.activeCount)),
+    );
+
+    const health = requiredElement(this.#root, "#strategy-exposure-health");
+    const hasExposure = model.overview.unresolvedExposureCount > 0;
+    health.className = `badge badge-${hasExposure ? "warning" : "positive"}`;
+    health.textContent = hasExposure ? "Exposure review" : "No unresolved exposure";
+
+    const statusCounts = requiredElement(this.#root, "#strategy-status-counts");
+    statusCounts.replaceChildren();
+    if (model.overview.statusCounts.length === 0) {
+      statusCounts.append(element("span", "subtle-count", "No strategy rows"));
+    } else {
+      for (const item of model.overview.statusCounts) {
+        statusCounts.append(
+          badge(`${item.status} ${item.count}`, statusTone(item.status)),
+        );
+      }
+    }
+
+    const repricing = model.overview.repricing;
+    setText(
+      this.#root,
+      "#strategy-repricing-note",
+      `${repricing.totalExecuted} reprices executed · last trade ${repricing.lastTradeCount} · midpoint ${repricing.midpointCount} · top of book ${repricing.topOfBookCount}`,
+    );
+  }
+
+  #renderFeeRegime(model: OperatorConsoleViewModel): void {
+    const feeRegime = model.overview.feeRegime;
+    const stats = requiredElement(this.#root, "#fee-regime-stats");
+    stats.replaceChildren(
+      factCard("Effective fee", formatRate(feeRegime.effectiveFeeRate)),
+      factCard("Taker fee", formatRate(feeRegime.takerFeeRate)),
+      factCard("Target factor", formatNumber(feeRegime.targetMovementFactor)),
+      factCard("Regime factor", formatNumber(feeRegime.feeRegimeFactor)),
+    );
+    const hasFeeEvidence =
+      feeRegime.effectiveFeeRate !== null || feeRegime.takerFeeRate !== null;
+    const health = requiredElement(this.#root, "#fee-regime-health");
+    health.className = `badge badge-${hasFeeEvidence ? "positive" : "neutral"}`;
+    health.textContent = hasFeeEvidence ? "Projected" : "Unavailable";
+    setText(
+      this.#root,
+      "#fee-regime-note",
+      `Volume ratio ${formatNumber(feeRegime.volumeRatio)} · margin ${
+        feeRegime.overnightMarginActive === null
+          ? "unknown"
+          : feeRegime.overnightMarginActive
+            ? "overnight active"
+            : "standard"
+      } · window ${feeRegime.marginWindowType ?? "unavailable"}`,
     );
   }
 
@@ -832,7 +928,7 @@ export class OperatorConsoleView {
     const order = model.selected;
     setText(this.#root, "#selected-product", order.product_id ?? "Unknown product");
     const selectedStatus = requiredElement(this.#root, "#selected-status");
-    selectedStatus.replaceChildren(badge(order.status ?? "UNKNOWN"));
+    selectedStatus.replaceChildren(badge(model.displayStatus));
     setText(this.#root, "#selected-client-id", order.client_order_id);
     setText(this.#root, "#selected-side", order.side ?? "—");
 
@@ -842,6 +938,9 @@ export class OperatorConsoleView {
       factCard("Total size", formatNumber(order.total_size)),
       factCard("Visibility", formatNumber(order.visibility_score)),
       factCard("Reveal condition", model.conditionSummary),
+      factCard("Sizing", model.sizingSummary),
+      factCard("Anchor", model.anchorSummary),
+      factCard("Exchange exposure", model.exposureSummary),
       factCard("Created", formatTimestamp(order.created_at ?? null)),
       factCard("Last placement", formatTimestamp(order.last_placement_at ?? null)),
     );
@@ -900,7 +999,8 @@ export class OperatorConsoleView {
       idCell.append(idCode);
       row.append(idCell);
       const statusCell = element("td");
-      statusCell.append(badge(order.status ?? "UNKNOWN"));
+      const displayStatus = strategyDisplayStatus(order);
+      statusCell.append(badge(displayStatus, statusTone(displayStatus)));
       row.append(statusCell);
       appendTableCell(row, formatPrice(order.limit_price));
       appendTableCell(row, formatNumber(order.total_size));

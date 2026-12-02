@@ -3,19 +3,21 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stages 2B, 3, 4, 5A, 5B, 5C, and 5D approved 2026-12-01 |
+| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stages 2B, 3, 4, 5A, 5B, 5C, 5D, and 6A approved 2026-12-01 |
 | Checklist or objective | Replace the experimental browser UIs after the application command boundary is stable |
-| Last evidence review | 2026-12-01, Stage 5D complete after frontend, complete local Python, mandatory regression, runtime-restart, and repository-graph validation |
-| Implementation | Stages 1, 2A, 2B, 3, 4, 5A, 5B, 5C, and 5D implemented; prerequisite Execution Core checklist item 7 complete; console Stage 6 not started |
+| Last evidence review | 2026-12-01, Stage 6A complete after frontend, complete local Python, mandatory regression, runtime-restart, and repository-graph validation |
+| Implementation | Stages 1, 2A, 2B, 3, 4, 5A, 5B, 5C, 5D, and 6A implemented; prerequisite Execution Core checklist item 7 complete; destructive Stage 6B cutover not started |
 
 > `ACCEPTED` records the reviewed target between implementation stages. Stages
-> 1, 2A, 2B, 3, 4, 5A, 5B, 5C, and 5D are implemented; Stage 6 is not active. The unified
+> 1, 2A, 2B, 3, 4, 5A, 5B, 5C, 5D, and 6A are implemented. The unified
 > console provides monitoring, review-bound single-order/span creation, and
 > reviewed per-order Cancel, Rehide, reprice-now, and move-revealed commands,
 > original-root strategy maintenance, active-root backup portability, explicit
 > runtime/lifecycle recovery, and reviewed guarded Clear All.
-> The current HTML prototypes remain supported for workflows not yet migrated
-> until Stage 6 is separately reviewed, validated, and cut over.
+> Stage 6A adds conservative unresolved-exposure parity, fail-closed creation
+> policy admission, complete strategy/repricing/fee monitoring, and the legacy
+> safety matrix. The HTML prototypes remain tracked but are not operator-policy
+> authority. Their deletion remains separately gated as Stage 6B.
 
 ## Problem
 
@@ -47,13 +49,16 @@ would not meet that requirement.
   error and shutdown preserves ingress through `DRAINING`.
 - `ui_stealth_orders_manager.html` and `ui_order_span_builder.html` are the two
   retained mutation-capable browser clients. Both are standalone
-  HTML/JavaScript prototypes. The Stage 5D unified console provides runtime,
+  HTML/JavaScript prototypes. The Stage 6A unified console provides runtime,
   strategy-family, market, lifecycle-delivery, and execution evidence views
   plus reviewed single-order/span creation and reviewed per-order Cancel,
   Rehide, reprice-now, and move-revealed commands, reviewed original-root
   target/replacement/price-condition maintenance, and lossless-v2 export plus
   reviewed v2/v1/legacy import, independent reviewed runtime/lifecycle recovery,
-  and reviewed guarded cleanup through the existing command path.
+  and reviewed guarded cleanup through the existing command path. One shared
+  exposure classifier now governs navigation, selection, interventions, and
+  cleanup; overview/detail monitoring includes condition, sizing, anchor,
+  status, exposure, repricing, and fee-regime evidence.
 - Stage 2B pins Node.js 26.14.0 and npm 11.21.3, commits exact direct
   dependencies and `package-lock.json`, and routes setup, release validation,
   and deployment through `scripts/operator_console.sh`. Setup now provisions
@@ -286,9 +291,19 @@ radius review before source changes.
      deliberate resend. The browser never removes rows optimistically or
      replays a sent/unknown cleanup. Browser pause/shutdown controls remain
      outside this plan unless separately justified and reviewed.
-6. **Cutover:** feature-parity review, production static health, delete both
-   prototypes and their exclusive tests/assets, complete-suite/release/graph
-   validation, and documentation reconciliation.
+6. **Cutover:**
+   - **Stage 6A implemented:** one conservative unresolved-exchange-exposure
+     classifier governs navigation, default selection, intervention eligibility,
+     and cleanup review; terminal ambiguity stays active and cancel-pending.
+     New single/span/import originations fail closed for cumulative-volume,
+     product-ratio, composite, and adaptive policies while historical persisted
+     rows remain projectable. Overview/detail monitoring exposes condition,
+     sizing, anchor, status, exposure, repricing, and fee-regime evidence. The
+     legacy visibility safety matrix is ported to Vitest. Browser-local draft
+     history and speculative calculators are explicitly retired, not migrated.
+   - **Stage 6B not started:** perform final production parity review, delete
+     both prototypes and their exclusive tests/assets, then run complete-suite,
+     release, graph, restart, and documentation reconciliation.
 
 ## Acceptance Criteria
 
@@ -311,9 +326,9 @@ radius review before source changes.
 
 ## Open Decisions
 
-No Stage 2B, Stage 3, Stage 4, Stage 5A, Stage 5B, Stage 5C, or Stage 5D decision remains
+No Stage 2B, Stage 3, Stage 4, Stage 5A, Stage 5B, Stage 5C, Stage 5D, or Stage 6A decision remains
 open. The repository pins Node.js 26.14.0, npm 11.21.3, and exact direct package
-versions; the lockfile owns the complete transitive resolution. Stage 6 and any
+versions; the lockfile owns the complete transitive resolution. Stage 6B and any
 browser pause/shutdown controls still require separate scope review and operator
 approval before implementation.
 
@@ -358,7 +373,11 @@ wrapper, controller/DOM/wire coverage, and the existing server wind-down and
 guarded transaction. It binds review to the complete projected logical identity
 set plus runtime/lifecycle evidence, requires exact destructive confirmation,
 surfaces structured blocked cancellation evidence, and preserves projections
-until authoritative refresh. Stage 6 remains separately gated.
+until authoritative refresh. Stage 6A is implemented by
+`strategy-exposure.ts`, its shared consumers, the creation-policy admission
+boundary, `view-model.ts`, `view.ts`, and complete TypeScript/Python safety
+coverage. Historical schema variants remain decodable but cannot be newly
+originated. Stage 6B deletion remains separately gated.
 
 The prerequisite application boundary is also implemented: every retained
 mutation and runtime control reaches `ExecutionCore`, generic parent CRUD is

@@ -12,6 +12,13 @@ import {
   OperatorRequestNotSentError,
   OperatorRpcError,
 } from "./protocol/session";
+import {
+  hasActiveStrategyAutomation,
+  hasPendingStrategyMutation,
+  hasUnresolvedExchangeExposure,
+  isActiveStrategyOrder,
+  isOperatorCancellationRequested,
+} from "./strategy-exposure";
 
 export type StrategyInterventionKind =
   | "cancel"
@@ -126,13 +133,6 @@ type StrategyInterventionListener = (
   state: StrategyInterventionState,
 ) => void;
 
-const ACTIVE_STATUSES = new Set([
-  "HIDDEN",
-  "PENDING",
-  "TRIGGERED",
-  "REVEALED",
-]);
-
 const EMPTY_CONTEXT: StrategyInterventionContext = {
   connectionReady: false,
   engineState: null,
@@ -186,37 +186,6 @@ function anchorState(
     : {};
 }
 
-function operatorCancellationRequested(order: OperatorStealthOrder): boolean {
-  const state = anchorState(order);
-  const pendingRearm = recordField(state, "pending_rearm");
-  return (
-    stringField(state, "operator_cancel_requested_at") !== null ||
-    pendingRearm?.return_to_hidden === false
-  );
-}
-
-function mutationPending(order: OperatorStealthOrder): boolean {
-  const state = anchorState(order);
-  return (
-    operatorCancellationRequested(order) ||
-    recordField(state, "pending_rearm") !== null
-  );
-}
-
-function unresolvedExchangeExposure(order: OperatorStealthOrder): boolean {
-  const state = anchorState(order);
-  return (
-    stringField(state, "active_placement_client_order_id") !== null ||
-    stringField(state, "active_exchange_order_id") !== null ||
-    recordField(state, "pending_rearm") !== null ||
-    numberValue(order.revealed_size) > numberValue(order.executed_size)
-  );
-}
-
-function isActive(order: OperatorStealthOrder): boolean {
-  return order.status !== undefined && ACTIVE_STATUSES.has(order.status);
-}
-
 function anchorRepricingEnabled(order: OperatorStealthOrder): boolean {
   return (
     isRecord(order.anchor_repricing_policy_json) &&
@@ -263,9 +232,12 @@ export function buildInterventionAvailability(
     cancel = disabled("The operator session is not live.");
   } else if (context.engineState === null || context.engineState === "STOPPED") {
     cancel = disabled("Cancellation is unavailable after runtime stop.");
-  } else if (operatorCancellationRequested(order)) {
+  } else if (isOperatorCancellationRequested(order)) {
     cancel = disabled("Operator cancellation is already pending.");
-  } else if (!isActive(order) && !unresolvedExchangeExposure(order)) {
+  } else if (
+    !isActiveStrategyOrder(order) &&
+    !hasUnresolvedExchangeExposure(order)
+  ) {
     cancel = disabled("This order has no active automation or unresolved exposure.");
   } else {
     cancel = enabled("Stop automation and request managed withdrawal.");
@@ -277,7 +249,7 @@ export function buildInterventionAvailability(
     rehide = originatingGate;
   } else if (order.status !== "REVEALED") {
     rehide = disabled("Only a revealed order can be rehidden.");
-  } else if (mutationPending(order)) {
+  } else if (hasPendingStrategyMutation(order)) {
     rehide = disabled("Another withdrawal or rearm operation is pending.");
   } else if (numberValue(order.executed_size) > 0) {
     rehide = disabled("A revealed order with executed quantity cannot be rehidden.");
@@ -290,7 +262,7 @@ export function buildInterventionAvailability(
     move = originatingGate;
   } else if (order.status !== "REVEALED") {
     move = disabled("Only a revealed order can be moved.");
-  } else if (mutationPending(order)) {
+  } else if (hasPendingStrategyMutation(order)) {
     move = disabled("Another withdrawal or rearm operation is pending.");
   } else {
     move = enabled("Review an audited cancel-and-replace move.");
@@ -299,11 +271,11 @@ export function buildInterventionAvailability(
   let reprice: InterventionAvailability;
   if (originatingGate !== null) {
     reprice = originatingGate;
-  } else if (!isActive(order)) {
+  } else if (!hasActiveStrategyAutomation(order)) {
     reprice = disabled("Manual repricing requires an active strategy order.");
   } else if (!anchorRepricingEnabled(order)) {
     reprice = disabled("Anchor repricing is not enabled for this order.");
-  } else if (mutationPending(order)) {
+  } else if (hasPendingStrategyMutation(order)) {
     reprice = disabled("Another withdrawal or rearm operation is pending.");
   } else {
     reprice = enabled("Run one manual anchor-reprice pass.");

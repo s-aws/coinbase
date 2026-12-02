@@ -44,6 +44,13 @@ class ValidatedStealthCreationPolicies:
 _EnumT = TypeVar("_EnumT", bound=Enum)
 _MAX_COMPOSITE_DEPTH = 4
 _MAX_COMPOSITE_CONDITIONS = 16
+_DEFERRED_REVEAL_CONDITION_TYPES = frozenset(
+    {
+        RevealConditionType.CUMULATIVE_VOLUME,
+        RevealConditionType.PRODUCT_RATIO,
+        RevealConditionType.COMPOSITE,
+    }
+)
 
 
 def _fail(path: str, message: str) -> StealthCreationPolicyValidationError:
@@ -530,11 +537,41 @@ def validate_stealth_creation_policies(
     sizing_strategy: Any,
     anchor_repricing_policy: Any,
 ) -> ValidatedStealthCreationPolicies:
-    """Validate every extensible policy attached to a new logical order."""
+    """Validate every policy and its live operational support boundary.
+
+    The individual validators remain structural decoders for historical
+    projection and migration tooling.  New single orders and spans cross this
+    combined boundary, which rejects policies whose live market-data semantics
+    are not implemented.  This prevents structurally valid requests from
+    persisting orders that cannot make runtime progress.
+    """
+
+    validated_reveal_condition = validate_reveal_condition(reveal_condition)
+    condition_type = RevealConditionType(
+        validated_reveal_condition["type"]
+    )
+    if condition_type in _DEFERRED_REVEAL_CONDITION_TYPES:
+        raise _fail(
+            "reveal_condition.type",
+            (
+                f"'{condition_type.value}' is not operationally supported "
+                "for new orders"
+            ),
+        )
+
+    validated_sizing_strategy = validate_sizing_strategy(sizing_strategy)
+    sizing_type = RevealSizingStrategyType(
+        validated_sizing_strategy["type"]
+    )
+    if sizing_type is RevealSizingStrategyType.ADAPTIVE:
+        raise _fail(
+            "sizing_strategy.type",
+            "'adaptive' is not operationally supported for new orders",
+        )
 
     return ValidatedStealthCreationPolicies(
-        reveal_condition=validate_reveal_condition(reveal_condition),
-        sizing_strategy=validate_sizing_strategy(sizing_strategy),
+        reveal_condition=validated_reveal_condition,
+        sizing_strategy=validated_sizing_strategy,
         anchor_repricing_policy=validate_anchor_repricing_policy(
             anchor_repricing_policy
         ),

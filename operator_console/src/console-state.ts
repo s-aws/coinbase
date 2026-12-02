@@ -10,6 +10,7 @@ import type {
   StealthOrdersProjection,
   TickerNotificationParams,
 } from "./protocol/generated/operator-api";
+import { isActiveStrategyOrder } from "./strategy-exposure";
 
 export const MAX_CLIENT_LOGS = 100;
 export const MAX_MARKET_PRODUCTS = 128;
@@ -83,13 +84,6 @@ export type ConsoleAction =
   | { readonly type: "set-strategy-query"; readonly query: string }
   | { readonly type: "protocol-issue"; readonly issue: string | null };
 
-const ACTIVE_STATUSES = new Set([
-  "HIDDEN",
-  "PENDING",
-  "TRIGGERED",
-  "REVEALED",
-]);
-
 const EMPTY_REPRICING_STATS = {
   active_repricing_count: 0,
   total_reprices_executed: 0,
@@ -132,10 +126,6 @@ function boundedDashboard(state: DashboardState): DashboardState {
   };
 }
 
-function isActiveOrder(order: OperatorStealthOrder): boolean {
-  return order.status !== undefined && ACTIVE_STATUSES.has(order.status);
-}
-
 function chooseSelection(
   orders: Readonly<Record<string, OperatorStealthOrder>>,
   current: string | null,
@@ -146,12 +136,13 @@ function chooseSelection(
 
   const values = Object.values(orders);
   const activeRoot = values.find(
-    (order) => order.parent_client_order_id == null && isActiveOrder(order),
+    (order) =>
+      order.parent_client_order_id == null && isActiveStrategyOrder(order),
   );
   if (activeRoot !== undefined) {
     return activeRoot.client_order_id;
   }
-  const activeOrder = values.find(isActiveOrder);
+  const activeOrder = values.find(isActiveStrategyOrder);
   if (activeOrder !== undefined) {
     return activeOrder.client_order_id;
   }

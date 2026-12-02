@@ -62,12 +62,14 @@ This is a multithreaded Coinbase trading engine with:
 - Versioned dashboard JSON-RPC adapter (`dashboard_server.py` and
   `operator_api/`) over the typed Execution Core, with complete method
   param/result and notification schemas plus method-correlated producer
-  validation, a response-first bootstrap notification barrier, and two current
-  prototype browser consumers. The Stage 3 TypeScript/Vite console has a
+  validation, a response-first bootstrap notification barrier, one current
+  TypeScript consumer, and two retained prototype consumers. The Stage 6A
+  TypeScript/Vite console has a
   pinned, locked, deterministic build and is served as verified production
-  assets from the same operator listener. It provides read-only runtime,
-  strategy-family, market, lifecycle, and execution-evidence workflows while
-  retaining the legacy clients for mutations.
+  assets from the same operator listener. It provides authoritative monitoring,
+  reviewed creation/intervention/maintenance/portability/recovery/cleanup, and
+  one conservative unresolved-exposure classification while retaining the
+  legacy files only until the separately gated Stage 6B deletion.
 - Instance-owned finite-only market metrics, bounded best-effort `market_tick`
   persistence with unconstrained numeric prices, additive public-source and
   exact-execution identities, target-aware warm replay, and isolated legacy
@@ -148,12 +150,13 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
 
 ## UI and Ops Entry Points
 
-- Read-only browser console: `operator_console/`, served at the operator
-  listener root. Mutation-capable browser UIs:
-  `ui_stealth_orders_manager.html` and `ui_order_span_builder.html`. The
-  unified console implements Stage 3 projections and navigation but no trading
-  controls. The legacy pages remain current until stages 4-6 achieve validated
-  parity and cutover; see `design_specs/OPERATOR_CONSOLE.md`.
+- Unified browser console: `operator_console/`, served at the operator listener
+  root. Stage 6A provides authoritative runtime/strategy/exposure/repricing/fee
+  monitoring plus reviewed creation, interventions, maintenance, portability,
+  recovery, and guarded cleanup. `ui_stealth_orders_manager.html` and
+  `ui_order_span_builder.html` remain tracked only until the separately gated
+  Stage 6B cutover; their browser-local history and calculators are not
+  execution authority. See `design_specs/OPERATOR_CONSOLE.md`.
 - Hotpoint replication is configured per strategy/span and defaults off; no
   global Hotpoint control surface is supported.
 - Risk utility script: `__dangerous_delete_all_tables__.py` (destructive manual

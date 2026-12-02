@@ -186,6 +186,22 @@ def test_effective_duplicate_prices_are_rejected_before_creation():
             },
             "follow_up_retreat_jitter",
         ),
+        (
+            {
+                "reveal_condition": {
+                    "type": "product_ratio",
+                    "product_a": "BTC-USD",
+                    "product_b": "ETH-USD",
+                    "ratio_threshold": 20,
+                    "direction": "above",
+                }
+            },
+            "product_ratio.*not operationally supported",
+        ),
+        (
+            {"sizing_strategy": {"type": "adaptive"}},
+            "adaptive.*not operationally supported",
+        ),
     ),
 )
 def test_span_planner_uses_shared_creation_policy_validation(

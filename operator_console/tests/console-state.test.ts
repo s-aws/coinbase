@@ -35,6 +35,38 @@ describe("operator console state", () => {
     expect(state.market["BTC-USD"]?.price).toBe(95_000);
   });
 
+  it("selects a terminal root whose exchange exposure is unresolved", () => {
+    const closed = makeRootOrder({
+      client_order_id: "closed-root",
+      status: "CANCELLED",
+      revealed_size: 1,
+      executed_size: 0,
+      anchor_repricing_state_json: {
+        active_placement_client_order_id: null,
+        active_exchange_order_id: null,
+      },
+      revealed_orders: [{ placement_success: true }],
+    });
+    const unresolved = makeRootOrder({
+      client_order_id: "unresolved-root",
+      status: "CANCELLED",
+      revealed_size: 1,
+      executed_size: 0,
+      anchor_repricing_state_json: {},
+      revealed_orders: [{ placement_success: true }],
+    });
+    const bootstrap = makeBootstrap();
+    bootstrap.stealth_orders = makeStealthProjection([closed, unresolved]);
+    bootstrap.dashboard_state.stealth_orders = bootstrap.stealth_orders.orders;
+
+    const state = reduceConsoleState(createInitialConsoleState(), {
+      type: "bootstrap",
+      result: bootstrap,
+    });
+
+    expect(state.selectedOrderId).toBe("unresolved-root");
+  });
+
   it("merges runtime and stealth projections without losing identity", () => {
     const bootstrapped = reduceConsoleState(createInitialConsoleState(), {
       type: "bootstrap",

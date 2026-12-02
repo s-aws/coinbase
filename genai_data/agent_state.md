@@ -2,6 +2,63 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for approved unified operator-console Stage 6A
+  safety parity.
+- Completed objective: make the unified console safe enough for a later legacy
+  cutover without deleting either retained HTML client in this stage.
+- Approval: after a read-only Stage 6 parity and runtime-semantics review, the
+  operator explicitly approved the proposed Stage 6A implementation boundary
+  on 2026-12-01.
+- Implemented behavior and scope: centralize conservative unresolved-exchange-
+  exposure classification across strategy navigation, default selection,
+  interventions, and cleanup review; preserve the narrow proven-closed
+  external-cancellation exception; reject newly originated cumulative-volume,
+  product-ratio, composite, and adaptive-sizing policies through the existing
+  creation-policy boundary while retaining tolerant projection/hydration of
+  historical rows; add authoritative condition, sizing, anchor, exposure,
+  status, repricing, and fee-regime monitoring; migrate the meaningful legacy
+  visibility matrix to TypeScript coverage; document that browser-local draft
+  history and speculative calculators will not be migrated; reconcile living
+  documentation and repository-graph evidence; run complete validation; create
+  one task-ending commit; and restart the canonical runtime while keeping it
+  `PAUSED`.
+- Evidence motivating the boundary: the unified active predicate omits
+  terminal unresolved quantity and ambiguous-placement cases covered by the
+  retained manager; live ticker snapshots do not supply cumulative-volume
+  `trade_volume` or product-ratio paired prices; adaptive reveal sizing calls
+  manager providers that currently return fixed placeholder values (zero
+  recent volume and baseline 1000); and composite evaluation retains the same
+  separately deferred compatibility semantics.
+- Explicit non-goals: no Stage 6B deletion of
+  `ui_stealth_orders_manager.html` or `ui_order_span_builder.html`; no repair of
+  cumulative-volume, product-ratio, composite, or adaptive market-data
+  semantics; no schema/database mutation; no live order creation,
+  cancellation, cleanup, exchange activity, deployment, production-data reset,
+  `products.json` edit, Git push, runtime Pause/Shutdown browser controls, or
+  automatic replay of an operator command.
+- Baseline and preserved user state: implementation began from `prod` at
+  `06632fba`; the pre-existing runtime-generated `products.json` modification
+  remains unstaged and untouched. Canonical runtime PID 382449 received SIGINT,
+  exited cleanly, and released port 8765. After the surrounding tool-server
+  restart ended the first replacement attachment, the same
+  `./.venv/bin/python3.14 -m main` command was started again and now runs as
+  PID 391540 in attached session 3275 on `100.67.27.6:8765`.
+- Completion evidence: canonical frontend validation passes deterministic
+  protocol generation, ESLint, strict typecheck, all 112 Vitest cases,
+  production build, and two-asset verification with manifest
+  `a84fd6b81e7dda766bee27399daccf0721c2a59e36ae4fe2c3ba292903a7541b`.
+  The mandatory regression gate passes 1,350 tests; the complete local Python
+  gate passes 2,209 tests with 11 external tests deselected. Repository-graph
+  validation records 435 files, 12,294 symbols, 1,752 indexed tests, and 222
+  semantic records with no mismatches, parse findings, fatal errors, or
+  history-snapshot errors. Post-restart HTTP and JSON-RPC health report the new
+  manifest, exact `PAUSED` state, admission closed, zero in-flight work, a
+  running lifecycle-delivery worker, no undelivered events, and no
+  quarantines. The clean-worktree release wrapper also passes its locked
+  frontend, complete non-external Python, repository-graph, diff, and final
+  cleanliness checks. No live order, intervention, recovery, cleanup, or
+  exchange mutation was sent.
+
 - Workflow stage: `COMPLETE` for approved unified operator-console Stage 5D.
 - Completed objective: add one independently reviewed destructive Clear All
   workflow to the unified console through the existing typed

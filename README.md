@@ -26,11 +26,14 @@ tracks the corresponding Coinbase placement.
   and monotonic deadlines. Price and spread holds may be zero seconds or require
   a continuous true interval; false, unusable, lost, or temporally disordered
   evidence resets the hold safely.
-- Compatibility evaluators for cumulative volume, product ratio, and composite
-  conditions.
+- Historical row hydration and projection compatibility for cumulative-volume,
+  product-ratio, and composite conditions. New originations reject these modes
+  until authoritative live inputs and end-to-end semantics are implemented.
 - Configured-limit, top-of-book, and midpoint reveal pricing. Top-of-book and
   midpoint are post-only; the persisted pricing policy survives restart.
-- Fixed, staged tranche/iceberg, and volume-adaptive reveal sizing.
+- Fixed and staged tranche/iceberg reveal sizing. Historical adaptive-sizing
+  rows remain inspectable, but new originations reject adaptive sizing because
+  its live volume providers are not authoritative.
 - Audited manual movement of revealed orders, anchor-based repricing policy,
   confirmed same-order Rehide, and configurable new-child price retreat.
 - Reveal threshold offsets follow the configured limit independently for each
@@ -99,8 +102,10 @@ tracks the corresponding Coinbase placement.
   quarantine, exact requeue, and operator health. The former synchronous
   lifecycle registry is retired; secondary reveal history remains
   non-authoritative.
-- Two browser tools: stealth management and order-span creation, both using
-  the embedded versioned JSON-RPC operator transport.
+- One unified TypeScript operator console plus two retained legacy HTML pages,
+  all using the embedded versioned JSON-RPC operator transport. The HTML pages
+  remain only for the separately gated cutover and are not the current source
+  of operator-policy truth.
 - Optional hotpoint auto-replication with per-order opt-in, rate limiting,
   and decay cleanup. Per-strategy opt-in is the sole enablement gate.
 - Optional fail-soft cross-venue market-intelligence libraries remain for
@@ -261,7 +266,7 @@ console:
 xdg-open http://localhost:8765/
 ```
 
-The Stage 5D console can inspect a paused engine. Its creation composer,
+The Stage 6A console can inspect a paused engine. Its creation composer,
 originating Rehide/reprice-now/move-revealed interventions, and backup import
 are enabled only while the runtime is exactly `RUNNING` and admitting new
 work. Reviewed per-order Cancel remains available as a wind-down action through
@@ -279,14 +284,14 @@ quarantine work prevents strategy activation instead of being skipped.
 ### 5. Connect an operator UI
 
 With the configuration above, the engine exposes its unauthenticated JSON-RPC
-operator protocol at `ws://localhost:8765` and the built Stage 5D console at
+operator protocol at `ws://localhost:8765` and the built Stage 6A console at
 `http://localhost:8765/`. The console shows runtime, lifecycle, market,
 strategy-family, and execution evidence and provides a review-bound composer
 for new single stealth orders and deterministic spans plus reviewed per-order
 Cancel, Rehide, reprice-now, and move-revealed interventions, root-owned
 maintenance, active-root backup portability, explicit runtime recovery, and
-reviewed guarded cleanup. The two legacy pages remain
-supported for workflows not yet migrated. `main` reads
+reviewed guarded cleanup. The two legacy pages remain present only for the
+separately gated Stage 6B cutover. `main` reads
 `DASHBOARD_SERVER_HOST`, falling
 back to `HOSTNAME`, then `localhost`; `DASHBOARD_SERVER_PORT` defaults to
 `8765`. Settings are read when `main()` starts and are passed explicitly to the
@@ -305,7 +310,7 @@ port, or configure a proxy for the page's expected endpoint. A wildcard bind
 such as `0.0.0.0` is not a client destination. The server provides plain `ws`,
 so pages choosing `wss` under HTTPS need TLS termination in front of it.
 
-#### Use the Stage 5D console
+#### Use the Stage 6A console
 
 When running from a source checkout, build and verify the production assets
 before starting `python -m main`:
@@ -330,8 +335,9 @@ Use the three console views as follows:
 
 - **Overview** shows the engine lifecycle and admission state, total and
   categorized in-flight work, lifecycle-delivery health, current market
-  observations, active-strategy and position counts, and the recent bounded
-  operator log. Its recovery card keeps global runtime Resume separate from
+  observations, logical-strategy status and unresolved-exposure counts,
+  repricing activity, fee-regime telemetry, position counts, and the recent
+  bounded operator log. Its recovery card keeps global runtime Resume separate from
   exact lifecycle-delivery requeue and requires an immutable review for either
   command. Its separate Clear All card freezes the complete projected logical
   identity set plus runtime and lifecycle evidence before permitting guarded
@@ -339,9 +345,12 @@ Use the three console views as follows:
 - **Strategies** defaults to active strategy families. Select **All** to include
   settled families, or search by client order ID, parent client order ID,
   product, side, or status. Select a root or child to inspect quantities,
-  reveal condition, family members, active placement identity, and the bounded
-  execution timeline. A terminal root remains visible when it contains an
-  active child; a child whose parent projection is unavailable is surfaced at
+  reveal condition, sizing strategy, anchor policy, conservative exchange
+  exposure classification, family members, active placement identity, and the
+  bounded execution timeline. A terminal order with unresolved exchange
+  exposure remains in the active view and is labeled **CANCEL PENDING**; only
+  the strict proven-external-close case is excluded. A terminal root also
+  remains visible when it contains an active child; a child whose parent projection is unavailable is surfaced at
   the top level with an explanatory tooltip. The selected strategy also owns a
   reviewed intervention card; its disabled actions explain which authoritative
   state or runtime gate is missing. A separate maintenance card always targets
@@ -354,9 +363,16 @@ Use the three console views as follows:
   reveal condition, sizing, pricing/follow-up/target/replacement behavior,
   optional anchor-repricing guardrails, Hotpoint replication, and notes. Single
   orders support fixed or tranche sizing; spans intentionally use fixed sizing
-  because the server allocates every rung. Cumulative-volume, product-ratio,
-  composite, and adaptive policies remain typed API capabilities but are not
-  exposed in this UI yet.
+  because the server allocates every rung. The server creation boundary admits
+  only price, time-delay, or spread conditions and fixed or tranche sizing.
+  Cumulative-volume, product-ratio, composite, and adaptive variants remain in
+  the typed schema for historical projection and backup compatibility, but new
+  single, span, and import originations reject them before persistence.
+
+The legacy pages' browser-local draft autosave, local history, and speculative
+price/fee calculators are intentionally not migrated. Reviewed immutable
+requests, canonical server span plans, authoritative projections, and durable
+audit records replace those non-authoritative browser copies.
 
 **Review request** is a safety boundary. It generates the UUID identity and
 freezes the exact request. A span is also sent to the read-only
@@ -488,10 +504,12 @@ logical ownership. Market rows, navigation rows, logs, and execution evidence
 are deliberately bounded browser projections, not substitutes for durable
 audit history.
 
-The Stage 5D console still contains no runtime Pause or runtime Shutdown
+The Stage 6A console still contains no runtime Pause or runtime Shutdown
 controls. Filtering, searching, and selecting rows are browser-local and send
-no mutation. The legacy pages remain available only for retained compatibility
-workflows until the separately reviewed cutover stage.
+no mutation. The legacy pages remain present only until the separately reviewed
+Stage 6B cutover. Their local calculations and unsupported deferred-condition
+controls must not be treated as execution authority; the server creation
+boundary rejects unsupported new policies.
 
 If the page does not reach **Live**, first verify the listener and built assets:
 
@@ -525,6 +543,10 @@ notifications until its successful bootstrap response is sent; it then gets
 fresh runtime and stealth catch-up projections before normal live updates.
 Correlated read responses such as deployment health remain available without
 bootstrap. Legacy ad-hoc `type` messages are unsupported.
+
+Neither retained page bypasses the Stage 6A creation policy. New
+cumulative-volume, product-ratio, composite, or adaptive-sizing requests fail
+closed even if an old control can still construct such a payload.
 
 Hotpoint replication is an off-by-default option on each created strategy (or
 span). That checkbox is the only enablement control; there is no global
@@ -633,7 +655,7 @@ and verifies terminal cleanup without retained per-order state.
 | `dashboard_server.py` | Instance-owned embedded HTTP/WebSocket operator listener, JSON-RPC dispatch, bounded fanout, and state-notification adapter composed by `main.py` |
 | `order.py` | Legacy Python compatibility adapter; originating spans route through the shared `ExecutionCore` |
 | `operator_api/` | Strict JSON-RPC framing, verified production static delivery, and complete method-param/result and notification schemas |
-| `operator_console/` | Stage 5D TypeScript/Vite operator console, bounded projection state, review-bound single/span creation, per-order interventions, root maintenance, backup portability, explicit recovery, guarded cleanup, and schema-derived client contracts |
+| `operator_console/` | Stage 6A TypeScript/Vite operator console, bounded projection state, conservative unresolved-exposure classification, condition/sizing/anchor/repricing/fee monitoring, review-bound single/span creation, per-order interventions, root maintenance, backup portability, explicit recovery, guarded cleanup, and schema-derived client contracts |
 
 Deeper architecture, configuration, and message-contract references are
 indexed by [ai-context.md](ai-context.md). Current code, schema, configuration,
