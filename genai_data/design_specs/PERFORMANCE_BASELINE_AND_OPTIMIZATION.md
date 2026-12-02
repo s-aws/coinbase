@@ -2,14 +2,15 @@
 
 | Field | Value |
 |---|---|
-| Status | `DRAFT` |
-| Operator approval | Durable codification and read-only investigation approved on 2026-12-02; implementation approval pending |
+| Status | `ACCEPTED` |
+| Operator approval | Stage 10.1 measurement plan approved on 2026-12-02; Stage 10.2A implementation approval pending |
 | Checklist or objective | Post-modular-monolith Stage 10 |
-| Last evidence review | 2026-12-02 `prod` at `03f47baa` |
+| Last evidence review | 2026-12-02 `prod` at `1a2745ba` |
 | Implementation | Not started |
 
-> This draft records the objective that follows the completed modular-monolith
-> boundary checklist. It does not authorize runtime instrumentation,
+> This accepted design records the objective that follows the completed
+> modular-monolith boundary checklist. It does not authorize implementation,
+> runtime instrumentation,
 > optimization, database mutation, live exchange work, or process extraction.
 
 ## Problem
@@ -71,7 +72,7 @@ optimization.
   critical section; this is a candidate for measurement, not proof of the
   highest-cost bottleneck.
 
-## Decision Under Review
+## Accepted Decision
 
 Continue with one modular-monolith process while establishing a reproducible,
 exchange-free performance baseline and bounded component-level attribution.
@@ -304,24 +305,28 @@ Stage 10 is complete only when:
 7. any remaining candidates and process-extraction triggers are explicitly
    deferred with evidence rather than silently dropped.
 
-## Open Decisions
+## Resolved Stage 10.1 Decisions
 
-1. Which baseline and pressure workload sizes should be selected after a smoke
-   calibration on the current host?
-2. How many repeated baseline runs are required before setting a host-variance
-   tolerance and proposing SLOs? The current recommendation is at least five.
-3. Which measured bottleneck, if any, justifies later production-owned bounded
+1. Select baseline and pressure workload sizes only after a bounded smoke
+   calibration on the current host; record the selected sizes in every report.
+2. Require at least five repeated baseline runs before setting a host-variance
+   tolerance or proposing SLOs.
+
+## Decisions Deferred Until Baseline Evidence
+
+1. Which measured bottleneck, if any, justifies later production-owned bounded
    counters rather than continued harness-only observation?
-4. What maximum steady-state CPU/memory overhead would be acceptable for any
+2. What maximum steady-state CPU/memory overhead would be acceptable for any
    later production instrumentation?
-5. Which subset, if any, should eventually be exposed through operator health
+3. Which subset, if any, should eventually be exposed through operator health
    rather than retained in benchmark reports and logs?
 
 ## Implementation Mapping
 
-Not started. Stage 10.0 is a documentation and read-only investigation stage.
-The proposed Stage 10.2A boundary changes harness/test/documentation/graph
-artifacts only; Stage 10.2B additionally permits isolated test-database work.
-Both remain pending review and explicit implementation approval. Production
-runtime instrumentation and optimization remain later, separately approved
-work.
+Not started. Stage 10.0 documentation and read-only investigation are complete,
+and the Stage 10.1 measurement plan is accepted. The approved plan does not
+activate implementation. Stage 10.2A would change harness, test,
+documentation, and graph artifacts only, but still requires separate explicit
+implementation approval. Stage 10.2B additionally permits isolated
+test-database work and remains independently gated. Production runtime
+instrumentation and optimization remain later, separately approved work.

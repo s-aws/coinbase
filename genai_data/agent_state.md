@@ -2,18 +2,21 @@
 
 ## Status
 
-- Workflow stage: `PLANNING` for post-modular-monolith Stage 10, performance
-  baseline and evidence-driven optimization.
+- Workflow stage: `AWAITING_IMPLEMENTATION_APPROVAL` for Stage 10.2A, the
+  no-database attributable performance baseline harness.
 - Active objective: finish the original consistency-and-speed objective by
   establishing a reproducible component-level baseline, ranking measured
   bottlenecks, and optimizing one reviewed bottleneck at a time without
   weakening correctness, ordering, durability, backpressure, or recovery.
-- Approval boundary: on 2026-12-02 the operator explicitly approved durable
-  codification of the immediately proposed Stage 10 objective and continuation
-  into focused investigation. This authorizes documentation and read-only
-  evidence gathering only. It does not authorize runtime instrumentation,
-  source optimization, test/production database mutation, live exchange work,
-  Resume, placement, cancellation, process extraction, or deployment change.
+- Approval boundary: on 2026-12-02 the operator explicitly approved the Stage
+  10.1 measurement plan after Stage 10.0 codification and investigation. The
+  accepted plan is harness-first, exchange-free, and initially database-free;
+  it requires a versioned report, bounded percentile/resource evidence, at
+  least five repeated baseline runs before SLO proposals, and no speculative
+  optimization or production instrumentation. Agreement with this plan does
+  not authorize Stage 10.2A implementation, test/production database mutation,
+  live exchange work, Resume, placement, cancellation, process extraction, or
+  deployment change.
 - Verified motivation: modular-monolith checklist items 1 through 9 are
   complete, but their completion proves structural ownership and consistency,
   not speed. No current accepted artifact records comparable before/after
@@ -33,10 +36,11 @@
   shared PostgreSQL cursor/transaction lock, lifecycle delivery, and serialized
   REST read admission are measurement candidates. None is yet proven to be the
   dominant end-to-end bottleneck, so speculative optimization is forbidden.
-- Current design authority: the `DRAFT`
+- Current design authority: the `ACCEPTED`
   `design_specs/PERFORMANCE_BASELINE_AND_OPTIMIZATION.md` records the Stage 10
   objective, invariants, staged plan, acceptance criteria, and open decisions.
-  The draft authorizes no implementation.
+  The accepted design authorizes no implementation without the separate Stage
+  10.2A approval required by the reviewed workflow.
 - Planning conclusion: start harness-first and leave production owners
   untouched. Stage 10.2A should add one versioned JSON report contract plus
   no-database public-ticker, keyed-dispatch, fake-REST-admission, and existing
@@ -52,9 +56,10 @@
   implementation evidence. The complete local non-external gate passes 2,211
   tests with 11 external tests deselected, and graph build/check passes with
   zero findings or mismatches.
-- Next three actions: obtain explicit approval of the Stage 10.1 measurement
-  plan; after a separate explicit implementation approval, implement only
-  Stage 10.2A; then stop to review its evidence before Stage 10.2B.
+- Next three actions: obtain explicit Stage 10.2A implementation approval;
+  implement only the accepted no-database harness boundary; then stop to review
+  its measurements before proposing any Stage 10.2B database work or runtime
+  optimization.
 
 - Workflow stage: `COMPLETE` for the narrow terminal, externally created,
   base-sized market-order exact-reconciliation boundary. After approving the
@@ -1842,10 +1847,10 @@ backpressure, or recovery.
    inventory, critical paths, attribution gaps, staged approval boundaries,
    acceptance contract, checklist, and dedicated repository-graph route are
    codified and validated.
-2. `PLANNED` - Stage 10.1: review a reproducible measurement contract,
-   workload matrix, bounded report schema, instrumentation overhead budget,
-   blast radius, and explicit non-goals.
-3. `PENDING` - Stage 10.2A: after separate implementation approval, add the
+2. `APPROVED` - Stage 10.1: the reproducible measurement contract, workload
+   matrix, bounded report schema, harness-only overhead boundary, blast radius,
+   and explicit non-goals were accepted by the operator on 2026-12-02.
+3. `PLANNED` - Stage 10.2A: after separate implementation approval, add the
    harness-only report contract and no-database attributable workloads without
    changing production owners.
 4. `PENDING` - Stage 10.2B: after separately approving isolated test-database
