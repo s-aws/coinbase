@@ -2,6 +2,62 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the explicitly approved Stage 10.3
+  baseline analysis, bottleneck ranking, and provisional benchmark-budget
+  proposal. The stage stops before any confirmation-harness implementation or
+  runtime optimization.
+- Active objective: determine what the Stage 10.2A/10.2B evidence actually
+  proves, distinguish designed queueing and fixture artifacts from actionable
+  latency, and propose the smallest evidence-driven next boundary without
+  weakening consistency.
+- Analysis approval: after the Stage 10.2B evidence stop, the operator
+  explicitly approved Stage 10.3 on 2026-12-02. The approved boundary is
+  analysis and codification only: reuse the existing isolated-database report,
+  rerun the exchange-free/database-free baseline from a clean checkout,
+  quantify variance, rank confirmed/deprioritized/unknown candidates, propose
+  provisional reference-host budgets and one conditional first optimization,
+  reconcile documentation/graph evidence, validate, commit, and stop.
+- Explicit non-goals: no isolated- or production-database rerun, production
+  instrumentation, runtime code, schema, protocol, UI, configuration,
+  deployment, Resume, exchange call, order mutation, runtime restart,
+  process extraction, accepted production SLO, recurring timing gate,
+  optimization implementation, `products.json` edit/stage, or Git push.
+- Evidence provenance: the clean no-database rerun at `a730a4da` used Python
+  3.14.8/Linux, five repetitions, four passing workloads, zero violations,
+  and report SHA-256
+  `8d9fd885119f40d6368e37347d3879f589b45461e3f45fc7037bbf0ea867ac1a`.
+  Its p95 wall-time drift from the earlier run was -10.0% public ticker,
+  -0.6% keyed dispatch, -0.6% REST admission, and 0.0% operator publication;
+  across-repetition wall CV ranged from 0.16% to 4.22%. The existing
+  isolated-database report has matching file/stdout SHA-256
+  `aac44767c07dc94ce42c2eb39f8ade90007f7da4813306e89725afb7fba560ac`,
+  five passing repetitions, zero violations, and wall CV from 0.86% to 5.42%,
+  but honestly records a dirty Stage 10.2B worktree and has no clean cross-
+  session rerun.
+- Ranking conclusion: the 25-order private durable path is the largest
+  canonical steady-state surface at 108.342 ms batch p95 and 4.334 ms/order,
+  but its internal cause is not attributed. Shared-cursor contention is
+  confirmed under pressure (8.416 ms lock-wait p95, 86.1% of end-to-end p95),
+  but its causal share of private-path latency is unproven. Lifecycle backlog
+  delivery, keyed dispatch, operator publication, REST admission, and restart
+  measurements are intentionally configured or fixture-confounded and do not
+  justify optimizing their largest raw p95. No process-split trigger exists.
+- Provisional outcome: exact-workload reference-host ceilings are proposed in
+  the accepted performance design, but they are neither production SLOs nor
+  recurring gates. The smallest coherent conditional candidate is a bounded
+  post-commit lifecycle wake hint with the one-second durable poll retained as
+  fallback. It is not optimization-ready because the current fixture uses a
+  5 ms poll and starts the worker after backlog creation; a separately approved
+  production-equivalent idle-dispatcher confirmation case must come first.
+- Closeout validation: the clean five-repetition no-database baseline passed
+  four workloads with zero violations; `./scripts/run_tests.sh` passed 2,223
+  tests with 11 intentionally deselected in 20.23 seconds; JSONL parsing and
+  diff checks passed; and the isolated clean-product repository graph passed
+  with 441 files, 12,404 symbols, 1,772 indexed tests, 223 semantic records,
+  zero mismatches, and zero findings. The task stops for the operator to decide
+  whether to approve the confirmation harness. No Stage 10.4 implementation
+  follows implicitly.
+
 - Workflow stage: `COMPLETE` for Stage 10.2B, the isolated-test-database and
   recovery performance baseline. The required evidence-review stop is active
   before Stage 10.3 analysis or any optimization.
@@ -1977,11 +2033,20 @@ backpressure, or recovery.
    cleanup, regression coverage, full validation, documentation, and graph
    reconciliation completed on 2026-12-02. Production and live-exchange paths
    remained untouched; the evidence-review stop is active before Stage 10.3.
-5. `PENDING` - Stage 10.3: capture the baseline, quantify variance, rank
-   measured bottlenecks, and propose SLOs plus the first optimization.
-6. `DEFERRED` - Stage 10.4: optimize one measured bottleneck per reviewed and
+5. `COMPLETE` - Stage 10.3: the operator explicitly approved the analysis-only
+   boundary; the clean no-database rerun and existing isolated-database report
+   were compared, variance quantified, evidence ranked, exact-workload
+   reference-host ceilings proposed, and one conditional first optimization
+   recorded. The evidence does not yet attribute an optimization-ready
+   bottleneck or justify a process split.
+6. `PENDING` - Stage 10.3 confirmation gate: before considering the conditional
+   lifecycle wake hint, measure an already-idle dispatcher using the production
+   default poll interval and one post-start committed event. This isolated-test-
+   database harness mutation requires separate approval and must stop again for
+   evidence review.
+7. `DEFERRED` - Stage 10.4: optimize one measured bottleneck per reviewed and
    separately approved iteration, always comparing the identical workload.
-7. `DEFERRED` - Stage 10.5: promote stable regression limits and reopen process
+8. `DEFERRED` - Stage 10.5: promote stable regression limits and reopen process
    extraction only if a measured Stage 9.4 trigger survives smaller in-process
    remedies.
 

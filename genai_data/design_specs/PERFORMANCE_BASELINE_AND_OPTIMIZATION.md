@@ -3,17 +3,18 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Stage 10.1 plan, Stage 10.2A no-database harness, and Stage 10.2B isolated-database harness explicitly approved on 2026-12-02 |
+| Operator approval | Stage 10.1 plan, Stage 10.2A no-database harness, Stage 10.2B isolated-database harness, and Stage 10.3 evidence analysis explicitly approved on 2026-12-02 |
 | Checklist or objective | Post-modular-monolith Stage 10 |
-| Last evidence review | 2026-12-02 Stage 10.2B baseline from `prod` at `3285e3d1` plus the task worktree |
-| Implementation | Stages 10.2A and 10.2B complete; evidence-review stop active before Stage 10.3 |
+| Last evidence review | 2026-12-02 Stage 10.3 analysis of the clean no-database rerun at `a730a4da` and the Stage 10.2B isolated-database report |
+| Implementation | Stages 10.2A, 10.2B, and 10.3 complete; confirmation and optimization remain separately gated |
 
 > This accepted design records the objective that follows the completed
 > modular-monolith boundary checklist. Separate approval activated and
 > completed the Stage 10.2A no-database and Stage 10.2B isolated-test-database
-> harness boundaries. Runtime instrumentation, optimization, production-
-> database mutation, live exchange work, and process extraction remain
-> unauthorized.
+> harness boundaries plus the Stage 10.3 evidence analysis. The evidence does
+> not yet justify a runtime optimization. Production instrumentation,
+> optimization, production-database mutation, live exchange work, and process
+> extraction remain unauthorized.
 
 ## Problem
 
@@ -316,6 +317,103 @@ or optimization approval. Stage 10.3 remains a separate evidence-review step.
   disproved, or still unknown.
 - Propose initial SLOs and one smallest coherent optimization.
 
+Completed on 2026-12-02 under the separately approved analysis-only boundary.
+No production code, database, schema, protocol, configuration, deployment, or
+operator surface changed. The no-database baseline was rerun from a clean
+`a730a4da` checkout on Python 3.14.8/Linux; its report had SHA-256
+`8d9fd885119f40d6368e37347d3879f589b45461e3f45fc7037bbf0ea867ac1a`,
+five repetitions, four passing workloads, and zero violations. The isolated-
+database report had SHA-256
+`aac44767c07dc94ce42c2eb39f8ade90007f7da4813306e89725afb7fba560ac`,
+five repetitions, four passing workloads, exact stdout/file equivalence, and
+zero violations. Both used the same four-CPU reference host and Python
+runtime. The database report was produced from the exact Stage 10.2B task
+worktree later committed as `a30f4197`, but its metadata correctly records
+`git_dirty=true`; it therefore has only one cross-session sample and weaker
+provenance than the clean no-database rerun.
+
+#### Reproducibility and variance
+
+The clean no-database rerun remained close to the earlier Stage 10.2A evidence:
+
+| Workload wall time | Earlier p95 | Clean rerun p95 | Change | Across-repetition wall CV |
+|---|---:|---:|---:|---:|
+| Public ticker | 3.610 ms | 3.249 ms | -10.0% | 4.22% |
+| Keyed dispatch | 270.066 ms | 268.474 ms | -0.6% | 0.16% |
+| REST read admission | 32.101 ms | 31.909 ms | -0.6% | 0.35% |
+| Operator publication | 76.352 ms | 76.340 ms | 0.0% | 0.68% |
+
+Across-repetition wall CV in the isolated-database report was 1.94% for shared
+cursor contention, 5.42% for lifecycle backlog delivery, 1.67% for private
+durable quiescence, and 0.86% for restart/recovery. Five repetitions establish
+a useful reference-host snapshot, but they do not establish production-tail
+behavior or a portable SLO. Lifecycle has the highest observed run variance;
+public ticker has the largest cross-session drift.
+
+#### Ranked evidence
+
+| Priority | Surface | Evidence | Conclusion |
+|---:|---|---|---|
+| 1 | Private event to durable quiescence | 25-order batch p95 108.342 ms; amortized p95 4.334 ms/order; 238 items/s mean | Highest-impact canonical steady-state path measured, but the report does not split its database statements, lock admission, reducer work, and durable writes. It is optimization-relevant but not optimization-ready. |
+| 2 | Shared PostgreSQL cursor admission | Lock-wait p95 8.416 ms is 86.1% of 9.770 ms end-to-end p95; transaction-hold p95 is 1.296 ms | Contention on the one serialized connection is confirmed under eight-worker pressure. The isolated synthetic transaction does not prove how much of private-path latency it causes; a connection-pool or transaction-ownership change would be too broad without that attribution. |
+| 3 | Lifecycle outbox delivery | Backlog creation-to-delivery p95 67.092 ms; append-to-claim is 86.2% of that p95; delivery transaction p95 is 2.273 ms | The delivery transaction is disproved as the dominant cost in this fixture. The pre-claim number is not a production poll measurement: the fixture uses a 5 ms poll and starts the worker only after all 32 rows are appended, while production uses the one-second fallback poll. Production steady-state claim latency remains unknown. |
+| 4 | Operator publication | End-to-end p95 19.375 ms; publication wait is 70.2% of p95 | Acceptable in the one-client harness. The harness is clamped to a 10 ms interval while production defaults to 250 ms, so it measures serialization/fanout cost rather than production UI freshness. Multi-client fanout remains unknown. |
+| 5 | Keyed private dispatch | Same-key p95 203.122 ms and independent-key p95 51.212 ms are 99.5% and 97.9% queue wait | Expected pressure behavior, not a demonstrated defect: the fixture submits 200 simultaneous 1 ms jobs to four workers, while the runtime owns 16 workers and must preserve same-`client_order_id` FIFO. Removing same-key serialization is forbidden. |
+| 6 | Restart recovery | Snapshot recovery p95 102.009 ms is only 6.8% of the 1,504.141 ms full scenario p95 | Rehydration itself is not the dominant full-scenario cost. The result supplies no process-split trigger. |
+| 7 | Public ticker and REST admission | Queued ticker p95 is 1.332 ms with 0.004 ms service; rate-limited REST p95 is 3.390 ms with 0.310 ms fake service | Ticker queueing is small under zero-delay sinks. REST wait is the intended quota/cooldown protection and must not be shortened for benchmark speed, especially after observed real 429 pressure. Real sinks and Coinbase transport remain unmeasured. |
+
+No measurement supports a deployment-unit split. Every workload preserved its
+correctness contract, queues and claims drained, and maximum net thread and
+file-descriptor growth remained zero. The largest numbers are either an
+unattributed durable path, deliberate same-key serialization, configured rate
+protection, or a fixture that is not production-equivalent. Optimizing the
+largest raw p95 would therefore be speculative.
+
+#### Provisional reference-host budgets
+
+These are candidate benchmark ceilings for the exact versioned workloads, not
+accepted production SLOs and not recurring test gates. Correctness, exact
+durability, FIFO, cleanup, quiescence, zero exchange access, and zero net
+thread/file-descriptor growth remain hard gates regardless of timing.
+
+| Exact workload metric | Observed p95 | Candidate ceiling |
+|---|---:|---:|
+| Public ticker queued end-to-end | 1.332 ms | 2 ms |
+| Keyed dispatch independent/same-key end-to-end | 51.212 / 203.122 ms | 75 / 300 ms |
+| REST concurrent/rate-limited end-to-end | 2.528 / 3.390 ms | 4 ms, while never violating configured spacing/cooldown |
+| Operator publication end-to-end | 19.375 ms | 25 ms |
+| Shared cursor end-to-end / transaction hold | 9.770 / 1.296 ms | 15 / 2 ms |
+| Lifecycle backlog creation-to-delivery | 67.092 ms | 100 ms |
+| Private 25-order batch / amortized order | 108.342 / 4.334 ms | 150 / 6 ms |
+| Restart snapshot / complete recovery scenario | 102.009 / 1,504.141 ms | 150 / 2,000 ms |
+
+Promotion requires at least three clean, separate-session baseline reports on
+the reference-host class, an accepted policy for host variance, and a decision
+about whether the metric is a benchmark regression budget or a production
+SLI. The current evidence does not justify production-owned instrumentation or
+an operator-health protocol addition.
+
+#### Conditional first optimization candidate
+
+The smallest coherent candidate is a bounded in-process wake hint from the
+canonical post-commit lifecycle path to `StealthLifecycleDispatcher`, while
+retaining its one-second durable polling fallback. This would avoid lowering
+the poll interval and increasing idle database traffic; a lost hint would
+still converge through the durable outbox. It must not run before commit,
+bypass leasing/order, make delivery success part of the producer transaction,
+or weaken restart recovery.
+
+That candidate is **not ready for Stage 10.4 approval**. First, the existing
+isolated-database harness must gain one production-equivalent steady-state case:
+start an idle dispatcher with the default poll interval, commit one lifecycle
+event, and measure append-to-claim and append-to-delivery before and after the
+same wake mechanism. Acceptance for the future optimization would require an
+identical workload, p95 append-to-claim at or below 100 ms, no increase in idle
+claim polling, durable fallback delivery when the hint is absent, bounded stop,
+and unchanged ordering/quarantine/requeue behavior. This confirmation harness,
+its isolated test-database mutation, and any later runtime optimization each
+require separate approval.
+
 ### Stage 10.4 - Evidence-driven optimization iterations
 
 - Give every bottleneck its own reviewed plan and implementation approval.
@@ -355,14 +453,15 @@ Stage 10 is complete only when:
 2. Require at least five repeated baseline runs before setting a host-variance
    tolerance or proposing SLOs.
 
-## Decisions Deferred Until Baseline Evidence
+## Decisions After Baseline Evidence
 
-1. Which measured bottleneck, if any, justifies later production-owned bounded
-   counters rather than continued harness-only observation?
-2. What maximum steady-state CPU/memory overhead would be acceptable for any
-   later production instrumentation?
-3. Which subset, if any, should eventually be exposed through operator health
-   rather than retained in benchmark reports and logs?
+1. No measured surface yet justifies production-owned bounded counters; the
+   next evidence should remain harness-owned.
+2. A production instrumentation overhead budget remains deferred because no
+   production instrumentation is proposed.
+3. No performance metric is ready for operator health. Production UI
+   freshness, multi-client fanout, real Coinbase transport, and production-
+   default lifecycle claim latency remain unknown.
 
 ## Implementation Mapping
 
@@ -373,6 +472,8 @@ harness, test, documentation, and graph artifacts only; Stage 10.2B also
 refactored the existing recovery stress scenario into one shared fixture and
 extracted its existing private-dispatch quiescence wait so benchmark and stress
 commands retain a single behavior path. Both stages produced a passing smoke
-plus five-repetition baseline. Stage 10.3 measurement analysis and all
-production runtime instrumentation or optimization are later, separately
-approved work.
+plus five-repetition baseline. The separately approved Stage 10.3 analysis
+completed on 2026-12-02 and found no optimization-ready bottleneck or process-
+split trigger. A production-equivalent lifecycle confirmation harness, all
+production runtime instrumentation, and every optimization remain later,
+separately approved work.
