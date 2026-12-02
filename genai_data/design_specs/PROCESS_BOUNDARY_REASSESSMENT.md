@@ -75,9 +75,10 @@ must be reviewed before a process split.
 - [`dashboard_server.py`](../../dashboard_server.py) is a narrow transport over
   `ExecutionCore`, but its JSON-RPC request UUID is correlation-only. The
   protocol explicitly advertises no generic idempotent replay, and the current
-  supported deployment is unauthenticated and loopback-only. A network hop
-  cannot safely retry an indeterminate mutation without a durable command
-  identity and authentication design.
+  supported browser route is identity/origin-authenticated through private
+  Tailscale Serve while the Python listener remains loopback-only. That secure
+  network hop still cannot safely retry an indeterminate mutation without a
+  durable command identity.
 - [`core/periodic_reconciler.py`](../../core/periodic_reconciler.py) uses an
   injected read capability, but its report callback directly requests
   authoritative execution work and can pause the runtime. Startup

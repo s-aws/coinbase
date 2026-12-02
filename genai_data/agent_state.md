@@ -2,6 +2,57 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved private remote operator-access
+  boundary.
+- Completed objective: keep the Python operator listener exactly loopback-only
+  while making the unified browser console available through persistent,
+  private Tailscale Serve HTTPS/WSS with application identity, Origin, RPC
+  capability, connection, message, queue, and request-rate enforcement.
+- Approval: after the remote-browser deployment boundary was reviewed, the
+  operator explicitly approved the complete implementation, setup/deployment,
+  documentation, validation, commit, and canonical-runtime restart scope on
+  2026-12-01 and confirmed localhost-only plus persistent setup rather than an
+  ad hoc host configuration.
+- Implemented scope: one shared `OperatorAccessPolicy` authenticates exact
+  Tailscale logins and HTTPS origins; browser capabilities exclude runtime
+  Pause and Shutdown and are rechecked server-side; a random local health
+  principal is status-only and excluded from browser fanout; the transport
+  binds only `127.0.0.1`, limits browser connections/messages/queues/rates, and
+  serves hardened same-origin assets. Setup idempotently installs and verifies
+  private Tailscale Serve, rejects authoritative `AllowFunnel` state, persists
+  the current Linux account as Tailscale operator when needed, and writes an
+  ignored owner-only access contract. Deployment requires that contract,
+  rechecks Serve/Funnel state, and starts paused with an ephemeral health
+  credential. Living documentation and deployment/test coverage describe the
+  remote-browser workflow.
+- Explicit non-goals: no public Funnel or custom public proxy, direct tailnet
+  or wildcard Python bind, browser Pause/Shutdown, Coinbase order/intervention/
+  recovery/cleanup command, database/schema mutation, production reset,
+  `products.json` edit, Git push, or tailnet ACL mutation. Tailnet policy
+  remains an administrator-owned first authorization layer.
+- Baseline and preserved user state: implementation began from `prod` at
+  `c65c2be7`; the pre-existing runtime-generated `products.json` modification
+  remains unstaged and untouched. Old canonical PID 396103 received SIGINT,
+  exited, and released its former `100.67.27.6:8765` listener. Canonical
+  `./.venv/bin/python3.14 -m main` now runs as PID 411156 on only
+  `127.0.0.1:8765`.
+- Completion evidence: Tailscale operator `sgroom`, mode-`0600`
+  `.local/operator-access.env`, private tailnet-only Serve URL
+  `https://coinbase-base.tail08d4ab.ts.net/`, and absent authoritative
+  `AllowFunnel` all verify. Direct `100.67.27.6:8765` fails while local health
+  and private HTTPS succeed. A real WSS browser bootstrap reports exact
+  `PAUSED`, advertises Resume but not Pause/Shutdown, and a raw browser Pause
+  request is denied as `METHOD_NOT_FOUND`. Authenticated runtime health proves
+  admission closed, no stop or pending startup transition, zero in-flight
+  work, lifecycle worker/storage healthy, zero undelivered work, and zero
+  quarantines. The complete local gate passes 2,184 tests with 11 external
+  tests deselected; frontend protocol/lint/typecheck, all 115 Vitest cases, and
+  production build pass with manifest
+  `6d485a9823d739bfabe43783ea6368617fdef696c995f6f4bfdfad461ea7c215`.
+  Repository-graph write/check passes with 433 files, 12,167 symbols, 1,743
+  indexed tests, and 222 semantic records, with no mismatches, parse findings,
+  fatal errors, or history-snapshot errors. No live trading mutation was sent.
+
 - Workflow stage: `COMPLETE` for approved unified operator-console Stage 6B
   production cutover.
 - Completed objective: close the final operator-visible parity defects, retire the

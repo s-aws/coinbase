@@ -76,6 +76,7 @@ from order import (
     configure_runtime_dependencies as configure_order_runtime_dependencies,
 )
 from operator_projection import OperatorProjectionStore
+from operator_api.access import OperatorAccessPolicy
 from operator_api.static_assets import OperatorStaticAssets
 
 
@@ -349,11 +350,23 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         },
         market_metrics_reader=market_metrics_tracker,
     )
-    static_assets = OperatorStaticAssets()
+    operator_access_policy = OperatorAccessPolicy(
+        allowed_tailscale_logins=(
+            settings.operator_allowed_tailscale_logins
+        ),
+        allowed_origins=settings.operator_allowed_origins,
+        internal_health_token=(
+            settings.operator_internal_health_token
+        ),
+    )
+    static_assets = OperatorStaticAssets(
+        access_policy=operator_access_policy,
+    )
     operator_transport = OperatorWebSocketTransport(
         execution_core=execution_core,
         operator_projection=operator_projection,
         static_assets=static_assets,
+        access_policy=operator_access_policy,
         host=settings.dashboard_host,
         port=settings.dashboard_port,
         state_publish_interval_seconds=(

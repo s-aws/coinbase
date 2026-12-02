@@ -10,9 +10,11 @@ trading runtime. Browser endpoints remain documented in
 """
 import asyncio
 import json
+from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from time import monotonic
 from threading import Event, Lock, Thread, current_thread
 from types import MappingProxyType
 from typing import (
@@ -38,6 +40,7 @@ from logging_service import get_logger
 from core.enums import (
     EngineState,
     FollowUpRevealDirection,
+    OperatorConnectionKind,
     OperatorErrorReason,
     OperatorNotificationMethod,
     OperatorOutcome,
@@ -76,6 +79,11 @@ from operator_api.protocol import (
     encode_error,
     encode_notification,
     encode_success,
+)
+from operator_api.access import (
+    OperatorAccessPolicy,
+    OperatorAccessRejected,
+    OperatorPrincipal,
 )
 from operator_api.static_assets import OperatorStaticAssets
 from operator_projection import OperatorProjectionStore
@@ -127,6 +135,11 @@ _DASHBOARD_CLIENT_CLOSE_TIMEOUT_SECONDS = 0.5
 _DASHBOARD_START_TIMEOUT_SECONDS = 5.0
 _DASHBOARD_STOP_TIMEOUT_SECONDS = 5.0
 _DASHBOARD_ACTIVE_REQUEST_DRAIN_TIMEOUT_SECONDS = 3.0
+_DASHBOARD_MAX_BROWSER_CONNECTIONS = 4
+_DASHBOARD_MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+_DASHBOARD_MAX_QUEUED_MESSAGES = 8
+_DASHBOARD_REQUEST_RATE_LIMIT = 60
+_DASHBOARD_REQUEST_RATE_WINDOW_SECONDS = 10.0
 _DASHBOARD_THREAD_JOIN_TIMEOUT_SECONDS = (
     _DASHBOARD_ACTIVE_REQUEST_DRAIN_TIMEOUT_SECONDS
     + _DASHBOARD_STOP_TIMEOUT_SECONDS
@@ -151,6 +164,7 @@ class OperatorWebSocketTransport:
         execution_core: ExecutionCore,
         operator_projection: OperatorProjectionStore,
         static_assets: OperatorStaticAssets,
+        access_policy: OperatorAccessPolicy,
         host: str,
         port: int,
         state_publish_interval_seconds: float,
@@ -161,10 +175,18 @@ class OperatorWebSocketTransport:
             raise ValueError("operator_projection is required")
         if static_assets is None:
             raise ValueError("static_assets is required")
+        if access_policy is None:
+            raise ValueError("access_policy is required")
+        if str(host) != "127.0.0.1":
+            raise ValueError(
+                "operator transport must bind 127.0.0.1; use Tailscale "
+                "Serve for remote access"
+            )
 
         self.execution_core = execution_core
         self.operator_projection = operator_projection
         self.static_assets = static_assets
+        self.access_policy = access_policy
         self.host = str(host)
         self.port = int(port)
         self.state_publish_interval_seconds = max(
@@ -177,6 +199,11 @@ class OperatorWebSocketTransport:
         # mutating either collection.
         self.connected_clients: Set[WebSocketServerProtocol] = set()
         self.bootstrap_pending_clients: Set[WebSocketServerProtocol] = set()
+        self.client_principals: Dict[
+            WebSocketServerProtocol,
+            OperatorPrincipal,
+        ] = {}
+        self.request_rate_windows: Dict[str, deque[float]] = {}
         self.has_clients = Event()
 
         self.state_publish_lock = Lock()
@@ -276,12 +303,29 @@ class OperatorWebSocketTransport:
         self,
         websocket: WebSocketServerProtocol,
         message: str,
+        principal: OperatorPrincipal,
     ) -> None:
+        if not self._request_rate_allowed(principal):
+            logger.warning(
+                "Operator request rate exceeded kind=%s identity=%s",
+                principal.kind.value,
+                principal.identifier,
+            )
+            await websocket.close(
+                code=1008,
+                reason="Operator request rate exceeded",
+            )
+            return
         self.active_request_count += 1
         if self.active_requests_zero is not None:
             self.active_requests_zero.clear()
         try:
-            await _handle_client_message(self, websocket, message)
+            await _handle_client_message(
+                self,
+                websocket,
+                message,
+                principal,
+            )
         finally:
             self.active_request_count -= 1
             if (
@@ -289,6 +333,23 @@ class OperatorWebSocketTransport:
                 and self.active_requests_zero is not None
             ):
                 self.active_requests_zero.set()
+
+    def _request_rate_allowed(
+        self,
+        principal: OperatorPrincipal,
+    ) -> bool:
+        now = monotonic()
+        cutoff = now - _DASHBOARD_REQUEST_RATE_WINDOW_SECONDS
+        window = self.request_rate_windows.setdefault(
+            principal.rate_limit_key,
+            deque(),
+        )
+        while window and window[0] <= cutoff:
+            window.popleft()
+        if len(window) >= _DASHBOARD_REQUEST_RATE_LIMIT:
+            return False
+        window.append(now)
+        return True
 
     def publish_order_update(
         self,
@@ -374,6 +435,7 @@ def _discard_dashboard_client(
 
     transport.connected_clients.discard(websocket)
     transport.bootstrap_pending_clients.discard(websocket)
+    transport.client_principals.pop(websocket, None)
     if not transport.connected_clients:
         transport.has_clients.clear()
 
@@ -381,14 +443,19 @@ def _discard_dashboard_client(
 async def _register_client(
     transport: OperatorWebSocketTransport,
     websocket: WebSocketServerProtocol,
+    principal: OperatorPrincipal,
 ) -> None:
     """Register a socket behind the initial-bootstrap notification barrier."""
 
-    transport.connected_clients.add(websocket)
-    transport.bootstrap_pending_clients.add(websocket)
-    transport.has_clients.set()
+    transport.client_principals[websocket] = principal
+    if principal.kind is OperatorConnectionKind.TAILSCALE_BROWSER:
+        transport.connected_clients.add(websocket)
+        transport.bootstrap_pending_clients.add(websocket)
+        transport.has_clients.set()
     logger.info(
-        "Client connected. Total clients: %d",
+        "Operator client connected kind=%s identity=%s browser_clients=%d",
+        principal.kind.value,
+        principal.identifier,
         len(transport.connected_clients),
     )
 
@@ -424,9 +491,12 @@ async def _unregister_client(
     websocket: WebSocketServerProtocol,
 ) -> None:
     """Unregister a disconnected client."""
+    principal = transport.client_principals.get(websocket)
     _discard_dashboard_client(transport, websocket)
     logger.info(
-        "Client disconnected. Total clients: %d",
+        "Operator client disconnected kind=%s identity=%s browser_clients=%d",
+        principal.kind.value if principal is not None else "unknown",
+        principal.identifier if principal is not None else "unknown",
         len(transport.connected_clients),
     )
 
@@ -841,7 +911,13 @@ async def _rpc_session_bootstrap(
         "protocol_version": 1,
         "server_time": datetime.now(timezone.utc).isoformat(),
         "capabilities": {
-            "methods": [method.value for method in OperatorRpcMethod],
+            "methods": [
+                method.value
+                for method in sorted(
+                    transport.access_policy.browser_methods,
+                    key=lambda item: item.value,
+                )
+            ],
             "notifications": [
                 method.value for method in OperatorNotificationMethod
             ],
@@ -1969,12 +2045,44 @@ async def _handle_client_message(
     transport: OperatorWebSocketTransport,
     websocket: WebSocketServerProtocol,
     message: str,
+    principal: OperatorPrincipal,
 ) -> None:
     """Decode, dispatch, and answer one correlated operator request."""
 
     request: OperatorRpcRequest | None = None
     try:
         request = decode_request(message)
+        if request.method not in principal.allowed_methods:
+            logger.warning(
+                "Rejected unauthorized operator method kind=%s identity=%s "
+                "method=%s",
+                principal.kind.value,
+                principal.identifier,
+                request.method.value,
+            )
+            raise OperatorRpcError(
+                OperatorRpcErrorCode.METHOD_NOT_FOUND,
+                "Operator method is not available to this connection",
+                request_id=request.request_id,
+            )
+        if (
+            principal.requires_bootstrap
+            and websocket in transport.bootstrap_pending_clients
+            and request.method is not OperatorRpcMethod.SESSION_BOOTSTRAP
+        ):
+            logger.warning(
+                "Rejected pre-bootstrap operator request identity=%s "
+                "method=%s",
+                principal.identifier,
+                request.method.value,
+            )
+            raise OperatorRpcError(
+                OperatorRpcErrorCode.APPLICATION_REJECTED,
+                "Operator session must complete bootstrap before requests",
+                request_id=request.request_id,
+                reason=OperatorErrorReason.PRECONDITION_FAILED,
+                data={"retryable": True},
+            )
         handler_function = _RPC_HANDLERS[request.method]
         dispatch_result = await handler_function(transport, request.params)
     except OperatorRpcError as exc:
@@ -2056,14 +2164,52 @@ async def _connection_handler(
     if transport.stopping.is_set():
         await websocket.close(code=1001, reason="Runtime stopped")
         return
-    await _register_client(transport, websocket)
+    try:
+        principal = transport.access_policy.authorize_websocket(
+            websocket.request_headers
+        )
+    except OperatorAccessRejected:
+        logger.warning("Rejected unauthenticated operator WebSocket")
+        await websocket.close(code=1008, reason="Operator access denied")
+        return
+    if (
+        principal.kind is OperatorConnectionKind.TAILSCALE_BROWSER
+        and len(transport.connected_clients)
+        >= _DASHBOARD_MAX_BROWSER_CONNECTIONS
+    ):
+        logger.warning(
+            "Rejected operator browser connection limit identity=%s",
+            principal.identifier,
+        )
+        await websocket.close(
+            code=1013,
+            reason="Operator browser connection limit reached",
+        )
+        return
+    await _register_client(transport, websocket, principal)
 
     try:
         async for message in websocket:
             if transport.stopping.is_set():
                 await websocket.close(code=1001, reason="Runtime stopped")
                 break
-            await transport.handle_client_message(websocket, message)
+            if transport.client_principals.get(websocket) is not principal:
+                await websocket.close(
+                    code=1008,
+                    reason="Operator session is no longer active",
+                )
+                break
+            if not isinstance(message, str):
+                await websocket.close(
+                    code=1003,
+                    reason="Operator protocol requires text messages",
+                )
+                break
+            await transport.handle_client_message(
+                websocket,
+                message,
+                principal,
+            )
     except websockets.exceptions.ConnectionClosed:
         pass
     finally:
@@ -2575,6 +2721,14 @@ async def _run_transport(transport: OperatorWebSocketTransport) -> None:
             transport.host,
             transport.port,
             process_request=transport.static_assets.process_request,
+            origins=[
+                *sorted(transport.access_policy.allowed_origins),
+                None,
+            ],
+            compression=None,
+            max_size=_DASHBOARD_MAX_MESSAGE_BYTES,
+            max_queue=_DASHBOARD_MAX_QUEUED_MESSAGES,
+            server_header=None,
         )
         transport.background_tasks = {
             asyncio.create_task(_spread_broadcast_loop(transport)),
@@ -2627,6 +2781,8 @@ async def _run_transport(transport: OperatorWebSocketTransport) -> None:
         transport.background_tasks.clear()
         transport.connected_clients.clear()
         transport.bootstrap_pending_clients.clear()
+        transport.client_principals.clear()
+        transport.request_rate_windows.clear()
         transport.has_clients.clear()
         with transport.state_publish_lock:
             transport.state_publish_dirty = False

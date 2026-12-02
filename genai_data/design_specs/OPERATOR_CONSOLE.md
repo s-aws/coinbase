@@ -40,8 +40,9 @@ would not meet that requirement.
 
 ## Evidence From the Current Checkout
 
-- `dashboard_server.py` remains an embedded, unauthenticated WebSocket
-  transport with explicit JSON-RPC dispatch. Stage 7.1 moved bounded read state
+- `dashboard_server.py` remains an embedded, authenticated WebSocket transport
+  with explicit JSON-RPC dispatch behind an exact loopback bind and private
+  Tailscale Serve HTTPS/WSS route. Stage 7.1 moved bounded read state
   and fresh owner reads into an instance-owned `OperatorProjectionStore`;
   Stage 7.2 routes every mutation and runtime control through typed
   `ExecutionCore` methods. Stage 7.3 gives one composed
@@ -82,9 +83,13 @@ would not meet that requirement.
 - `operator_api/static_assets.py` verifies `index.html`, the Vite manifest, and
   every referenced built asset before the existing operator listener binds.
   The same host and port serve ordinary HTTP, `/healthz`, and WebSocket
-  upgrades; no Vite development server is part of production.
+  upgrades; no Vite development server is part of production. Browser assets
+  require an allowed Tailscale login, upgrades also require the exact HTTPS
+  Origin, and server-side method authorization excludes runtime Pause and
+  Shutdown from the browser principal.
 - `scripts/deploy_runtime.sh` validates and verifies browser assets before
-  startup, then requires both stable paused JSON-RPC health and matching
+  startup, verifies the setup-managed Serve/Funnel invariant, then requires
+  both status-only credentialed paused JSON-RPC health and matching
   built-console HTTP health before declaring the foreground runtime healthy.
 - Execution Core Stages 5.2 and 7.2 supply the atomic originating,
   strategy-maintenance, and wind-down boundaries required before a replacement
@@ -212,8 +217,9 @@ or deployment entrypoint.
 - Preserving prototype HTML/CSS/JavaScript structure.
 - Adding new exchange order types or changing strategy economics.
 - Moving lifecycle authority into the browser.
-- Exposing the unauthenticated operator transport beyond a trusted boundary.
-  Authentication/secure remote access requires its own threat-model review.
+- Public Internet exposure, Tailscale Funnel, or direct non-loopback listener
+  binding. Supported remote access is private Tailscale Serve with independent
+  tailnet-policy and application login/origin authorization.
 - Implementing the future CLI, although the protocol/application contracts must
   remain reusable by it.
 

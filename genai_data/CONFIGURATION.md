@@ -105,9 +105,12 @@ is absent:
 
 | Setting | Resolution | Notes |
 | --- | --- | --- |
-| Host | `DASHBOARD_SERVER_HOST` -> `HOSTNAME` -> `localhost` | Fallback applies only when a variable is absent, not when it is blank. `HOSTNAME` is an environment value, not a system-hostname lookup. |
-| Port | `int(DASHBOARD_SERVER_PORT)`; `8765` if absent | Blank or non-integer values raise `ValueError` while `main()` loads settings. No explicit port-range validation is performed; binding can reject invalid values. |
+| Host | `DASHBOARD_SERVER_HOST`; `127.0.0.1` if absent | The only accepted value is exactly `127.0.0.1`; non-loopback, hostname, wildcard, and blank values fail configuration. Remote access uses Tailscale Serve rather than another bind. |
+| Port | `int(DASHBOARD_SERVER_PORT)`; `8765` if absent | Blank, non-integer, zero, and values outside `1..65535` raise `ValueError` while `main()` loads settings. |
 | State publish interval | `float(DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS)`; `0.25` if absent | Full latest-state snapshots are emitted at most once per interval during bursts. Values below `0.01` are clamped to `0.01`; invalid values raise `ValueError` while loading settings. Ticker messages use their separate latest-value publisher. |
+| Browser identities | comma-separated `OPERATOR_ALLOWED_TAILSCALE_LOGINS` | Exact, case-insensitive Tailscale login allowlist injected by Tailscale Serve. Setup writes the detected value to `.local/operator-access.env`. |
+| Browser origins | comma-separated `OPERATOR_ALLOWED_ORIGINS` | Exact HTTPS origins without paths, credentials, query, or fragment. Browser WebSocket upgrades require an exact match and the same policy supplies the CSP `wss` source. |
+| Internal health credential | `OPERATOR_INTERNAL_HEALTH_TOKEN` | Optional at construction, but deployment generates and exports at least 32 random characters. This principal may call only `v1.runtime.status`; it cannot bootstrap, receive fanout, or use browser identity/origin headers. |
 
 Set these variables before launching the process. A `RuntimeSettings` snapshot
 does not change after loading. The composed transport binds its configured
@@ -118,23 +121,37 @@ The built `dist/operator-console/` directory, `index.html`, Vite manifest, and
 every manifest-referenced asset are verified before binding. The listener
 serves ordinary HTTP requests and upgrades WebSocket requests on the same host
 and port. `/healthz` proves the loaded manifest digest and asset count; `/`
-serves the unified operator console. Startup logs show the supplied host and port; a
-wildcard bind address is not a
-usable browser destination, and port `0` does not report its OS-assigned port.
+serves the unified operator console. Startup logs show the loopback host and
+port. The transport disables WebSocket compression, caps browser connections,
+message size and queue depth, rate-limits requests per authenticated principal,
+and excludes browser sockets from notification fanout until bootstrap succeeds.
 
-The listener uses plain `ws` and has no application authentication. A
-`HOSTNAME` fallback may select a non-loopback interface; use an explicit
-`DASHBOARD_SERVER_HOST=localhost` for local-only operation. A remote bind must
-resolve to a local interface, and clients must use a reachable server address.
-Keep this operator API off untrusted networks.
+The Python listener remains plain HTTP/WS on `127.0.0.1`. The supported remote
+boundary is the persistent private HTTPS/WSS route created by
+`scripts/configure_operator_access.sh`: Tailscale Serve terminates TLS, injects
+`Tailscale-User-Login`, and proxies the same origin to the loopback listener.
+The script refuses Funnel and unrelated Serve state, writes the application
+identity/origin contract to ignored mode-`0600`
+`.local/operator-access.env`, and supports an idempotent `--check`. `setup.sh`
+invokes it in `auto`, `required`, or explicit `skip` mode; supported deployment
+requires the file, verifies it before sourcing, and checks retained Serve state
+before launch. If the node has no Tailscale operator, the first apply requests
+`sudo` once to persist the current Linux account as operator; it refuses to
+replace a different configured operator.
 
-The built TypeScript console is the sole supported browser client. It is served
-by the configured listener and opens its WebSocket against that HTTP page's
-same origin. Custom bindings therefore require a browser-reachable listener or
-proxy route, not a second client-specific endpoint. HTTPS deployment requires
-TLS termination outside this plain listener. Static delivery adds no
-authentication, TLS, or remote-exposure permission; the whole operator listener
-remains loopback-only in supported deployment.
+Ordinary console assets require an allowed Tailscale login. WebSocket upgrades
+require both that login and an exact allowed HTTPS Origin. The server advertises
+and authorizes the browser capability subset; `v1.runtime.pause` and
+`v1.runtime.shutdown` remain internal handlers but are unavailable to the
+browser principal. The separate health principal is token-authenticated and
+status-only. `/healthz` contains only the static manifest proof and is intended
+for the local deployment probe.
+
+The built TypeScript console is the sole supported browser client and opens its
+WebSocket against the Tailscale Serve page's same HTTPS origin. Tailnet policy
+must separately restrict TCP `443` on the node to the intended operator. Direct
+tailnet/wildcard binding, public reverse proxies, and Tailscale Funnel are not
+supported.
 
 ### Runtime toggles
 - `ENGINE_START_PAUSED`
@@ -151,8 +168,9 @@ remains loopback-only in supported deployment.
   - an invalid nonempty value aborts before the dashboard is exposed.
 
 - `DEPLOYMENT_HEALTHCHECK_URL`
-  - operator WebSocket URL used only by deployment automation; the probe sends
-    a correlated `v1.runtime.status` JSON-RPC request.
+  - loopback operator WebSocket URL used only by deployment automation; the
+    probe supplies `OPERATOR_INTERNAL_HEALTH_TOKEN` and sends a correlated,
+    status-only `v1.runtime.status` JSON-RPC request.
   - defaults to `ws://127.0.0.1:${DASHBOARD_SERVER_PORT:-8765}`.
 
 - `DEPLOYMENT_CONSOLE_HEALTHCHECK_URL`
@@ -163,6 +181,15 @@ remains loopback-only in supported deployment.
 - `DEPLOYMENT_HEALTH_TIMEOUT_SECONDS`
   - finite positive time allowed for startup to reach stable `PAUSED` health.
   - defaults to `60`.
+
+- `OPERATOR_ACCESS_SETUP`
+  - setup-only mode: `auto` (default), `required`, or `skip`.
+  - `auto` configures access when an online Tailscale CLI is available;
+    `required` fails otherwise; `skip` is for isolated development only.
+
+- `OPERATOR_TAILSCALE_LOGIN`
+  - setup-only override for the one allowed operator login; default is the
+    Tailscale owner login reported for this node.
 
 - `MARKET_METRICS_WINDOWS`
   - controls metrics window preset in `business/market_metrics.py`.
@@ -359,11 +386,18 @@ Do not introduce duplicate global settings when a per-order canonical field alre
 # Complete foreground deployment after setting DB/API variables
 ./scripts/deploy_runtime.sh
 
-# Choose the dashboard listener before process startup (loopback, custom port)
-export DASHBOARD_SERVER_HOST=localhost
-export DASHBOARD_SERVER_PORT=9000
+# Configure or verify the retained private HTTPS/WSS route
+OPERATOR_TAILSCALE_LOGIN=operator@example.com \
+    ./scripts/configure_operator_access.sh
+./scripts/configure_operator_access.sh --check
+
+# Manual runtime launch only: load the same generated access contract used by
+# deployment. The host remains exactly 127.0.0.1.
+source .local/operator-access.env
+export OPERATOR_INTERNAL_HEALTH_TOKEN="$(
+    ./.venv/bin/python3.14 -c 'import secrets; print(secrets.token_urlsafe(32))'
+)"
 ./.venv/bin/python3.14 -m main
-# Serve/proxy the retained browser page so its endpoint rule reaches this port.
 
 # Use fibonacci metrics windows (optional)
 export MARKET_METRICS_WINDOWS=fibonacci

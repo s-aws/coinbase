@@ -30,6 +30,7 @@ import dashboard_server  # noqa: E402
 from core.enums import OrderStatus  # noqa: E402
 from core.execution_core import ExecutionCore  # noqa: E402
 from core.runtime_controller import RuntimeController  # noqa: E402
+from operator_api.access import browser_test_policy  # noqa: E402
 from operator_projection import (  # noqa: E402
     MAX_OPERATOR_LOGS,
     MAX_TERMINAL_OPERATOR_ORDERS,
@@ -103,6 +104,7 @@ def _fresh_operator_transport(
         execution_core=execution_core,
         operator_projection=projection,
         static_assets=_UnusedStaticAssets(),
+        access_policy=browser_test_policy(),
         host="127.0.0.1",
         port=0,
         state_publish_interval_seconds=STATE_PUBLISH_INTERVAL_SECONDS,

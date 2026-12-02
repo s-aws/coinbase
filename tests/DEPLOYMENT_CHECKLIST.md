@@ -75,8 +75,13 @@ history and eligible snapshots so ordinary guarded cleanup retains delivered
 audit projections. Secondary reveal history remains best effort and cascading.
 
 Reconciliation has no runtime bypass. Deployment always sets
-`ENGINE_START_PAUSED=true`. If `DASHBOARD_SERVER_HOST` is absent, the launcher
-defaults it to `127.0.0.1`.
+`ENGINE_START_PAUSED=true`. Setup must have generated
+`.local/operator-access.env` through `scripts/configure_operator_access.sh`.
+That file fixes `DASHBOARD_SERVER_HOST=127.0.0.1`, the private Tailscale Serve
+origin, and the allowed operator login. Deployment sources it and rejects
+missing or inconsistent Serve state or any configured Tailscale Funnel.
+The first setup may request `sudo` once to assign the current Linux account as
+Tailscale's persistent operator; setup refuses to replace another operator.
 
 ## 4. Automated runtime deployment
 
@@ -90,28 +95,32 @@ The launcher:
 
 1. prevents overlapping deployment launchers and refuses an already responding
    engine dashboard;
-2. runs `scripts/validate_release.sh`;
-3. verifies the existing production console build again through the canonical
+2. requires the setup-generated operator access file, verifies the persistent
+   Tailscale Serve-to-loopback route, rejects Funnel, and creates an ephemeral
+   status-only health credential;
+3. runs `scripts/validate_release.sh`;
+4. verifies the existing production console build again through the canonical
    frontend entry point, without resolving a second dependency graph;
-4. runs `scripts/bootstrap_runtime_database.sh`, which requires every
+5. runs `scripts/bootstrap_runtime_database.sh`, which requires every
    `COINBASE_DB_*` value, verifies connected database/user identity, enforces
    fresh trading state, applies `database.schema`, and verifies all required
    tables;
-5. starts the single canonical runtime entry point, `python -m main`, with
+6. starts the single canonical runtime entry point, `python -m main`, with
    startup admission paused;
-6. requires unresolved stealth placement attempts to reconcile against fully
+7. requires unresolved stealth placement attempts to reconcile against fully
    paginated Coinbase order history before stealth hydration; incomplete or
    contradictory evidence fails startup closed;
-7. polls `admin_status` until it proves `PAUSED`, admission closed, no stop in
+8. polls credentialed `v1.runtime.status` until it proves `PAUSED`, admission
+   closed, no stop in
    progress, no pending startup-pause transition, zero in-flight work, the
    lifecycle delivery worker running with available storage, and zero
    quarantined lifecycle rows; and
-8. requires `/healthz` on the same operator listener to prove the expected
+9. requires `/healthz` on the same operator listener to prove the expected
    production manifest digest and asset count; and
-9. remains attached to the engine process and forwards launcher termination to
+10. remains attached to the engine process and forwards launcher termination to
    the engine's graceful signal path.
 
-The default health endpoints are `ws://127.0.0.1:8765` and
+The default local health endpoints are `ws://127.0.0.1:8765` and
 `http://127.0.0.1:8765/healthz`. Override them when listener or proxy routing
 differs:
 
@@ -124,6 +133,11 @@ export DEPLOYMENT_HEALTH_TIMEOUT_SECONDS="90"
 
 The launcher deliberately does not daemonize. Run it under systemd, a container
 runtime, or another foreground-process supervisor for a durable deployment.
+Operators do not browse these loopback endpoints. They use the exact private
+`https://...ts.net/` origin printed by
+`scripts/configure_operator_access.sh --check` from a tailnet-connected browser
+signed in as the allowed login. Tailnet policy must grant that operator TCP
+`443` to this node and deny unintended identities.
 
 For database preparation without launching the engine, use:
 

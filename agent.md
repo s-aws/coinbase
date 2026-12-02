@@ -71,21 +71,28 @@ When adding order lifecycle behavior, validate flat hierarchy explicitly.
 
 ## Runtime and Dashboard Surface
 
-Dashboard command transport is plain WebSocket via `dashboard_server.py`.
+Dashboard command transport is an internal plain WebSocket via
+`dashboard_server.py`, bound exactly to `127.0.0.1`; the supported remote
+browser boundary is private Tailscale Serve HTTPS/WSS.
 The supported process entrypoint is `python -m main`; `dashboard_server.py`
 does not construct or run a partial standalone runtime. `main()` loads
-`DASHBOARD_SERVER_HOST` (fallback `HOSTNAME`, then `localhost`) and integer
-`DASHBOARD_SERVER_PORT` (default `8765`) and constructs one explicit
-`OperatorWebSocketTransport`. Listener bind failure aborts startup. The
-transport remains available through runtime `DRAINING`; `main.py` stops and
-joins it only after the controller reaches `STOPPED`.
+`DASHBOARD_SERVER_HOST` (only exact `127.0.0.1` is accepted) and integer
+`DASHBOARD_SERVER_PORT` (default `8765`) and constructs one explicit shared
+`OperatorAccessPolicy` plus `OperatorWebSocketTransport`. Listener bind or
+access-policy failure aborts startup. The transport remains available through
+runtime `DRAINING`; `main.py` stops and joins it only after the controller
+reaches `STOPPED`.
 The same listener serves the verified `dist/operator-console/` production
 build through `operator_api/static_assets.py`; ordinary HTTP requests never
 enter JSON-RPC dispatch, and WebSocket upgrades retain the existing protocol.
 Missing or invalid built assets fail composition before the listener binds.
-Client URLs are selected separately. See `genai_data/CONFIGURATION.md` for
-listener precedence and browser endpoint limits. The operator API is
-unauthenticated, so bind explicitly to loopback for local-only access.
+Setup persistently configures Tailscale Serve and a mode-`0600` local
+identity/origin contract. Browser assets require an allowlisted injected
+Tailscale login; WebSocket upgrades additionally require the exact HTTPS
+Origin, bootstrap, and server-side method authorization. The local health
+principal is token-authenticated and status-only. Funnel, direct tailnet or
+wildcard Python binds, and browser Pause/Shutdown are forbidden. See
+`genai_data/CONFIGURATION.md` for the browser endpoint and resource limits.
 
 ### Primary UIs and consumers
 - `operator_console/` (unified runtime, strategy, execution-exposure,

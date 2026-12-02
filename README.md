@@ -162,6 +162,27 @@ editable install provides the runtime dependencies declared in
 `pyproject.toml`, including the Coinbase SDK, PostgreSQL driver, JSON Schema
 validator, and dashboard WebSocket version used by this branch.
 
+Setup also configures the supported private operator route when this host is
+online in Tailscale. It persists a Tailscale Serve HTTPS/WSS proxy to the
+loopback-only listener and writes the detected login/origin contract to the
+ignored, mode-`0600` `.local/operator-access.env`. The default
+`OPERATOR_ACCESS_SETUP=auto` skips only when Tailscale is unavailable. Use
+`OPERATOR_ACCESS_SETUP=required` to fail setup unless the route is configured,
+or `OPERATOR_ACCESS_SETUP=skip` only for isolated development without a browser
+console. To authorize a login other than this node's Tailscale owner, run:
+
+```bash
+OPERATOR_ACCESS_SETUP=required \
+OPERATOR_TAILSCALE_LOGIN="operator@example.com" \
+    ./setup.sh
+```
+
+The configuration is idempotent and refuses Tailscale Funnel or an unrelated
+Serve configuration. On the first run, setup may request `sudo` once to assign
+the current Linux account as Tailscale's persistent operator; it refuses to
+replace a different configured operator. Recheck it at any time with
+`./scripts/configure_operator_access.sh --check`.
+
 ### 3. Configure the process
 
 Set configuration in the same shell that will launch the engine:
@@ -176,9 +197,9 @@ export COINBASE_DB_NAME="<initialized-database-name>"
 export COINBASE_DB_USER="postgres"
 export COINBASE_DB_PASSWORD="<database-password>"
 
-# Pin the dashboard to loopback; otherwise HOSTNAME may select another interface.
-export DASHBOARD_SERVER_HOST="localhost"
-export DASHBOARD_SERVER_PORT="8765"
+# deploy_runtime.sh sources the setup-generated loopback/identity settings.
+# Source them explicitly only when starting python -m main by hand.
+source .local/operator-access.env
 
 # Optional because PAUSED is already the safe default.
 export ENGINE_START_PAUSED="true"
@@ -237,6 +258,11 @@ remaining attached to the engine. Run the launcher under a foreground process
 supervisor for durability. It never resets data, resumes trading, places orders,
 pushes Git state, or daemonizes itself.
 
+Deployment requires the setup-generated `.local/operator-access.env`, verifies
+the retained Tailscale Serve route and forbidden-Funnel invariant, and exports
+an ephemeral status-only credential for its local JSON-RPC health probe. It
+never binds the Python listener beyond `127.0.0.1`.
+
 `main` is the sole process composition root. It loads settings, constructs one
 REST adapter and one shared `OrderBook`, and composes the engine, stealth,
 operator projection, compatibility adapter, and reconciliation components.
@@ -259,11 +285,10 @@ Expected state progression is:
 3. `RUNNING` only after an operator resumes the engine.
 
 Wait for `Trading engine startup complete (PAUSED)` before opening the unified
-console:
-
-```bash
-xdg-open http://localhost:8765/
-```
+console from the operator workstation. The setup command prints the exact URL;
+for this host it has the form
+`https://<machine-name>.<tailnet-name>.ts.net/`. The workstation must be
+connected to the same tailnet and signed in as the allowed Tailscale login.
 
 The unified console can inspect a paused engine. Its creation composer,
 originating Rehide/reprice-now/move-revealed interventions, and backup import
@@ -281,26 +306,42 @@ quarantine work prevents strategy activation instead of being skipped.
 
 ### 5. Connect an operator UI
 
-With the configuration above, the engine exposes its unauthenticated JSON-RPC
-operator protocol at `ws://localhost:8765` and the built unified console at
-`http://localhost:8765/`. The console shows runtime, lifecycle, market,
+The supported browser route is private Tailscale Serve HTTPS/WSS, not the
+Python port. Run this on the engine host to display and verify the retained
+route:
+
+```bash
+./scripts/configure_operator_access.sh --check
+```
+
+Then open the printed `https://...ts.net/` URL in a web browser on the remote
+operator system. That system must be connected to the tailnet and signed in as
+the login printed by the check. Tailscale Serve terminates TLS, injects the
+authenticated tailnet identity, and proxies to `http://127.0.0.1:8765`; the
+browser opens its WebSocket on the same HTTPS origin. Do not use the server's
+tailnet IP with port `8765`, bind the listener to a tailnet/wildcard address,
+or enable Tailscale Funnel.
+
+The console shows runtime, lifecycle, market,
 strategy-family, and execution evidence and provides a review-bound composer
 for new single stealth orders and deterministic spans plus reviewed per-order
 Cancel, Rehide, reprice-now, and move-revealed interventions, root-owned
 maintenance, active-root backup portability, explicit runtime recovery, and
-reviewed guarded cleanup. `main` reads
-`DASHBOARD_SERVER_HOST`, falling
-back to `HOSTNAME`, then `localhost`; `DASHBOARD_SERVER_PORT` defaults to
-`8765`. Settings are read when `main()` starts and are passed explicitly to the
-embedded transport. Set them before launch, and do not expose this operator
-port to an untrusted network. See [dashboard configuration](genai_data/CONFIGURATION.md#dashboard-websocket-listener-dashboard_serverpy)
+reviewed guarded cleanup. `main` reads `DASHBOARD_SERVER_HOST`, which must be
+exactly `127.0.0.1`, and `DASHBOARD_SERVER_PORT`, which defaults to `8765`.
+Browser assets require an allowed `Tailscale-User-Login`; WebSocket upgrades
+additionally require the exact configured HTTPS `Origin`. Server-side
+authorization omits runtime Pause and Shutdown from browser capabilities and
+rejects them even if a client constructs raw JSON-RPC. See
+[dashboard configuration](genai_data/CONFIGURATION.md#dashboard-websocket-listener-dashboard_serverpy)
 for parsing rules and Python overrides.
 
-The built console is served from the configured listener and uses that
-same-origin WebSocket endpoint. For a custom listener, open a reachable server
-address and port or configure a same-origin proxy. A wildcard bind such as
-`0.0.0.0` is not a client destination. The server provides plain `ws`, so an
-HTTPS deployment needs TLS termination in front of the listener.
+Tailnet policy is the first authorization layer: the tailnet administrator
+should grant TCP `443` on this node only to the intended operator identity.
+The application identity allowlist is an independent second layer and still
+fails closed if that policy is too broad. Tailscale configuration is retained
+by `tailscaled`; the generated environment file makes the application side
+reproducible and is verified by every supported deployment.
 
 #### Use the unified console
 
@@ -313,9 +354,8 @@ before starting `python -m main`:
 
 The supported deployment launcher already performs this step. Do not open
 `operator_console/index.html` directly; open the console from the running
-operator listener at `http://<reachable-host>:<port>/`. With the default local
-configuration, use `http://localhost:8765/`. The page opens its WebSocket on
-that same origin and automatically requests the authoritative bootstrap.
+Tailscale Serve URL printed by the access check. The page opens `wss` on that
+same origin and automatically requests the authoritative bootstrap.
 
 Confirm that the header connection badge reaches **Live** before relying on
 the displayed state. **Connecting**, **Bootstrapping**, and **Reconnecting**
@@ -505,12 +545,14 @@ unsupported new policies.
 If the page does not reach **Live**, first verify the listener and built assets:
 
 ```bash
-curl --fail http://localhost:8765/healthz
+./scripts/configure_operator_access.sh --check
+curl --fail http://127.0.0.1:8765/healthz
 ```
 
-Then check the engine terminal for bootstrap or listener errors. For a custom
-host, port, HTTPS proxy, or TLS terminator, use the same reachable origin in
-the browser; never use a wildcard bind address such as `0.0.0.0` as the URL.
+Run the `curl` on the engine host; `/healthz` is a manifest-only local probe and
+does not prove operator authorization. Then check the engine terminal for
+identity, origin, bootstrap, or listener errors. The supported remote route is
+the generated Tailscale Serve origin; a custom public proxy is not supported.
 
 The console first calls `v1.session.bootstrap`; mutation requests remain disabled
 until that response supplies runtime state, products, capabilities, and the

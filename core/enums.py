@@ -841,6 +841,13 @@ class OperatorRpcMethod(str, Enum):
     )
 
 
+class OperatorConnectionKind(str, Enum):
+    """Authenticated operator transport principals."""
+
+    TAILSCALE_BROWSER = "tailscale_browser"
+    INTERNAL_HEALTH = "internal_health"
+
+
 class OperatorNotificationMethod(str, Enum):
     """Server-originated JSON-RPC notification methods."""
 

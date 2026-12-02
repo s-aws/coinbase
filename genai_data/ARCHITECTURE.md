@@ -940,14 +940,16 @@ deployment guard, and their existing rows do not make a trading target stale.
 
 ## Dashboard and Operator Interface
 
-`dashboard_server.py` defines an explicitly composed, plain, unauthenticated
-WebSocket transport. Its instance owns the listener, event loop, retained
-daemon thread, connected/bootstrap-pending sockets, bounded state/ticker
-fanout, spread window, and periodic publication tasks. `main()` reads
-`DASHBOARD_SERVER_HOST` (falling back to `HOSTNAME`, then `localhost`) and
-integer `DASHBOARD_SERVER_PORT` (default `8765`) and passes both explicitly to
-the `OperatorWebSocketTransport` constructor. Before that transport is
-constructed, `main.py` creates one required `OperatorStaticAssets` adapter;
+`dashboard_server.py` defines an explicitly composed, authenticated WebSocket
+transport behind a loopback-only listener. Its instance owns the listener,
+event loop, retained daemon thread, authenticated principals,
+connected/bootstrap-pending sockets, bounded state/ticker fanout, request-rate
+windows, spread window, and periodic publication tasks. `main()` accepts only
+an exact `DASHBOARD_SERVER_HOST=127.0.0.1` (also the default), reads integer
+`DASHBOARD_SERVER_PORT` (default `8765`), constructs one
+`OperatorAccessPolicy`, and passes all three explicitly to the transport.
+Before that transport is constructed, `main.py` creates one required
+`OperatorStaticAssets` adapter with the same policy;
 the adapter verifies `dist/operator-console/index.html`, the Vite manifest,
 and every referenced asset before the listener can bind. The transport imports
 passively and receives that adapter, the state-publish interval,
@@ -958,12 +960,26 @@ orderbook, bridge, manager, persistence, or runtime-controller capability and
 no longer configures `order.py` as a side effect. Direct script execution
 exits with `python -m main` guidance.
 
-The same host and port serve ordinary HTTP requests and WebSocket upgrades.
-`/` serves the verified unified console, immutable hashed assets are served
-from the manifest, and `/healthz` reports the loaded manifest digest and asset
-count. The static adapter ignores WebSocket upgrades so the existing JSON-RPC
-protocol path is unchanged. The console opens one WebSocket against its same
-origin. See `CONFIGURATION.md` for same-origin and local-only binding guidance.
+The same loopback host and port serve ordinary HTTP requests and WebSocket
+upgrades. `/` serves the verified unified console, immutable hashed assets are
+served from the manifest, and `/healthz` reports only the loaded manifest digest
+and asset count. Console assets require an allowed identity injected by
+Tailscale Serve. WebSocket upgrades require that identity plus an exact HTTPS
+Origin, then the transport reauthorizes the socket before registration. The
+console opens one WebSocket against its same Tailscale HTTPS/WSS origin. A
+separate random internal-health credential creates a status-only principal that
+never joins browser fanout. See `CONFIGURATION.md` for the persistent Serve
+route and setup contract.
+
+Browser connections are capped at four. Compression is disabled, message size
+and queue depth are bounded, text frames are required, and requests are limited
+per authenticated principal. Bootstrap is a server-side gate rather than a
+client convention. Browser capabilities exclude and server authorization
+rejects `v1.runtime.pause` and `v1.runtime.shutdown`; the existing handlers stay
+outside the remote-browser surface. Tailnet TCP `443` policy is the outer
+identity boundary, while the application login/origin allowlists remain an
+independent fail-closed layer. Funnel and direct non-loopback binds are not
+supported.
 
 The transport is started after passive stealth hydration and before startup
 reconciliation. It is not registered as an ordinary stop hook: operator cancel
@@ -1039,8 +1055,9 @@ capabilities, dashboard state, and enriched stealth projection before clients
 enable mutations. Because bridge hydration precedes dashboard exposure and the
 bootstrap reads the manager directly, there is no startup interval in which a
 separate dashboard stealth cache can report an empty set. Batches and client
-notifications are unsupported. The API remains unauthenticated and
-loopback-only in supported deployment.
+notifications are unsupported. The Python listener remains loopback-only; the
+supported browser API is authenticated through private Tailscale Serve
+HTTPS/WSS.
 
 Operator product catalogs contain execution instruments only and include
 `default_spot_product_id`. Ticker and spread projections use that execution
@@ -1079,10 +1096,10 @@ if serialized cursor contention is the first demonstrated problem.
 
 Public market data is not process-ready despite its component boundary: its
 ordered ticker worker synchronously calls strategy, continuity, anchor,
-projection, fee-signal, telemetry, and metrics consumers. The operator gateway
-also remains in-process because request IDs are correlation-only and the
-supported surface is unauthenticated loopback; remote retry would require
-durable command identity and authentication. Reconciliation participates in
+  projection, fee-signal, telemetry, and metrics consumers. The operator gateway
+also remains in-process because request IDs are correlation-only and
+authenticated remote access does not make mutation replay durable; remote
+retry would still require durable command identity. Reconciliation participates in
 startup readiness and direct repair routing. Authenticated ingestion, strategy
 evaluation, order placement/cancellation, fill effects, and canonical order
 lifecycle remain together under the authoritative execution owner.

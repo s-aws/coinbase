@@ -14,7 +14,9 @@ Usage:
 Validates a clean release, verifies and bootstraps a fresh runtime database,
 starts the canonical `python -m main` entry point with admission paused, and
 waits for both the dashboard authority and built operator-console assets to
-report health.
+report health. Remote browser access must first be configured by setup.sh or
+scripts/configure_operator_access.sh; deployment verifies the persistent
+Tailscale Serve proxy and sources its generated loopback/identity contract.
 
 The launcher remains in the foreground after health succeeds. Run it under a
 service/container supervisor for a durable deployment. It never resets data,
@@ -43,6 +45,27 @@ cd "${project_root}"
     fail "Python 3.14 environment not found; run ./setup.sh first"
 }
 
+operator_access_file="${project_root}/.local/operator-access.env"
+[[ -r "${operator_access_file}" ]] || {
+    fail "operator access is not configured; run ./scripts/configure_operator_access.sh"
+}
+"${project_root}/scripts/configure_operator_access.sh" --check
+# Generated locally with mode 0600 by configure_operator_access.sh.
+# shellcheck disable=SC1090
+source "${operator_access_file}"
+export DASHBOARD_SERVER_HOST DASHBOARD_SERVER_PORT
+export OPERATOR_ALLOWED_TAILSCALE_LOGINS OPERATOR_ALLOWED_ORIGINS
+
+if [[ -z "${OPERATOR_INTERNAL_HEALTH_TOKEN:-}" ]]; then
+    OPERATOR_INTERNAL_HEALTH_TOKEN="$(
+        "${python_bin}" -c 'import secrets; print(secrets.token_urlsafe(32))'
+    )"
+fi
+export OPERATOR_INTERNAL_HEALTH_TOKEN
+[[ "${#OPERATOR_INTERNAL_HEALTH_TOKEN}" -ge 32 ]] || {
+    fail "OPERATOR_INTERNAL_HEALTH_TOKEN must contain at least 32 characters"
+}
+
 for variable_name in COINBASE_API_KEY COINBASE_API_SECRET; do
     [[ -n "${!variable_name:-}" ]] || {
         fail "${variable_name} must be set explicitly and cannot be empty"
@@ -61,9 +84,9 @@ case "${ENGINE_START_PAUSED:-}" in
         ;;
 esac
 
-if [[ -z "${DASHBOARD_SERVER_HOST:-}" ]]; then
-    export DASHBOARD_SERVER_HOST=127.0.0.1
-fi
+[[ "${DASHBOARD_SERVER_HOST}" == "127.0.0.1" ]] || {
+    fail "DASHBOARD_SERVER_HOST must be 127.0.0.1"
+}
 
 dashboard_port="${DASHBOARD_SERVER_PORT:-8765}"
 healthcheck_url="${DEPLOYMENT_HEALTHCHECK_URL:-ws://127.0.0.1:${dashboard_port}}"
@@ -103,11 +126,10 @@ flock -n 9 || {
 }
 
 assert_no_running_dashboard() {
-    if "${python_bin}" "${healthcheck_script}" \
-        --url "${healthcheck_url}" \
-        --timeout-seconds 1 \
-        --probe >/dev/null 2>&1; then
-        fail "an engine dashboard already responds at ${healthcheck_url}"
+    if "${python_bin}" "${console_healthcheck_script}" \
+        --url "${console_healthcheck_url}" \
+        --timeout-seconds 1 >/dev/null 2>&1; then
+        fail "an engine dashboard already responds at ${console_healthcheck_url}"
     fi
 }
 

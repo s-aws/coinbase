@@ -16,6 +16,7 @@ from websockets import connect
 from websockets.exceptions import WebSocketException
 
 from core.enums import EngineState, OperatorOutcome, OperatorRpcMethod
+from operator_api.access import OPERATOR_INTERNAL_HEALTH_HEADER
 
 
 def _positive_timeout(value: str) -> float:
@@ -99,11 +100,18 @@ def summarize_status(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _request_status(url: str, timeout_seconds: float) -> dict[str, Any]:
+async def _request_status(
+    url: str,
+    timeout_seconds: float,
+    internal_health_token: str,
+) -> dict[str, Any]:
     per_operation_timeout = min(2.0, timeout_seconds)
     request_id = str(uuid4())
     async with connect(
         url,
+        extra_headers={
+            OPERATOR_INTERNAL_HEALTH_HEADER: internal_health_token,
+        },
         open_timeout=per_operation_timeout,
         close_timeout=1.0,
     ) as websocket:
@@ -146,6 +154,7 @@ async def _request_status(url: str, timeout_seconds: float) -> dict[str, Any]:
 async def wait_for_paused_runtime(
     url: str,
     timeout_seconds: float,
+    internal_health_token: str,
 ) -> dict[str, Any]:
     """Poll until startup reaches stable PAUSED or the deadline expires."""
 
@@ -162,7 +171,11 @@ async def wait_for_paused_runtime(
                 f"last observation: {last_detail}"
             )
         try:
-            payload = await _request_status(url, min(remaining, 2.0))
+            payload = await _request_status(
+                url,
+                min(remaining, 2.0),
+                internal_health_token,
+            )
             state = payload.get("engine_state")
             if state == EngineState.PAUSED.value:
                 try:
@@ -184,6 +197,7 @@ async def wait_for_paused_runtime(
 async def wait_for_runtime_status(
     url: str,
     timeout_seconds: float,
+    internal_health_token: str,
 ) -> dict[str, Any]:
     """Wait for any valid administrative status response."""
 
@@ -200,7 +214,11 @@ async def wait_for_runtime_status(
                 f"last observation: {last_detail}"
             )
         try:
-            payload = await _request_status(url, min(remaining, 2.0))
+            payload = await _request_status(
+                url,
+                min(remaining, 2.0),
+                internal_health_token,
+            )
             return summarize_status(payload)
         except (OSError, TimeoutError, asyncio.TimeoutError, WebSocketException) as exc:
             last_detail = f"{type(exc).__name__}: {exc}"
@@ -227,14 +245,28 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = _parse_args()
+    internal_health_token = os.getenv("OPERATOR_INTERNAL_HEALTH_TOKEN", "")
+    if len(internal_health_token) < 32:
+        raise SystemExit(
+            "runtime healthcheck: OPERATOR_INTERNAL_HEALTH_TOKEN must "
+            "contain at least 32 characters"
+        )
     try:
         if args.probe:
             status = asyncio.run(
-                wait_for_runtime_status(args.url, args.timeout_seconds)
+                wait_for_runtime_status(
+                    args.url,
+                    args.timeout_seconds,
+                    internal_health_token,
+                )
             )
         else:
             status = asyncio.run(
-                wait_for_paused_runtime(args.url, args.timeout_seconds)
+                wait_for_paused_runtime(
+                    args.url,
+                    args.timeout_seconds,
+                    internal_health_token,
+                )
             )
     except (RuntimeError, TimeoutError, ValueError) as exc:
         raise SystemExit(f"runtime healthcheck: {exc}") from exc

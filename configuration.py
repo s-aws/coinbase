@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 PRODUCTS_FILE = Path(__file__).parent / "products.json"
 
-DEFAULT_DASHBOARD_HOST = "localhost"
+DEFAULT_DASHBOARD_HOST = "127.0.0.1"
 DEFAULT_DASHBOARD_PORT = 8765
 DEFAULT_DASHBOARD_STATE_PUBLISH_INTERVAL_SECONDS = 0.25
 
@@ -205,6 +205,9 @@ class RuntimeSettings:
     dashboard_port: int
     dashboard_state_publish_interval_seconds: float
     order_post_only: Mapping[str, bool]
+    operator_allowed_tailscale_logins: tuple[str, ...] = ()
+    operator_allowed_origins: tuple[str, ...] = ()
+    operator_internal_health_token: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -276,11 +279,18 @@ def load_runtime_settings(
     source = os.environ if environ is None else environ
     dashboard_host = source.get(
         "DASHBOARD_SERVER_HOST",
-        source.get("HOSTNAME", DEFAULT_DASHBOARD_HOST),
+        DEFAULT_DASHBOARD_HOST,
     )
+    if dashboard_host != DEFAULT_DASHBOARD_HOST:
+        raise ValueError(
+            "DASHBOARD_SERVER_HOST must be 127.0.0.1; remote operator "
+            "access must use the authenticated Tailscale Serve proxy"
+        )
     dashboard_port = int(
         source.get("DASHBOARD_SERVER_PORT", str(DEFAULT_DASHBOARD_PORT))
     )
+    if not 1 <= dashboard_port <= 65535:
+        raise ValueError("DASHBOARD_SERVER_PORT must be between 1 and 65535")
     publish_interval = max(
         0.01,
         float(
@@ -298,6 +308,25 @@ def load_runtime_settings(
         dashboard_port=dashboard_port,
         dashboard_state_publish_interval_seconds=publish_interval,
         order_post_only=dict(ORDER_POST_ONLY),
+        operator_allowed_tailscale_logins=tuple(
+            value.strip()
+            for value in source.get(
+                "OPERATOR_ALLOWED_TAILSCALE_LOGINS",
+                "",
+            ).split(",")
+            if value.strip()
+        ),
+        operator_allowed_origins=tuple(
+            value.strip()
+            for value in source.get(
+                "OPERATOR_ALLOWED_ORIGINS",
+                "",
+            ).split(",")
+            if value.strip()
+        ),
+        operator_internal_health_token=(
+            source.get("OPERATOR_INTERNAL_HEALTH_TOKEN") or None
+        ),
     )
 
 

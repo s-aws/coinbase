@@ -7,13 +7,18 @@ import json
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import Mock
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import pytest
 
 from operator_api.static_assets import (
     OperatorStaticAssets,
     verify_build_directory,
+)
+from operator_api.access import (
+    OPERATOR_ORIGIN_HEADER,
+    TAILSCALE_USER_LOGIN_HEADER,
+    browser_test_policy,
 )
 from scripts.operator_console_healthcheck import validate_console_health
 from tests.regression.operator_rpc_test_support import operator_transport
@@ -97,25 +102,52 @@ def test_build_verification_rejects_missing_and_escaping_manifests(
 def test_static_adapter_serves_health_assets_and_spa_without_intercepting_ws(
     tmp_path: Path,
 ) -> None:
-    adapter = OperatorStaticAssets(_write_build(tmp_path))
+    adapter = OperatorStaticAssets(
+        _write_build(tmp_path),
+        access_policy=browser_test_policy(),
+    )
+    browser_headers = {
+        TAILSCALE_USER_LOGIN_HEADER: "operator@example.test",
+    }
+    websocket_headers = {
+        **browser_headers,
+        OPERATOR_ORIGIN_HEADER: "https://console.example.test",
+        "Upgrade": "websocket",
+    }
 
     websocket = asyncio.run(
-        adapter.process_request("/", {"Upgrade": "websocket"})
+        adapter.process_request("/", websocket_headers)
     )
     health = asyncio.run(adapter.process_request("/healthz", {}))
-    index = asyncio.run(adapter.process_request("/", {}))
+    unauthorized = asyncio.run(adapter.process_request("/", {}))
+    index = asyncio.run(adapter.process_request("/", browser_headers))
     asset = asyncio.run(
-        adapter.process_request("/assets/index-a1b2c3.js", {})
+        adapter.process_request(
+            "/assets/index-a1b2c3.js",
+            browser_headers,
+        )
     )
-    spa = asyncio.run(adapter.process_request("/strategies", {}))
-    traversal = asyncio.run(adapter.process_request("/%2e%2e/secret", {}))
+    spa = asyncio.run(
+        adapter.process_request("/strategies", browser_headers)
+    )
+    traversal = asyncio.run(
+        adapter.process_request("/%2e%2e/secret", browser_headers)
+    )
 
     assert websocket is None
     assert health is not None
     assert health[0] is HTTPStatus.OK
     assert validate_console_health(json.loads(health[2]))["asset_count"] == 2
     assert _headers(health)["cache-control"] == "no-store"
+    assert unauthorized is not None
+    assert unauthorized[0] is HTTPStatus.UNAUTHORIZED
     assert index is not None and b"index-a1b2c3.js" in index[2]
+    content_security_policy = _headers(index)["content-security-policy"]
+    assert "connect-src 'self' wss://console.example.test" in (
+        content_security_policy
+    )
+    assert " ws: " not in content_security_policy
+    assert " wss: " not in content_security_policy
     assert spa is not None and spa[2] == index[2]
     assert asset is not None
     assert _headers(asset)["cache-control"].endswith("immutable")
@@ -125,7 +157,10 @@ def test_static_adapter_serves_health_assets_and_spa_without_intercepting_ws(
 def test_transport_serves_verified_console_on_the_websocket_listener(
     tmp_path: Path,
 ) -> None:
-    adapter = OperatorStaticAssets(_write_build(tmp_path))
+    adapter = OperatorStaticAssets(
+        _write_build(tmp_path),
+        access_policy=browser_test_policy(),
+    )
     projection = Mock(name="projection")
     transport = operator_transport(
         Mock(name="execution_core"),
@@ -142,7 +177,13 @@ def test_transport_serves_verified_console_on_the_websocket_listener(
             assert response.headers.get_content_type() == "application/json"
         assert validate_console_health(payload)["asset_count"] == 2
 
-        with urlopen(f"http://127.0.0.1:{port}/", timeout=2) as response:
+        request = Request(
+            f"http://127.0.0.1:{port}/",
+            headers={
+                TAILSCALE_USER_LOGIN_HEADER: "operator@example.test",
+            },
+        )
+        with urlopen(request, timeout=2) as response:
             assert b"index-a1b2c3.js" in response.read()
             assert response.headers["X-Content-Type-Options"] == "nosniff"
     finally:

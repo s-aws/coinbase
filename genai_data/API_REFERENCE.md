@@ -209,20 +209,24 @@ dispatch; failed admission desynchronizes and reconnects.
 
 ## 3) Operator WebSocket JSON-RPC Contract
 
-Transport is JSON-RPC 2.0 over plain WebSocket at the configured host and
-port. The same listener serves the verified production console build over
-ordinary HTTP; `/healthz` returns its manifest proof, while WebSocket upgrades
-retain this protocol unchanged. The supported `python -m main` entrypoint owns
-the embedded listener;
-`dashboard_server.py` is not a standalone runtime. The API remains
-unauthenticated, so supported deployments bind it to loopback. Client endpoint
-selection remains independent of listener configuration; see
+Transport is JSON-RPC 2.0 over a plain loopback WebSocket at
+`127.0.0.1:<configured-port>`. The same listener serves the verified production
+console build over ordinary HTTP; `/healthz` returns only its manifest proof.
+Remote browsers use the setup-managed private Tailscale Serve HTTPS/WSS origin,
+which terminates TLS and injects the authenticated Tailscale login before
+proxying to loopback. The supported `python -m main` entrypoint owns the
+embedded listener; `dashboard_server.py` is not a standalone runtime. Direct
+non-loopback binding, Funnel, and a custom public proxy are unsupported; see
 [CONFIGURATION.md](CONFIGURATION.md#dashboard-websocket-listener-dashboard_serverpy).
 
 `main.py` composes one `OperatorWebSocketTransport`. That instance owns its
-listener, event loop, retained thread, socket/bootstrap sets, bounded state and
-ticker fanout, spread window, and periodic publication tasks. A listener bind
-failure aborts startup. Operator ingress remains available through runtime
+listener, event loop, retained thread, authenticated principals,
+socket/bootstrap sets, bounded state and ticker fanout, per-principal request
+windows, spread window, and periodic publication tasks. Browser HTTP requires
+an allowed `Tailscale-User-Login`; browser WebSocket requires that identity and
+an exact configured HTTPS `Origin`. A separate random local credential creates
+a status-only internal-health principal. A listener bind failure aborts
+startup. Operator ingress remains available through runtime
 `DRAINING`; after the controller reaches `STOPPED`, the composition root gives
 active requests a bounded response window, closes sockets and tasks, and joins
 the transport thread. Execution and market-data components receive only the
@@ -306,9 +310,15 @@ wire debt and must be resolved deliberately before generated bindings are cut.
 Result validation is synchronous on the WebSocket event loop and traverses the
 full response. This is acceptable for the current low-volume operator surface,
 but large bootstrap/list/export projections are a scaling bound to remeasure
-before high-volume or remote clients are supported.
+before higher-volume clients are supported.
 
 ### Version-one methods
+
+The schema and internal dispatch map contain every method below. The remote
+browser principal receives all except `v1.runtime.pause` and
+`v1.runtime.shutdown`; those two are omitted from bootstrap capabilities and
+rejected server-side as unavailable even if a browser constructs raw JSON-RPC.
+The internal-health principal receives only `v1.runtime.status`.
 
 | Method | Purpose |
 |---|---|
@@ -385,9 +395,10 @@ four notification methods skip it until a valid `v1.session.bootstrap` result
 has been sent successfully. The socket is then activated and receives targeted
 fresh runtime and stealth-order projections before ordinary live fanout.
 Ticker and spread notifications begin with the next live update and are not
-replayed. A failed bootstrap remains barred. Direct correlated responses are
-not gated, so deployment health can continue to request `v1.runtime.status`
-without joining notification fanout.
+replayed. A failed bootstrap remains barred. The authenticated status-only
+health principal may request `v1.runtime.status` without bootstrap and never
+joins notification fanout; browser principals cannot bypass their bootstrap
+barrier merely by sending another method first.
 
 This barrier establishes response-before-notification ordering; it is not a
 lossless stream-resume protocol. Notifications carry no sequence cursor, and

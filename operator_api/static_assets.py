@@ -11,12 +11,21 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import mimetypes
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, Optional
 from urllib.parse import unquote, urlsplit
+
+from operator_api.access import (
+    OperatorAccessPolicy,
+    OperatorAccessRejected,
+)
+
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_BUILD_DIRECTORY = (
@@ -25,18 +34,9 @@ DEFAULT_BUILD_DIRECTORY = (
 _INDEX_NAME = "index.html"
 _MANIFEST_NAME = "manifest.json"
 _HEALTH_PATH = "/healthz"
-_SECURITY_HEADERS = (
-    ("Content-Security-Policy", (
-        "default-src 'self'; "
-        "connect-src 'self' ws: wss:; "
-        "img-src 'self' data:; "
-        "style-src 'self'; "
-        "script-src 'self'; "
-        "object-src 'none'; "
-        "base-uri 'none'; "
-        "frame-ancestors 'none'"
-    )),
+_BASE_SECURITY_HEADERS = (
     ("Referrer-Policy", "no-referrer"),
+    ("Strict-Transport-Security", "max-age=31536000"),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
 )
@@ -174,9 +174,28 @@ class OperatorStaticAssets:
     def __init__(
         self,
         build_directory: Path | str = DEFAULT_BUILD_DIRECTORY,
+        *,
+        access_policy: OperatorAccessPolicy,
     ) -> None:
         self.verification = verify_build_directory(build_directory)
         self.build_directory = self.verification.build_directory
+        self.access_policy = access_policy
+        websocket_sources = " ".join(
+            sorted(access_policy.allowed_websocket_origins)
+        )
+        self._security_headers = (
+            ("Content-Security-Policy", (
+                "default-src 'self'; "
+                f"connect-src 'self' {websocket_sources}; "
+                "img-src 'self' data:; "
+                "style-src 'self'; "
+                "script-src 'self'; "
+                "object-src 'none'; "
+                "base-uri 'none'; "
+                "frame-ancestors 'none'"
+            )),
+            *_BASE_SECURITY_HEADERS,
+        )
         self._health_body = json.dumps(
             {
                 "asset_count": self.verification.asset_count,
@@ -188,8 +207,8 @@ class OperatorStaticAssets:
             sort_keys=True,
         ).encode("utf-8")
 
-    @staticmethod
     def _response(
+        self,
         status: HTTPStatus,
         body: bytes,
         *,
@@ -200,7 +219,7 @@ class OperatorStaticAssets:
             ("Cache-Control", cache_control),
             ("Content-Length", str(len(body))),
             ("Content-Type", content_type),
-            *_SECURITY_HEADERS,
+            *self._security_headers,
         ]
         return status, headers, body
 
@@ -211,10 +230,20 @@ class OperatorStaticAssets:
     ) -> Optional[tuple[HTTPStatus, list[tuple[str, str]], bytes]]:
         """Serve HTTP while allowing WebSocket upgrades to continue."""
 
+        request_path = unquote(urlsplit(path).path)
         if str(request_headers.get("Upgrade", "")).lower() == "websocket":
+            try:
+                self.access_policy.authorize_websocket(request_headers)
+            except OperatorAccessRejected as exc:
+                logger.warning(
+                    "Rejected operator WebSocket upgrade path=%s status=%d: %s",
+                    request_path,
+                    int(exc.status),
+                    exc,
+                )
+                return self._access_rejected(exc)
             return None
 
-        request_path = unquote(urlsplit(path).path)
         if request_path == _HEALTH_PATH:
             return self._response(
                 HTTPStatus.OK,
@@ -222,6 +251,17 @@ class OperatorStaticAssets:
                 content_type="application/json; charset=utf-8",
                 cache_control="no-store",
             )
+
+        try:
+            self.access_policy.authorize_http(request_headers)
+        except OperatorAccessRejected as exc:
+            logger.warning(
+                "Rejected operator asset request path=%s status=%d: %s",
+                request_path,
+                int(exc.status),
+                exc,
+            )
+            return self._access_rejected(exc)
 
         if request_path in {"/", f"/{_INDEX_NAME}"}:
             target = self.verification.entry_file
@@ -270,13 +310,23 @@ class OperatorStaticAssets:
             ),
         )
 
-    @classmethod
     def _not_found(
-        cls,
+        self,
     ) -> tuple[HTTPStatus, list[tuple[str, str]], bytes]:
-        return cls._response(
+        return self._response(
             HTTPStatus.NOT_FOUND,
             b"Not found\n",
+            content_type="text/plain; charset=utf-8",
+            cache_control="no-store",
+        )
+
+    def _access_rejected(
+        self,
+        error: OperatorAccessRejected,
+    ) -> tuple[HTTPStatus, list[tuple[str, str]], bytes]:
+        return self._response(
+            error.status,
+            b"Operator access denied\n",
             content_type="text/plain; charset=utf-8",
             cache_control="no-store",
         )

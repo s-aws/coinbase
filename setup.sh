@@ -67,9 +67,37 @@ COINBASE_DB_USER="${COINBASE_TEST_DB_USER:-postgres}" \
 COINBASE_DB_PASSWORD="${COINBASE_TEST_DB_PASSWORD:-postgres}" \
     "${venv_dir}/bin/python3.14" -m database.schema
 
+case "${OPERATOR_ACCESS_SETUP:-auto}" in
+    auto)
+        if command -v tailscale >/dev/null 2>&1 \
+            && tailscale status --json 2>/dev/null \
+                | "${venv_dir}/bin/python3.14" -c '
+import json, sys
+status = json.load(sys.stdin)
+raise SystemExit(not bool((status.get("Self") or {}).get("Online")))
+'; then
+            "${project_root}/scripts/configure_operator_access.sh"
+        else
+            printf 'Tailscale is unavailable; remote operator access was not configured.\n'
+            printf 'Run scripts/configure_operator_access.sh after joining the tailnet.\n'
+        fi
+        ;;
+    required)
+        "${project_root}/scripts/configure_operator_access.sh"
+        ;;
+    skip)
+        printf 'Remote operator access setup explicitly skipped.\n'
+        ;;
+    *)
+        printf 'OPERATOR_ACCESS_SETUP must be auto, required, or skip.\n' >&2
+        exit 1
+        ;;
+esac
+
 printf '\nSetup complete.\n'
 printf 'Frontend validation: %s/scripts/operator_console.sh validate\n' "${project_root}"
 printf 'Run tests: %s/scripts/run_tests.sh\n' "${project_root}"
 printf 'Validate a clean release: %s/scripts/validate_release.sh\n' "${project_root}"
 printf 'After setting runtime DB/API variables, deploy paused: %s/scripts/deploy_runtime.sh\n' "${project_root}"
 printf 'Database-only preparation: %s/scripts/bootstrap_runtime_database.sh\n' "${project_root}"
+printf 'Operator access check: %s/scripts/configure_operator_access.sh --check\n' "${project_root}"

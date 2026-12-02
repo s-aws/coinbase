@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +29,9 @@ CONSOLE_HEALTHCHECK_SCRIPT = (
 FRONTEND_SCRIPT = PROJECT_ROOT / "scripts" / "operator_console.sh"
 NODE_BOOTSTRAP_SCRIPT = PROJECT_ROOT / "scripts" / "bootstrap_node_toolchain.sh"
 NODE_CHECKSUMS = PROJECT_ROOT / "scripts" / "node_toolchain_checksums.sha256"
+OPERATOR_ACCESS_SCRIPT = (
+    PROJECT_ROOT / "scripts" / "configure_operator_access.sh"
+)
 
 
 def _paused_payload(**overrides):
@@ -61,6 +66,7 @@ def test_deployment_scripts_have_valid_entrypoint_help_and_syntax():
         BOOTSTRAP_SCRIPT,
         FRONTEND_SCRIPT,
         NODE_BOOTSTRAP_SCRIPT,
+        OPERATOR_ACCESS_SCRIPT,
     ):
         syntax = subprocess.run(
             ["bash", "-n", str(script)],
@@ -132,6 +138,10 @@ def test_runtime_deployment_reuses_canonical_paths_and_stays_foreground():
     assert "runtime_healthcheck.py" in source
     assert "operator_console_healthcheck.py" in source
     assert "DEPLOYMENT_CONSOLE_HEALTHCHECK_URL" in source
+    assert 'source "${operator_access_file}"' in source
+    assert 'configure_operator_access.sh" --check' in source
+    assert "OPERATOR_INTERNAL_HEALTH_TOKEN" in source
+    assert 'DASHBOARD_SERVER_HOST}" == "127.0.0.1"' in source
     assert source.count("assert_no_running_dashboard") >= 3
     assert "__dangerous_delete_all_tables__" not in source
     assert "admin_resume" not in source
@@ -157,7 +167,139 @@ def test_setup_release_and_deployment_share_one_frontend_entrypoint() -> None:
     assert f"{canonical} bootstrap" in setup_source
     assert f"{canonical} validate" in release_source
     assert f"{canonical} verify" in deployment_source
+    assert '"${project_root}/scripts/configure_operator_access.sh"' in (
+        setup_source
+    )
     assert "vite dev" not in setup_source + release_source + deployment_source
+
+
+def test_operator_access_setup_is_private_persistent_and_funnel_free() -> None:
+    source = OPERATOR_ACCESS_SCRIPT.read_text(encoding="utf-8")
+
+    assert 'tailscale serve --bg --yes "${dashboard_port}"' in source
+    assert "tailscale debug localapi GET /localapi/v0/serve-config" in source
+    assert 'document.get("AllowFunnel")' in source
+    assert "tailscale funnel --bg" not in source
+    assert 'expected_proxy="http://127.0.0.1:${dashboard_port}"' in source
+    assert '.local/operator-access.env' in source
+    assert 'chmod 600 "${temporary_file}"' in source
+    assert "OPERATOR_ALLOWED_TAILSCALE_LOGINS" in source
+    assert "OPERATOR_ALLOWED_ORIGINS" in source
+
+
+def test_operator_access_setup_applies_once_and_rechecks_persisted_state(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    scripts = project / "scripts"
+    fake_bin = tmp_path / "bin"
+    scripts.mkdir(parents=True)
+    fake_bin.mkdir()
+    script = scripts / OPERATOR_ACCESS_SCRIPT.name
+    shutil.copy2(OPERATOR_ACCESS_SCRIPT, script)
+
+    state_file = tmp_path / "serve-enabled"
+    funnel_state_file = tmp_path / "funnel-enabled"
+    operator_state_file = tmp_path / "operator-enabled"
+    call_log = tmp_path / "tailscale-calls"
+    tailscale = fake_bin / "tailscale"
+    tailscale.write_text(
+        """#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >>"${FAKE_TAILSCALE_LOG}"
+if [[ "$*" == "status --json" ]]; then
+    printf '%s\\n' '{"Self":{"Online":true,"DNSName":"coinbase-base.tail08d4ab.ts.net.","UserID":7,"TailscaleIPs":["100.67.27.6"]},"User":{"7":{"LoginName":"owner@example.test"}}}'
+elif [[ "$*" == "debug prefs" ]]; then
+    if [[ -e "${FAKE_TAILSCALE_OPERATOR_STATE}" ]]; then
+        printf '{"OperatorUser":"%s"}\n' "$(id -un)"
+    else
+        printf '%s\n' '{"OperatorUser":null}'
+    fi
+elif [[ "$1" == "set" && "${2:-}" == --operator=* ]]; then
+    : >"${FAKE_TAILSCALE_OPERATOR_STATE}"
+elif [[ "$*" == "debug localapi GET /localapi/v0/serve-config" ]]; then
+    if [[ -e "${FAKE_TAILSCALE_FUNNEL_STATE}" ]]; then
+        printf '%s\\n' '{"AllowFunnel":{"coinbase-base.tail08d4ab.ts.net:443":true}}'
+    else
+        printf '%s\\n' '{"Web":{"coinbase-base.tail08d4ab.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8765"}}}}}'
+    fi
+elif [[ "$*" == "serve status --json" ]]; then
+    if [[ -e "${FAKE_TAILSCALE_STATE}" ]]; then
+        printf '%s\\n' '{"Web":{"coinbase-base.tail08d4ab.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8765"}}}}}'
+    else
+        printf '%s\\n' '{}'
+    fi
+elif [[ "$*" == "serve --bg --yes 8765" ]]; then
+    if [[ ! -e "${FAKE_TAILSCALE_OPERATOR_STATE}" ]]; then
+        printf '%s\n' 'Access denied: serve config denied' >&2
+        exit 1
+    fi
+    : >"${FAKE_TAILSCALE_STATE}"
+else
+    printf 'unexpected fake tailscale call: %s\\n' "$*" >&2
+    exit 2
+fi
+""",
+        encoding="utf-8",
+    )
+    tailscale.chmod(0o755)
+    sudo = fake_bin / "sudo"
+    sudo.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\nexec \"$@\"\n",
+        encoding="utf-8",
+    )
+    sudo.chmod(0o755)
+    environment = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "VENV_DIR": str(PROJECT_ROOT / ".venv"),
+        "FAKE_TAILSCALE_STATE": str(state_file),
+        "FAKE_TAILSCALE_FUNNEL_STATE": str(funnel_state_file),
+        "FAKE_TAILSCALE_OPERATOR_STATE": str(operator_state_file),
+        "FAKE_TAILSCALE_LOG": str(call_log),
+        "OPERATOR_TAILSCALE_LOGIN": "operator@example.test",
+    }
+
+    for arguments in ((), (), ("--check",)):
+        result = subprocess.run(
+            [str(script), *arguments],
+            cwd=project,
+            env=environment,
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "Operator access ready" in result.stdout
+
+    access_file = project / ".local" / "operator-access.env"
+    assert stat.S_IMODE(access_file.stat().st_mode) == 0o600
+    access_source = access_file.read_text(encoding="utf-8")
+    assert "DASHBOARD_SERVER_HOST=127.0.0.1" in access_source
+    assert "OPERATOR_ALLOWED_TAILSCALE_LOGINS=operator@example.test" in (
+        access_source
+    )
+    assert (
+        "OPERATOR_ALLOWED_ORIGINS=https://coinbase-base.tail08d4ab.ts.net"
+        in access_source
+    )
+    calls = call_log.read_text(encoding="utf-8").splitlines()
+    assert sum(call.startswith("set --operator=") for call in calls) == 1
+    assert calls.count("serve --bg --yes 8765") == 2
+
+    funnel_state_file.touch()
+    funnel_result = subprocess.run(
+        [str(script), "--check"],
+        cwd=project,
+        env=environment,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert funnel_result.returncode != 0
+    assert "public Funnel exposure is forbidden" in funnel_result.stderr
 
 
 def test_node_toolchain_bootstrap_reuses_an_exact_existing_toolchain(

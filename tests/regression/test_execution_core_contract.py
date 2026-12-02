@@ -332,6 +332,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
         name="OperatorStaticAssets",
         return_value=static_assets,
     )
+    access_policy = Mock(name="operator_access_policy")
+    access_policy_factory = Mock(
+        name="OperatorAccessPolicy",
+        return_value=access_policy,
+    )
     manager_factory = Mock(
         name="StealthOrderManager",
         return_value=manager,
@@ -420,6 +425,9 @@ def test_main_composes_one_execution_core_from_existing_owners(
         dashboard_host="127.0.0.1",
         dashboard_port=8765,
         dashboard_state_publish_interval_seconds=1.0,
+        operator_allowed_tailscale_logins=("operator@example.test",),
+        operator_allowed_origins=("https://console.example.test",),
+        operator_internal_health_token="h" * 32,
     )
 
     monkeypatch.setattr(main, "build_rest_client", Mock(return_value=rest_client))
@@ -488,6 +496,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
         operator_projection_factory,
     )
     monkeypatch.setattr(main, "OperatorStaticAssets", static_assets_factory)
+    monkeypatch.setattr(main, "OperatorAccessPolicy", access_policy_factory)
     monkeypatch.setattr(
         main,
         "fetch_futures_positions",
@@ -544,9 +553,18 @@ def test_main_composes_one_execution_core_from_existing_owners(
         execution_core=execution_core,
         operator_projection=operator_projection,
         static_assets=static_assets,
+        access_policy=access_policy,
         host="127.0.0.1",
         port=8765,
         state_publish_interval_seconds=1.0,
+    )
+    access_policy_factory.assert_called_once_with(
+        allowed_tailscale_logins=("operator@example.test",),
+        allowed_origins=("https://console.example.test",),
+        internal_health_token="h" * 32,
+    )
+    static_assets_factory.assert_called_once_with(
+        access_policy=access_policy,
     )
     projection_sink_factory.assert_called_once_with(operator_transport)
     persistence_factory.assert_called_once_with(db_client)
@@ -667,6 +685,7 @@ def test_dashboard_command_transport_has_no_owner_reach_through() -> None:
         "execution_core",
         "operator_projection",
         "static_assets",
+        "access_policy",
         "host",
         "port",
         "state_publish_interval_seconds",

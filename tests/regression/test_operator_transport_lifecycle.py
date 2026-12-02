@@ -13,6 +13,7 @@ import websockets
 
 import dashboard_server
 from core.enums import EngineState, OperatorRpcMethod
+from operator_api.access import OPERATOR_INTERNAL_HEALTH_HEADER
 from operator_projection import OperatorProjectionStore
 from tests.regression.operator_rpc_test_support import (
     operator_transport,
@@ -167,7 +168,12 @@ def test_stop_waits_for_active_rpc_response_before_closing_socket() -> None:
     async def exercise() -> None:
         port = transport.server.sockets[0].getsockname()[1]
         uri = f"ws://127.0.0.1:{port}"
-        async with websockets.connect(uri) as websocket:
+        async with websockets.connect(
+            uri,
+            extra_headers={
+                OPERATOR_INTERNAL_HEALTH_HEADER: "h" * 32,
+            },
+        ) as websocket:
             request_id = "77ff7214-269f-46f0-a30b-b5d294641b80"
             await websocket.send(rpc_request(
                 OperatorRpcMethod.RUNTIME_STATUS,

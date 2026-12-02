@@ -8,7 +8,13 @@ from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import dashboard_server
-from core.enums import OperatorRpcMethod
+from core.enums import OperatorConnectionKind, OperatorRpcMethod
+from operator_api.access import (
+    OPERATOR_ORIGIN_HEADER,
+    TAILSCALE_USER_LOGIN_HEADER,
+    OperatorPrincipal,
+    browser_test_policy,
+)
 
 
 class _StaticAssetsStub:
@@ -53,11 +59,42 @@ def operator_transport(
     """Build one unstarted, isolated transport for RPC boundary tests."""
 
     projection = operator_projection or Mock(name="operator_projection")
-    return dashboard_server.OperatorWebSocketTransport(
+    access_policy = browser_test_policy()
+    transport = dashboard_server.OperatorWebSocketTransport(
         execution_core=execution_core,
         operator_projection=projection,
         static_assets=static_assets or _StaticAssetsStub(),
+        access_policy=access_policy,
         host="127.0.0.1",
         port=0,
         state_publish_interval_seconds=0.01,
     )
+    principal = OperatorPrincipal(
+        kind=OperatorConnectionKind.TAILSCALE_BROWSER,
+        identifier="application-handler@example.test",
+        allowed_methods=frozenset(OperatorRpcMethod),
+        requires_bootstrap=False,
+    )
+    authenticated_handler = transport.handle_client_message
+
+    async def handle_test_message(
+        websocket,
+        message: str,
+        supplied_principal: OperatorPrincipal | None = None,
+    ) -> None:
+        await authenticated_handler(
+            websocket,
+            message,
+            supplied_principal or principal,
+        )
+
+    transport.handle_client_message = handle_test_message
+    return transport
+
+
+def browser_test_principal() -> OperatorPrincipal:
+    policy = browser_test_policy()
+    return policy.authorize_websocket({
+        OPERATOR_ORIGIN_HEADER: "https://console.example.test",
+        TAILSCALE_USER_LOGIN_HEADER: "operator@example.test",
+    })
