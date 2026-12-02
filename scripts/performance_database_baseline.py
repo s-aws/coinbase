@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the isolated-database Stage 10.2B attributable baseline."""
+"""Run the isolated-database Stage 10.2B/10.3 attributable baseline."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from scripts import stress_cancel_pipeline as cancel_pipeline  # noqa: E402
 
 import dashboard_server  # noqa: E402
 from business.stealth_lifecycle_delivery import (  # noqa: E402
+    DEFAULT_POLL_SECONDS,
     StealthLifecycleDispatcher,
 )
 from core.enums import (  # noqa: E402
@@ -104,7 +105,7 @@ def _bounded_float(minimum: float, maximum: float) -> Callable[[str], float]:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Run the exchange-free Stage 10.2B test-database performance "
+            "Run the exchange-free Stage 10.2B/10.3 test-database performance "
             "baseline and emit performance-baseline/v1 JSON."
         ),
     )
@@ -446,11 +447,15 @@ class _TimedLifecyclePersistence:
     def __init__(self, delegate: DatabaseOrderPersistenceAdapter) -> None:
         self._delegate = delegate
         self._lock = threading.Lock()
+        self._idle_cycle_event = threading.Event()
         self._append: dict[str, tuple[int, int]] = {}
         self._claimed: dict[str, int] = {}
         self._delivered: dict[str, int] = {}
         self._claim_batches_ms: list[float] = []
         self._delivery_ms: dict[str, float] = {}
+        self._claim_calls = 0
+        self._empty_claim_calls = 0
+        self._idle_cycle_completed_ns: int | None = None
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._delegate, name)
@@ -471,19 +476,54 @@ class _TimedLifecyclePersistence:
             self._delivered.clear()
             self._claim_batches_ms.clear()
             self._delivery_ms.clear()
+            self._claim_calls = 0
+            self._empty_claim_calls = 0
+            self._idle_cycle_completed_ns = None
+            self._idle_cycle_event.clear()
 
     def claim_stealth_lifecycle_outbox(self, **kwargs: Any) -> Sequence[Any]:
         started_ns = time.perf_counter_ns()
         records = self._delegate.claim_stealth_lifecycle_outbox(**kwargs)
         completed_ns = time.perf_counter_ns()
-        if records:
-            with self._lock:
+        with self._lock:
+            self._claim_calls += 1
+            if records:
                 self._claim_batches_ms.append(
                     (completed_ns - started_ns) / 1_000_000
                 )
                 for record in records:
                     self._claimed[record.transition.event_id] = completed_ns
+            else:
+                self._empty_claim_calls += 1
         return records
+
+    def get_stealth_lifecycle_delivery_health(self) -> Any:
+        health = self._delegate.get_stealth_lifecycle_delivery_health()
+        idle_cycle_completed = False
+        with self._lock:
+            if (
+                self._empty_claim_calls > 0
+                and self._idle_cycle_completed_ns is None
+            ):
+                self._idle_cycle_completed_ns = time.perf_counter_ns()
+                idle_cycle_completed = True
+        if idle_cycle_completed:
+            self._idle_cycle_event.set()
+        return health
+
+    def wait_for_idle_cycle(self, *, timeout_seconds: float) -> None:
+        if not self._idle_cycle_event.wait(timeout=timeout_seconds):
+            raise TimeoutError(
+                "lifecycle dispatcher did not complete an idle poll cycle"
+            )
+
+    def claim_activity(self) -> dict[str, int | None]:
+        with self._lock:
+            return {
+                "claim_calls": self._claim_calls,
+                "empty_claim_calls": self._empty_claim_calls,
+                "idle_cycle_completed_ns": self._idle_cycle_completed_ns,
+            }
 
     def deliver_stealth_lifecycle_outbox(self, **kwargs: Any) -> bool:
         event_id = str(kwargs["event_id"])
@@ -636,15 +676,8 @@ def _cleanup_lifecycle(
         raise RuntimeError("lifecycle benchmark cleanup left generated rows")
 
 
-def _prepare_lifecycle_delivery(
-    _repetition: int,
-    *,
-    event_count: int,
-    batch_size: int,
-    timeout_seconds: float,
-) -> PreparedWorkload:
-    database = order_database.DB_CLIENT
-    preexisting = database.execute_query(
+def _assert_lifecycle_outbox_is_idle() -> None:
+    preexisting = order_database.DB_CLIENT.execute_query(
         "SELECT COUNT(*) AS count FROM stealth_lifecycle_outbox "
         "WHERE delivery_status <> %s",
         (StealthLifecycleDeliveryStatus.DELIVERED.value,),
@@ -654,6 +687,46 @@ def _prepare_lifecycle_delivery(
             "refusing to benchmark with unrelated undelivered lifecycle rows"
         )
 
+
+def _warm_lifecycle_delivery(
+    persistence: DatabaseOrderPersistenceAdapter,
+    client_order_id: str,
+    *,
+    event_ids: list[str],
+) -> None:
+    state, transition = _lifecycle_mutation(client_order_id)
+    event_ids.append(transition.event_id)
+    persistence.commit_stealth_order_state(
+        state,
+        expected_status=StealthOrderStatus.HIDDEN,
+        transitions=(transition,),
+    )
+    claimed = persistence.claim_stealth_lifecycle_outbox(
+        lease_owner=f"performance-warmup-{uuid4()}",
+        now=datetime.now(timezone.utc),
+        limit=1,
+        lease_seconds=30,
+    )
+    if len(claimed) != 1:
+        raise RuntimeError("lifecycle warm-up did not claim its event")
+    persistence.deliver_stealth_lifecycle_outbox(
+        outbox_id=claimed[0].outbox_id,
+        event_id=claimed[0].transition.event_id,
+        lease_owner=claimed[0].lease_owner or "",
+        now=datetime.now(timezone.utc),
+    )
+
+
+def _prepare_lifecycle_delivery(
+    _repetition: int,
+    *,
+    event_count: int,
+    batch_size: int,
+    timeout_seconds: float,
+) -> PreparedWorkload:
+    _assert_lifecycle_outbox_is_idle()
+
+    database = order_database.DB_CLIENT
     persistence = DatabaseOrderPersistenceAdapter(database)
     timed = _TimedLifecyclePersistence(persistence)
     client_order_ids = [str(uuid4()) for _ in range(event_count + 1)]
@@ -663,27 +736,10 @@ def _prepare_lifecycle_delivery(
         for client_order_id in client_order_ids:
             _seed_lifecycle_order(persistence, client_order_id)
 
-        warm_state, warm_transition = _lifecycle_mutation(client_order_ids[0])
-        persistence.commit_stealth_order_state(
-            warm_state,
-            expected_status=StealthOrderStatus.HIDDEN,
-            transitions=(warm_transition,),
-        )
-        event_ids.append(warm_transition.event_id)
-        now = datetime.now(timezone.utc)
-        claimed = persistence.claim_stealth_lifecycle_outbox(
-            lease_owner=f"performance-warmup-{uuid4()}",
-            now=now,
-            limit=1,
-            lease_seconds=30,
-        )
-        if len(claimed) != 1:
-            raise RuntimeError("lifecycle warm-up did not claim its event")
-        persistence.deliver_stealth_lifecycle_outbox(
-            outbox_id=claimed[0].outbox_id,
-            event_id=claimed[0].transition.event_id,
-            lease_owner=claimed[0].lease_owner or "",
-            now=datetime.now(timezone.utc),
+        _warm_lifecycle_delivery(
+            persistence,
+            client_order_ids[0],
+            event_ids=event_ids,
         )
         timed.reset()
         dispatcher = StealthLifecycleDispatcher(
@@ -705,6 +761,8 @@ def _prepare_lifecycle_delivery(
     def run() -> WorkloadObservation:
         for client_order_id in measured_client_ids:
             state, transition = _lifecycle_mutation(client_order_id)
+            measured_event_ids.append(transition.event_id)
+            event_ids.append(transition.event_id)
             started_ns = time.perf_counter_ns()
             persistence.commit_stealth_order_state(
                 state,
@@ -712,8 +770,6 @@ def _prepare_lifecycle_delivery(
                 transitions=(transition,),
             )
             completed_ns = time.perf_counter_ns()
-            measured_event_ids.append(transition.event_id)
-            event_ids.append(transition.event_id)
             timed.register_append(
                 transition.event_id,
                 started_ns,
@@ -760,6 +816,129 @@ def _prepare_lifecycle_delivery(
                 "trace_counts": trace_counts,
                 "projection_counts": projection_counts,
                 "dispatcher_running": dispatcher.is_running,
+                "exchange_calls": 0,
+            },
+        )
+
+    def close() -> None:
+        assert dispatcher is not None
+        dispatcher.stop()
+        _cleanup_lifecycle(client_order_ids, event_ids)
+
+    return PreparedWorkload(run=run, close=close)
+
+
+def _prepare_lifecycle_idle_poll(
+    _repetition: int,
+    *,
+    batch_size: int,
+    timeout_seconds: float,
+) -> PreparedWorkload:
+    _assert_lifecycle_outbox_is_idle()
+
+    database = order_database.DB_CLIENT
+    persistence = DatabaseOrderPersistenceAdapter(database)
+    timed = _TimedLifecyclePersistence(persistence)
+    client_order_ids = [str(uuid4()) for _ in range(2)]
+    event_ids: list[str] = []
+    dispatcher: StealthLifecycleDispatcher | None = None
+    try:
+        for client_order_id in client_order_ids:
+            _seed_lifecycle_order(persistence, client_order_id)
+        _warm_lifecycle_delivery(
+            persistence,
+            client_order_ids[0],
+            event_ids=event_ids,
+        )
+        timed.reset()
+        dispatcher = StealthLifecycleDispatcher(
+            persistence=timed,
+            batch_size=batch_size,
+            lease_seconds=30,
+            stop_join_seconds=timeout_seconds,
+        )
+        dispatcher.start()
+        timed.wait_for_idle_cycle(timeout_seconds=timeout_seconds)
+    except BaseException:
+        if dispatcher is not None:
+            dispatcher.stop()
+        _cleanup_lifecycle(client_order_ids, event_ids)
+        raise
+
+    measured_client_order_id = client_order_ids[1]
+
+    def run() -> WorkloadObservation:
+        state, transition = _lifecycle_mutation(measured_client_order_id)
+        measured_event_ids = [transition.event_id]
+        event_ids.append(transition.event_id)
+        idle_activity = timed.claim_activity()
+        started_ns = time.perf_counter_ns()
+        persistence.commit_stealth_order_state(
+            state,
+            expected_status=StealthOrderStatus.HIDDEN,
+            transitions=(transition,),
+        )
+        completed_ns = time.perf_counter_ns()
+        timed.register_append(
+            transition.event_id,
+            started_ns,
+            completed_ns,
+        )
+
+        delivered_rows = _wait_for_lifecycle_delivery(
+            measured_event_ids,
+            timeout_seconds=timeout_seconds,
+        )
+        timings, trace_counts = timed.snapshot(measured_event_ids)
+        timings["database_enqueue_to_delivery"] = [
+            float(row["durable_latency_ms"])
+            for row in delivered_rows
+        ]
+        projection_counts = _lifecycle_projection_counts(measured_event_ids)
+        idle_completed_ns = idle_activity["idle_cycle_completed_ns"]
+        return WorkloadObservation(
+            name="stealth_lifecycle_idle_poll",
+            item_count=1,
+            timings_ms=timings,
+            parameters={
+                "events": 1,
+                "dispatcher_batch_size": batch_size,
+                "dispatcher_poll_seconds": DEFAULT_POLL_SECONDS,
+                "prestart_warmup_events": 1,
+            },
+            correctness={
+                "dispatcher_idle_before_append": (
+                    isinstance(idle_completed_ns, int)
+                    and idle_completed_ns <= started_ns
+                ),
+                "empty_claim_observed_before_append": (
+                    int(idle_activity["empty_claim_calls"] or 0) >= 1
+                ),
+                "only_empty_claims_before_append": (
+                    idle_activity["claim_calls"]
+                    == idle_activity["empty_claim_calls"]
+                ),
+                "all_appends_recorded": trace_counts["appended"] == 1,
+                "all_events_claimed": trace_counts["claimed"] == 1,
+                "all_events_delivered": trace_counts["delivered"] == 1,
+                "outbox_rows_exact": projection_counts["outbox"] == 1,
+                "history_rows_exact": projection_counts["history"] == 1,
+                "event_stream_rows_exact": (
+                    projection_counts["event_stream"] == 1
+                ),
+                "snapshot_rows_exact": projection_counts["snapshots"] == 1,
+                "no_quarantines": projection_counts["quarantined"] == 0,
+            },
+            measurements={
+                "trace_counts": trace_counts,
+                "projection_counts": projection_counts,
+                "claim_calls_before_append": idle_activity["claim_calls"],
+                "empty_claim_calls_before_append": idle_activity[
+                    "empty_claim_calls"
+                ],
+                "dispatcher_running": (
+                    dispatcher is not None and dispatcher.is_running
+                ),
                 "exchange_calls": 0,
             },
         )
@@ -1125,6 +1304,15 @@ def _run_workloads(configuration: dict[str, Any]) -> list[dict[str, Any]]:
         prepare=lambda repetition: _prepare_lifecycle_delivery(
             repetition,
             event_count=int(configuration["lifecycle_events"]),
+            batch_size=int(configuration["lifecycle_batch_size"]),
+            timeout_seconds=timeout_seconds,
+        ),
+    ))
+    workloads.append(run_repeated_workload(
+        name="stealth_lifecycle_idle_poll",
+        repetitions=repetitions,
+        prepare=lambda repetition: _prepare_lifecycle_idle_poll(
+            repetition,
             batch_size=int(configuration["lifecycle_batch_size"]),
             timeout_seconds=timeout_seconds,
         ),

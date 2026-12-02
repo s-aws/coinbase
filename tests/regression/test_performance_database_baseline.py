@@ -73,6 +73,7 @@ def test_database_performance_smoke_is_offline_exact_and_serializable(
     assert set(workloads) == {
         "shared_cursor_contention",
         "stealth_lifecycle_delivery",
+        "stealth_lifecycle_idle_poll",
         "private_event_durable_quiescence",
         "restart_recovery",
     }
@@ -107,6 +108,31 @@ def test_database_performance_smoke_is_offline_exact_and_serializable(
         "quarantined": 0,
         "snapshots": 2,
     }
+
+    idle_poll = workloads["stealth_lifecycle_idle_poll"]
+    assert idle_poll["parameters"] == {
+        "dispatcher_batch_size": 8,
+        "dispatcher_poll_seconds": 1.0,
+        "events": 1,
+        "prestart_warmup_events": 1,
+    }
+    idle_poll_measurements = idle_poll["repetitions"][0]["measurements"]
+    assert idle_poll_measurements["trace_counts"] == {
+        "appended": 1,
+        "claimed": 1,
+        "delivered": 1,
+    }
+    assert idle_poll_measurements["projection_counts"] == {
+        "event_stream": 1,
+        "history": 1,
+        "outbox": 1,
+        "quarantined": 0,
+        "snapshots": 1,
+    }
+    assert idle_poll_measurements["claim_calls_before_append"] >= 1
+    assert idle_poll_measurements["empty_claim_calls_before_append"] >= 1
+    assert idle_poll_measurements["dispatcher_running"] is True
+    assert idle_poll["aggregate"]["timings"]["append_to_claim"]["count"] == 1
 
     private = workloads["private_event_durable_quiescence"]
     private_measurements = private["repetitions"][0]["measurements"]

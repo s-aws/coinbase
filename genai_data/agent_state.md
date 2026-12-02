@@ -2,6 +2,44 @@
 
 ## Status
 
+- Workflow stage: `VALIDATING` for the separately approved Stage 10.3
+  production-equivalent lifecycle confirmation gate. The task stops after
+  isolated-database evidence review and does not activate Stage 10.4.
+- Active objective: extend the existing isolated-database baseline with one
+  deterministic workload that starts the real lifecycle dispatcher with its
+  production default one-second poll, proves an empty claim/health cycle has
+  completed, commits exactly one measured lifecycle event after startup, and
+  records append-to-claim and append-to-delivery timing through the canonical
+  persistence and delivery paths.
+- Implementation approval: after the Stage 10.3 analysis stop, the operator
+  explicitly approved this confirmation harness on 2026-12-02. The approved
+  boundary includes the existing performance runner, its regression contract,
+  controlled loopback test-database mutation, workload-owned UUID cleanup,
+  smoke plus five-repetition evidence, documentation/graph reconciliation,
+  complete validation, commit, and another evidence-review stop.
+- Safety boundary: dispatcher startup, its initial empty cycle, fixture setup,
+  and warm-up stay outside the measured event interval; the constructor must
+  use the production default poll rather than a new harness interval; the
+  report must prove exact append/claim/delivery and projections, no quarantine,
+  bounded stop, zero exchange calls, and exact cleanup. Production port 5432
+  remains refused.
+- Explicit non-goals: no production database, Coinbase access, Resume, order
+  mutation outside workload-owned test UUIDs, runtime lifecycle wake signal,
+  production code/schema/protocol/UI/configuration/deployment change, accepted
+  production SLO, recurring timing gate, optimization, process extraction,
+  runtime restart, `products.json` edit/stage, Git push, or Stage 10.4 work.
+- Interim evidence: the new `stealth_lifecycle_idle_poll` workload extends the
+  single database-baseline runner and regression contract without touching the
+  runtime dispatcher. Its smoke report passed with zero violations, one empty
+  pre-append claim, exact append/claim/delivery and projection counts, no
+  quarantine, no exchange access, and zero net thread/file-descriptor growth.
+  Append-to-claim was 1,009.854 ms while the delivery transaction was 1.835 ms,
+  confirming that the production-default idle wait rather than delivery work
+  dominates this case. `./scripts/run_tests.sh` then passed 2,223 tests with 11
+  intentionally deselected in 20.50 seconds. Next: commit the validated harness,
+  capture five clean repetitions from that commit, reconcile evidence and the
+  repository graph, then stop before any wake implementation.
+
 - Workflow stage: `COMPLETE` for the explicitly approved Stage 10.3
   baseline analysis, bottleneck ranking, and provisional benchmark-budget
   proposal. The stage stops before any confirmation-harness implementation or
