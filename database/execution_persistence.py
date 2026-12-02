@@ -7,10 +7,11 @@ operation retains the helper's existing cursor-lock and commit/rollback scope.
 
 from __future__ import annotations
 
+import logging
 import math
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence
 
 from core.enums import (
     OrderPlacementOutcome,
@@ -46,6 +47,15 @@ from core.models import (
 )
 from database import order as order_db
 from database.database import PostgresDB
+
+
+logger = logging.getLogger(__name__)
+
+
+class StealthLifecycleWakeNotifier(Protocol):
+    """Consumer-owned best-effort post-commit notification capability."""
+
+    def notify_lifecycle_delivery(self) -> None: ...
 
 
 def _required_hotpoint_text(
@@ -107,12 +117,33 @@ def _hotpoint_side(
 class DatabaseOrderPersistenceAdapter:
     """Structural adapter for narrow execution-owned persistence protocols."""
 
-    def __init__(self, db_client: PostgresDB) -> None:
+    def __init__(
+        self,
+        db_client: PostgresDB,
+        *,
+        lifecycle_wake_notifier: Optional[
+            StealthLifecycleWakeNotifier
+        ] = None,
+    ) -> None:
         if db_client is None:
             raise ValueError(
                 "DatabaseOrderPersistenceAdapter requires an explicit db_client"
             )
         self._db_client = db_client
+        self._lifecycle_wake_notifier = lifecycle_wake_notifier
+
+    def _notify_lifecycle_delivery(self) -> None:
+        """Wake delivery after commit without changing producer truth."""
+
+        notifier = self._lifecycle_wake_notifier
+        if notifier is None:
+            return
+        try:
+            notifier.notify_lifecycle_delivery()
+        except Exception:
+            logger.exception(
+                "Stealth lifecycle wake notification failed after commit"
+            )
 
     def get_parent_order(
         self,
@@ -290,12 +321,18 @@ class DatabaseOrderPersistenceAdapter:
         child: TerminalFollowUpChildIntent,
         transition: StealthLifecycleTransition,
     ) -> TerminalFollowUpCommitResult:
-        return order_db.commit_terminal_follow_up_creation(
+        result = order_db.commit_terminal_follow_up_creation(
             origin,
             child,
             transition,
             db_client=self._db_client,
         )
+        if (
+            result.decision is TerminalFollowUpDecision.CHILD_CREATED
+            and not result.replayed
+        ):
+            self._notify_lifecycle_delivery()
+        return result
 
     def ensure_stealth_order_storage(self) -> None:
         order_db.create_stealth_orders_table(db_client=self._db_client)
@@ -473,21 +510,27 @@ class DatabaseOrderPersistenceAdapter:
         expected_status: StealthOrderStatus,
         transitions: Sequence[StealthLifecycleTransition],
     ) -> bool:
-        return order_db.commit_stealth_order_state(
+        result = order_db.commit_stealth_order_state(
             state,
             expected_status=expected_status,
             transitions=transitions,
             db_client=self._db_client,
         )
+        if result and transitions:
+            self._notify_lifecycle_delivery()
+        return result
 
     def record_stealth_placement_block(
         self,
         transition: StealthLifecycleTransition,
     ) -> bool:
-        return order_db.record_stealth_placement_block(
+        changed = order_db.record_stealth_placement_block(
             transition,
             db_client=self._db_client,
         )
+        if changed:
+            self._notify_lifecycle_delivery()
+        return changed
 
     def commit_stealth_order_execution_state(
         self,
@@ -499,7 +542,7 @@ class DatabaseOrderPersistenceAdapter:
         placement_status: OrderStatus,
         logical_status: OrderStatus,
     ) -> Mapping[str, Any]:
-        return order_db.commit_stealth_order_execution_state(
+        result = order_db.commit_stealth_order_execution_state(
             state,
             expected_status=expected_status,
             transitions=transitions,
@@ -508,6 +551,9 @@ class DatabaseOrderPersistenceAdapter:
             logical_status=logical_status,
             db_client=self._db_client,
         )
+        if transitions:
+            self._notify_lifecycle_delivery()
+        return result
 
     def get_stealth_order(
         self,
@@ -847,11 +893,14 @@ class DatabaseOrderPersistenceAdapter:
         intent: StealthPlacementAttemptIntent,
         transition: StealthLifecycleTransition,
     ) -> StealthPlacementAdmission:
-        return order_db.prepare_stealth_placement_attempt(
+        result = order_db.prepare_stealth_placement_attempt(
             intent,
             transition,
             db_client=self._db_client,
         )
+        if not result.replayed:
+            self._notify_lifecycle_delivery()
+        return result
 
     def finalize_stealth_placement_attempt(
         self,
@@ -864,7 +913,7 @@ class DatabaseOrderPersistenceAdapter:
         failed_state: Optional[StealthOrderStateSnapshot] = None,
         transition: Optional[StealthLifecycleTransition] = None,
     ) -> StealthPlacementFinalization:
-        return order_db.finalize_stealth_placement_attempt(
+        result = order_db.finalize_stealth_placement_attempt(
             placement_client_order_id=placement_client_order_id,
             outcome=outcome,
             exchange_order_id=exchange_order_id,
@@ -874,6 +923,12 @@ class DatabaseOrderPersistenceAdapter:
             transition=transition,
             db_client=self._db_client,
         )
+        if not result.replayed and (
+            outcome is OrderPlacementOutcome.ACCEPTED
+            or transition is not None
+        ):
+            self._notify_lifecycle_delivery()
+        return result
 
     def abort_stealth_placement_attempt(
         self,
@@ -912,11 +967,14 @@ class DatabaseOrderPersistenceAdapter:
         placement_client_order_id: str,
         exchange_order_id: str,
     ) -> StealthPlacementFinalization:
-        return order_db.recover_accepted_stealth_placement_attempt(
+        result = order_db.recover_accepted_stealth_placement_attempt(
             placement_client_order_id=placement_client_order_id,
             exchange_order_id=exchange_order_id,
             db_client=self._db_client,
         )
+        if not result.replayed:
+            self._notify_lifecycle_delivery()
+        return result
 
     def list_recent_hotpoint_placements(
         self,

@@ -6,7 +6,10 @@ import uuid
 
 import pytest
 
-from business.stealth_lifecycle_delivery import StealthLifecycleDispatcher
+from business.stealth_lifecycle_delivery import (
+    StealthLifecycleDispatcher,
+    StealthLifecycleWakeSignal,
+)
 from core.enums import (
     StealthLifecycleDeliveryStatus,
     StealthLifecycleEvent,
@@ -57,6 +60,7 @@ class _Persistence:
         self.record = record
         self.delivery_error = delivery_error
         self.claimed = False
+        self.empty_claimed = Event()
         self.delivered = Event()
         self.failed = Event()
         self.requeued = None
@@ -66,6 +70,7 @@ class _Persistence:
 
     def claim_stealth_lifecycle_outbox(self, **_kwargs):
         if self.claimed or self.record is None:
+            self.empty_claimed.set()
             return []
         self.claimed = True
         return [self.record]
@@ -148,3 +153,38 @@ def test_exact_requeue_delegates_by_event_id() -> None:
 
     assert persistence.requeued == event_id
     assert result.changed is True
+
+
+def test_shared_signal_wakes_an_already_idle_dispatcher() -> None:
+    persistence = _Persistence()
+    wake_signal = StealthLifecycleWakeSignal()
+    dispatcher = StealthLifecycleDispatcher(
+        persistence=persistence,
+        poll_seconds=10.0,
+        stop_join_seconds=1.0,
+        wake_signal=wake_signal,
+    )
+
+    dispatcher.start()
+    assert persistence.empty_claimed.wait(timeout=1.0)
+    persistence.record = _record()
+    wake_signal.notify_lifecycle_delivery()
+
+    assert persistence.delivered.wait(timeout=1.0)
+    dispatcher.stop()
+
+
+def test_durable_poll_remains_fallback_when_no_hint_is_sent() -> None:
+    persistence = _Persistence()
+    dispatcher = StealthLifecycleDispatcher(
+        persistence=persistence,
+        poll_seconds=0.01,
+        stop_join_seconds=1.0,
+    )
+
+    dispatcher.start()
+    assert persistence.empty_claimed.wait(timeout=1.0)
+    persistence.record = _record()
+
+    assert persistence.delivered.wait(timeout=1.0)
+    dispatcher.stop()

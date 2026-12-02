@@ -40,6 +40,24 @@ def _json_health_value(value: Any) -> Any:
     return deepcopy(value)
 
 
+class StealthLifecycleWakeSignal:
+    """Coalescing in-process hint; the durable poll remains authoritative."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+
+    def notify_lifecycle_delivery(self) -> None:
+        self._event.set()
+
+    def clear(self) -> None:
+        self._event.clear()
+
+    def wait(self, *, timeout: float) -> bool:
+        notified = self._event.wait(timeout=timeout)
+        self._event.clear()
+        return notified
+
+
 class StealthLifecycleDispatcher:
     """Lease, project, and acknowledge outbox rows without pausing trading."""
 
@@ -55,6 +73,7 @@ class StealthLifecycleDispatcher:
         stop_join_seconds: float = DEFAULT_STOP_JOIN_SECONDS,
         clock: Callable[[], datetime] = _utc_now,
         lease_owner: Optional[str] = None,
+        wake_signal: Optional[StealthLifecycleWakeSignal] = None,
     ) -> None:
         if persistence is None:
             raise ValueError("StealthLifecycleDispatcher requires persistence")
@@ -82,11 +101,11 @@ class StealthLifecycleDispatcher:
         self._stop_join_seconds = float(stop_join_seconds)
         self._clock = clock
         self._lease_owner = lease_owner or f"stealth-lifecycle-{uuid.uuid4()}"
+        self._wake_signal = wake_signal or StealthLifecycleWakeSignal()
 
         self._lifecycle_lock = threading.Lock()
         self._health_lock = threading.Lock()
         self._shutdown_event = threading.Event()
-        self._wake_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._durable_health: dict[str, Any] = {
             "status_counts": {},
@@ -132,7 +151,7 @@ class StealthLifecycleDispatcher:
                 return
             self._refresh_durable_health(raise_on_failure=True)
             self._shutdown_event.clear()
-            self._wake_event.clear()
+            self._wake_signal.clear()
             self._thread = threading.Thread(
                 target=self._run,
                 daemon=True,
@@ -146,7 +165,7 @@ class StealthLifecycleDispatcher:
 
         with self._lifecycle_lock:
             self._shutdown_event.set()
-            self._wake_event.set()
+            self._wake_signal.notify_lifecycle_delivery()
             thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=self._stop_join_seconds)
@@ -232,8 +251,7 @@ class StealthLifecycleDispatcher:
                 except Exception as error:
                     self._record_storage_error(error)
                     logger.exception("Lifecycle outbox claim failed")
-                    self._wake_event.wait(timeout=self._poll_seconds)
-                    self._wake_event.clear()
+                    self._wake_signal.wait(timeout=self._poll_seconds)
                     continue
 
                 with self._health_lock:
@@ -244,8 +262,7 @@ class StealthLifecycleDispatcher:
                     self._deliver_one(record)
                 self._refresh_durable_health()
                 if not records:
-                    self._wake_event.wait(timeout=self._poll_seconds)
-                    self._wake_event.clear()
+                    self._wake_signal.wait(timeout=self._poll_seconds)
         except Exception as error:
             self._record_storage_error(error)
             logger.exception("Stealth lifecycle delivery worker exited")
@@ -276,5 +293,5 @@ class StealthLifecycleDispatcher:
             now=self._clock(),
         )
         self._refresh_durable_health()
-        self._wake_event.set()
+        self._wake_signal.notify_lifecycle_delivery()
         return result

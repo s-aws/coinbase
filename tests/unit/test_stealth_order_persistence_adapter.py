@@ -4,6 +4,8 @@ from unittest.mock import MagicMock, patch
 
 from core.enums import (
     FollowUpKind,
+    OrderPlacementOutcome,
+    OrderStatus,
     StealthOrderStatus,
     TerminalFollowUpDecision,
 )
@@ -176,7 +178,10 @@ def test_adapter_routes_terminal_follow_up_operations_to_explicit_client() -> No
     transition = MagicMock(spec=StealthLifecycleTransition)
     existing_result = object()
     final_result = object()
-    creation_result = object()
+    creation_result = MagicMock(
+        decision=TerminalFollowUpDecision.POLICY_DISABLED,
+        replayed=False,
+    )
 
     with (
         patch.object(
@@ -220,3 +225,200 @@ def test_adapter_routes_terminal_follow_up_operations_to_explicit_client() -> No
         transition,
         db_client=db_client,
     )
+
+
+def test_new_lifecycle_outbox_commits_emit_one_coalescing_wake_hint() -> None:
+    db_client = MagicMock()
+    notifier = MagicMock()
+    adapter = DatabaseOrderPersistenceAdapter(
+        db_client,
+        lifecycle_wake_notifier=notifier,
+    )
+    state = MagicMock()
+    transition = MagicMock(spec=StealthLifecycleTransition)
+    origin = MagicMock(spec=TerminalFollowUpOrigin)
+    child = MagicMock(spec=TerminalFollowUpChildIntent)
+    terminal_result = MagicMock(
+        decision=TerminalFollowUpDecision.CHILD_CREATED,
+        replayed=False,
+    )
+    admission = MagicMock(replayed=False)
+    finalization = MagicMock(replayed=False)
+
+    with (
+        patch.object(
+            order_db,
+            "commit_terminal_follow_up_creation",
+            return_value=terminal_result,
+        ),
+        patch.object(
+            order_db,
+            "commit_stealth_order_state",
+            return_value=True,
+        ),
+        patch.object(
+            order_db,
+            "commit_stealth_order_execution_state",
+            return_value={"placement_updated": True},
+        ),
+        patch.object(
+            order_db,
+            "record_stealth_placement_block",
+            return_value=True,
+        ),
+        patch.object(
+            order_db,
+            "prepare_stealth_placement_attempt",
+            return_value=admission,
+        ),
+        patch.object(
+            order_db,
+            "finalize_stealth_placement_attempt",
+            return_value=finalization,
+        ),
+        patch.object(
+            order_db,
+            "recover_accepted_stealth_placement_attempt",
+            return_value=finalization,
+        ),
+    ):
+        adapter.commit_terminal_follow_up_creation(origin, child, transition)
+        adapter.commit_stealth_order_state(
+            state,
+            expected_status=StealthOrderStatus.HIDDEN,
+            transitions=(transition,),
+        )
+        adapter.commit_stealth_order_execution_state(
+            state,
+            expected_status=StealthOrderStatus.HIDDEN,
+            transitions=(transition,),
+            placement_client_order_id="placement-1",
+            placement_status=OrderStatus.PENDING,
+            logical_status=OrderStatus.PENDING,
+        )
+        adapter.record_stealth_placement_block(transition)
+        adapter.prepare_stealth_placement_attempt(MagicMock(), transition)
+        adapter.finalize_stealth_placement_attempt(
+            placement_client_order_id="placement-1",
+            outcome=OrderPlacementOutcome.ACCEPTED,
+            exchange_order_id="exchange-1",
+            failure_reason=None,
+            transition=transition,
+        )
+        adapter.recover_accepted_stealth_placement_attempt(
+            placement_client_order_id="placement-1",
+            exchange_order_id="exchange-1",
+        )
+
+    assert notifier.notify_lifecycle_delivery.call_count == 7
+
+
+def test_replays_and_non_outbox_commits_do_not_emit_wake_hints() -> None:
+    db_client = MagicMock()
+    notifier = MagicMock()
+    adapter = DatabaseOrderPersistenceAdapter(
+        db_client,
+        lifecycle_wake_notifier=notifier,
+    )
+    state = MagicMock()
+    transition = MagicMock(spec=StealthLifecycleTransition)
+    replayed_terminal = MagicMock(
+        decision=TerminalFollowUpDecision.CHILD_CREATED,
+        replayed=True,
+    )
+    replayed = MagicMock(replayed=True)
+
+    with (
+        patch.object(
+            order_db,
+            "commit_terminal_follow_up_creation",
+            return_value=replayed_terminal,
+        ),
+        patch.object(
+            order_db,
+            "commit_stealth_order_state",
+            return_value=True,
+        ),
+        patch.object(
+            order_db,
+            "commit_stealth_order_execution_state",
+            return_value={"placement_updated": True},
+        ),
+        patch.object(
+            order_db,
+            "record_stealth_placement_block",
+            return_value=False,
+        ),
+        patch.object(
+            order_db,
+            "prepare_stealth_placement_attempt",
+            return_value=replayed,
+        ),
+        patch.object(
+            order_db,
+            "finalize_stealth_placement_attempt",
+            return_value=replayed,
+        ),
+        patch.object(
+            order_db,
+            "recover_accepted_stealth_placement_attempt",
+            return_value=replayed,
+        ),
+    ):
+        adapter.commit_terminal_follow_up_creation(
+            MagicMock(spec=TerminalFollowUpOrigin),
+            MagicMock(spec=TerminalFollowUpChildIntent),
+            transition,
+        )
+        adapter.commit_stealth_order_state(
+            state,
+            expected_status=StealthOrderStatus.HIDDEN,
+            transitions=(),
+        )
+        adapter.commit_stealth_order_execution_state(
+            state,
+            expected_status=StealthOrderStatus.HIDDEN,
+            transitions=(),
+            placement_client_order_id="placement-1",
+            placement_status=OrderStatus.PENDING,
+            logical_status=OrderStatus.PENDING,
+        )
+        adapter.record_stealth_placement_block(transition)
+        adapter.prepare_stealth_placement_attempt(MagicMock(), transition)
+        adapter.finalize_stealth_placement_attempt(
+            placement_client_order_id="placement-1",
+            outcome=OrderPlacementOutcome.ACCEPTED,
+            exchange_order_id="exchange-1",
+            failure_reason=None,
+            transition=transition,
+        )
+        adapter.recover_accepted_stealth_placement_attempt(
+            placement_client_order_id="placement-1",
+            exchange_order_id="exchange-1",
+        )
+
+    notifier.notify_lifecycle_delivery.assert_not_called()
+
+
+def test_wake_hint_failure_does_not_change_committed_producer_result(
+    caplog,
+) -> None:
+    notifier = MagicMock()
+    notifier.notify_lifecycle_delivery.side_effect = RuntimeError("wake failed")
+    adapter = DatabaseOrderPersistenceAdapter(
+        MagicMock(),
+        lifecycle_wake_notifier=notifier,
+    )
+
+    with patch.object(
+        order_db,
+        "commit_stealth_order_state",
+        return_value=True,
+    ):
+        assert adapter.commit_stealth_order_state(
+            MagicMock(),
+            expected_status=StealthOrderStatus.HIDDEN,
+            transitions=(MagicMock(spec=StealthLifecycleTransition),),
+        ) is True
+
+    assert "wake notification failed after commit" in caplog.text

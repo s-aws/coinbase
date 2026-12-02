@@ -114,6 +114,7 @@ def test_database_performance_smoke_is_offline_exact_and_serializable(
         "dispatcher_batch_size": 8,
         "dispatcher_poll_seconds": 1.0,
         "events": 1,
+        "post_commit_wake_hint": True,
         "prestart_warmup_events": 1,
     }
     idle_poll_measurements = idle_poll["repetitions"][0]["measurements"]
@@ -133,6 +134,12 @@ def test_database_performance_smoke_is_offline_exact_and_serializable(
     assert idle_poll_measurements["empty_claim_calls_before_append"] >= 1
     assert idle_poll_measurements["dispatcher_running"] is True
     assert idle_poll["aggregate"]["timings"]["append_to_claim"]["count"] == 1
+    assert idle_poll["aggregate"]["correctness"]["assertions"][
+        "one_post_commit_wake_hint"
+    ] is True
+    assert idle_poll["aggregate"]["correctness"]["assertions"][
+        "wake_hint_before_producer_return"
+    ] is True
 
     private = workloads["private_event_durable_quiescence"]
     private_measurements = private["repetitions"][0]["measurements"]

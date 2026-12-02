@@ -33,6 +33,7 @@ import dashboard_server  # noqa: E402
 from business.stealth_lifecycle_delivery import (  # noqa: E402
     DEFAULT_POLL_SECONDS,
     StealthLifecycleDispatcher,
+    StealthLifecycleWakeSignal,
 )
 from core.enums import (  # noqa: E402
     FollowUpRevealDirection,
@@ -585,6 +586,29 @@ class _TimedLifecyclePersistence:
         )
 
 
+class _TimedLifecycleWakeSignal(StealthLifecycleWakeSignal):
+    """Record the post-commit boundary immediately before the wake is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._timing_lock = threading.Lock()
+        self._notification_ns: list[int] = []
+
+    def notify_lifecycle_delivery(self) -> None:
+        notified_ns = time.perf_counter_ns()
+        with self._timing_lock:
+            self._notification_ns.append(notified_ns)
+        super().notify_lifecycle_delivery()
+
+    def reset_notifications(self) -> None:
+        with self._timing_lock:
+            self._notification_ns.clear()
+
+    def notification_snapshot(self) -> list[int]:
+        with self._timing_lock:
+            return list(self._notification_ns)
+
+
 def _wait_for_lifecycle_delivery(
     event_ids: Sequence[str],
     *,
@@ -727,7 +751,11 @@ def _prepare_lifecycle_delivery(
     _assert_lifecycle_outbox_is_idle()
 
     database = order_database.DB_CLIENT
-    persistence = DatabaseOrderPersistenceAdapter(database)
+    wake_signal = StealthLifecycleWakeSignal()
+    persistence = DatabaseOrderPersistenceAdapter(
+        database,
+        lifecycle_wake_notifier=wake_signal,
+    )
     timed = _TimedLifecyclePersistence(persistence)
     client_order_ids = [str(uuid4()) for _ in range(event_count + 1)]
     event_ids: list[str] = []
@@ -748,6 +776,7 @@ def _prepare_lifecycle_delivery(
             poll_seconds=0.005,
             lease_seconds=30,
             stop_join_seconds=timeout_seconds,
+            wake_signal=wake_signal,
         )
     except BaseException:
         if dispatcher is not None:
@@ -837,7 +866,11 @@ def _prepare_lifecycle_idle_poll(
     _assert_lifecycle_outbox_is_idle()
 
     database = order_database.DB_CLIENT
-    persistence = DatabaseOrderPersistenceAdapter(database)
+    wake_signal = _TimedLifecycleWakeSignal()
+    persistence = DatabaseOrderPersistenceAdapter(
+        database,
+        lifecycle_wake_notifier=wake_signal,
+    )
     timed = _TimedLifecyclePersistence(persistence)
     client_order_ids = [str(uuid4()) for _ in range(2)]
     event_ids: list[str] = []
@@ -856,9 +889,11 @@ def _prepare_lifecycle_idle_poll(
             batch_size=batch_size,
             lease_seconds=30,
             stop_join_seconds=timeout_seconds,
+            wake_signal=wake_signal,
         )
         dispatcher.start()
         timed.wait_for_idle_cycle(timeout_seconds=timeout_seconds)
+        wake_signal.reset_notifications()
     except BaseException:
         if dispatcher is not None:
             dispatcher.stop()
@@ -878,7 +913,13 @@ def _prepare_lifecycle_idle_poll(
             expected_status=StealthOrderStatus.HIDDEN,
             transitions=(transition,),
         )
-        completed_ns = time.perf_counter_ns()
+        returned_ns = time.perf_counter_ns()
+        notifications = wake_signal.notification_snapshot()
+        if len(notifications) != 1:
+            raise RuntimeError(
+                "measured lifecycle append did not emit one wake hint"
+            )
+        completed_ns = notifications[0]
         timed.register_append(
             transition.event_id,
             started_ns,
@@ -904,6 +945,7 @@ def _prepare_lifecycle_idle_poll(
                 "events": 1,
                 "dispatcher_batch_size": batch_size,
                 "dispatcher_poll_seconds": DEFAULT_POLL_SECONDS,
+                "post_commit_wake_hint": True,
                 "prestart_warmup_events": 1,
             },
             correctness={
@@ -919,6 +961,10 @@ def _prepare_lifecycle_idle_poll(
                     == idle_activity["empty_claim_calls"]
                 ),
                 "all_appends_recorded": trace_counts["appended"] == 1,
+                "one_post_commit_wake_hint": len(notifications) == 1,
+                "wake_hint_before_producer_return": (
+                    completed_ns <= returned_ns
+                ),
                 "all_events_claimed": trace_counts["claimed"] == 1,
                 "all_events_delivered": trace_counts["delivered"] == 1,
                 "outbox_rows_exact": projection_counts["outbox"] == 1,

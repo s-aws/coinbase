@@ -395,6 +395,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
         name="StealthLifecycleDispatcher",
         return_value=lifecycle_delivery,
     )
+    lifecycle_wake_signal = object()
+    lifecycle_wake_signal_factory = Mock(
+        name="StealthLifecycleWakeSignal",
+        return_value=lifecycle_wake_signal,
+    )
     execution_core = object()
     execution_core_factory = Mock(
         name="ExecutionCore",
@@ -533,6 +538,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
     )
     monkeypatch.setattr(
         main,
+        "StealthLifecycleWakeSignal",
+        lifecycle_wake_signal_factory,
+    )
+    monkeypatch.setattr(
+        main,
         "configure_order_runtime_dependencies",
         configure_order,
     )
@@ -567,7 +577,11 @@ def test_main_composes_one_execution_core_from_existing_owners(
         access_policy=access_policy,
     )
     projection_sink_factory.assert_called_once_with(operator_transport)
-    persistence_factory.assert_called_once_with(db_client)
+    lifecycle_wake_signal_factory.assert_called_once_with()
+    persistence_factory.assert_called_once_with(
+        db_client,
+        lifecycle_wake_notifier=lifecycle_wake_signal,
+    )
     market_data_persistence_factory.assert_called_once_with(db_client)
     market_metrics_tracker_factory.assert_called_once_with()
     market_tick_recorder_factory.assert_called_once_with(
@@ -655,6 +669,7 @@ def test_main_composes_one_execution_core_from_existing_owners(
     )
     lifecycle_delivery_factory.assert_called_once_with(
         persistence=execution_persistence,
+        wake_signal=lifecycle_wake_signal,
     )
     assert runtime.execution_core is execution_core
     assert runtime.reconciliation_order_status_reader is execution_persistence

@@ -21,7 +21,10 @@ from business.market_metrics import (
 )
 from business.market_tick_recorder import MarketTickRecorder
 from business.public_market_data import PublicMarketDataComponent
-from business.stealth_lifecycle_delivery import StealthLifecycleDispatcher
+from business.stealth_lifecycle_delivery import (
+    StealthLifecycleDispatcher,
+    StealthLifecycleWakeSignal,
+)
 from business.stealth_placement_recovery import StealthPlacementRecovery
 from configuration import (
     ProductConfiguration,
@@ -275,7 +278,11 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         settings.api_key,
         settings.api_secret,
     )
-    execution_persistence = DatabaseOrderPersistenceAdapter(order_db.DB_CLIENT)
+    stealth_lifecycle_wake_signal = StealthLifecycleWakeSignal()
+    execution_persistence = DatabaseOrderPersistenceAdapter(
+        order_db.DB_CLIENT,
+        lifecycle_wake_notifier=stealth_lifecycle_wake_signal,
+    )
     market_data_persistence = DatabaseMarketDataPersistenceAdapter(
         order_db.DB_CLIENT
     )
@@ -318,6 +325,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
     )
     stealth_lifecycle_delivery = StealthLifecycleDispatcher(
         persistence=execution_persistence,
+        wake_signal=stealth_lifecycle_wake_signal,
     )
     controller = get_runtime_controller()
     execution_core = ExecutionCore(
