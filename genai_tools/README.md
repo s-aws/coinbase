@@ -61,9 +61,9 @@ Stage 3B retired the superseded ticker probe, the tool that claimed lead/lag
 measurement without Coinbase input, and the unused legacy ladder generator
 along with its historical version-1 artifacts. Stage 3C replaces four
 overlapping PostgreSQL probes with one explicit-target lifecycle audit. Four
-Python tools remain as Stage 3 candidates. Their reviewed static
-capabilities, target categories, supported callers, observable debt, and full
-source digests are recorded in
+Python tools remain as reviewed-retained Stage 3 tools. Their static
+capabilities, target categories, supported callers, empty observable debt, and
+full source digests are recorded in
 [`tool_capabilities.json`](tool_capabilities.json) under the enumerated
 [`tool_capabilities.schema.json`](tool_capabilities.schema.json) contract.
 The regression suite requires exact agreement between that manifest and the
@@ -77,6 +77,14 @@ inputs and total request count are bounded, response rows are validated before
 exact-decimal persistence, and incomplete standalone work exits nonzero. The
 destructive reset reports but deliberately ignores that optional-history
 status after required-schema recreation succeeds.
+
+Stage 3F finalizes schema version 2. Aggregate and per-tool pre-side-effect
+scope disclosure are mandatory, every retained record is reviewed-retained,
+and observable debt is structurally empty. The only runtime enforcement
+claimed is target disclosure before external database or Coinbase effects;
+execution authority remains ungranted and the manifest remains static
+governance rather than credential isolation, target verification, or a
+sandbox.
 
 `audit_order_lifecycle.py` requires one client or exchange identifier, prints
 its sanitized database and query scope before connecting, and performs one
@@ -94,8 +102,8 @@ operator authorization:
 This metadata is source governance only. It does not import a tool, inspect a
 runtime target, isolate credentials, sandbox execution, or grant operator
 authorization. The lifecycle audit, both fee diagnostics, and candle backfill
-enforce their own scope-disclosure boundaries; final-contract work remains
-separately gated in
+enforce their own pre-side-effect scope-disclosure boundaries under the final
+contract in
 [`OPERATOR_TOOLBOX_SAFETY.md`](../genai_data/design_specs/OPERATOR_TOOLBOX_SAFETY.md).
 Presence in this directory still grants no execution authority.
 

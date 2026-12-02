@@ -2,6 +2,40 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for approved Operator Toolbox Safety Stage 3F
+  final-contract hardening.
+- Completed objective: replaced the remaining transitional
+  capability-manifest allowances with one final reviewed-retained, debt-free
+  contract that requires sanitized target disclosure before every retained
+  tool's first external database or Coinbase side effect.
+- Approval: after a read-only audit of all four retained tools, their callers,
+  manifests, schemas, and tests, the operator explicitly approved the complete
+  Stage 3F implementation, validation, documentation, graph, and commit scope
+  on 2026-12-02.
+- Approved behavior and files: upgrade the capability schema and manifest to a
+  versioned final contract; replace candidate and `not_enforced` states;
+  structurally require empty observable debt; preserve no execution authority
+  and the static-analysis limitations; add final-contract and candle ordering
+  coverage; reconcile toolbox/design/testing/checklist documentation and
+  repository-graph evidence; validate completely; and commit without absorbing
+  the pre-existing `products.json` modification.
+- Explicit non-goals: do not import or execute an operator tool, contact
+  Coinbase, open or mutate a live database, run reset/deployment, change any
+  retained tool implementation or supported caller, grant execution authority,
+  add a CLI or console command, change negative-maker/rebate behavior, edit
+  runtime/UI/API/protocol/schema behavior, restart the unchanged runtime, push
+  Git history, or modify `products.json`.
+- Accepted risk boundary: the manifest remains static governance rather than a
+  credential sandbox or runtime target verifier. Its explicit limitations for
+  credential isolation, dynamic dispatch, reflection, runtime target identity,
+  and transitive side effects remain truthful after Stage 3F.
+- Validation evidence: the complete local non-external suite passes with
+  2,186 tests and 11 external tests deselected. Final-contract regression and
+  candle ordering coverage pass without importing or executing an operator
+  tool or contacting Coinbase or a live database. Changed-Python compilation,
+  diff checking, clean release validation, and repository-graph build/check
+  complete the approved closeout gate.
+
 - Workflow stage: `COMPLETE` for the approved private remote operator-access
   boundary.
 - Completed objective: keep the Python operator listener exactly loopback-only
@@ -1565,15 +1599,16 @@ and aggregate-continuity Stage 6.3C are complete and validated.
    contracts. Delivered-row purge/deduplication remains separately deferred;
    any future split starts a new focused objective.
 
-### Pending Operator-Toolbox Safety Checklist
+### Operator-Toolbox Safety Checklist
 
-Status: Stages 1, 2, and 3A-3E are complete through the current implementation
+Status: Stages 1, 2, and 3A-3F are complete through the current implementation
 and validation gate. Stage 3E hardens the reset-owned candle path without
-executing it or changing best-effort reset success. The separately reviewed
-`market_tick` precision correction is also complete. Stage 3F,
-negative-maker/rebate production behavior, and the future CLI remain separately
-gated. Do not execute a tool or turn this
-work into a parallel operator CLI implementation.
+executing it or changing best-effort reset success. Stage 3F finalizes the
+version-2 reviewed-retained, debt-free, pre-side-effect-disclosure contract
+without changing retained tool source. The separately reviewed `market_tick`
+precision correction is also complete. Negative-maker/rebate production
+behavior and a future CLI remain separately gated. Do not execute a tool or
+turn this work into a parallel operator CLI implementation.
 
 ### Pending Market-Data Consistency Checklist
 

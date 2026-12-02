@@ -167,6 +167,64 @@ def test_dry_run_discloses_deduplicated_scope_without_side_effects() -> None:
     assert store.ensure_calls == 0
 
 
+def test_scope_disclosure_precedes_every_external_side_effect() -> None:
+    stderr = StringIO()
+    events: list[str] = []
+
+    def record_after_disclosure(event: str) -> None:
+        assert stderr.getvalue().startswith("scope=")
+        events.append(event)
+
+    class _DisclosureCheckingClient(_FakeClient):
+        def get_candles(self, **request):
+            record_after_disclosure("coinbase_read")
+            return super().get_candles(**request)
+
+    class _DisclosureCheckingStore(_FakeStore):
+        def ensure_storage(self) -> None:
+            record_after_disclosure("storage_prepared")
+            super().ensure_storage()
+
+        def upsert_candles(
+            self,
+            product_id: str,
+            candles: tuple[MarketCandle, ...],
+        ) -> int:
+            record_after_disclosure("database_write")
+            return super().upsert_candles(product_id, candles)
+
+    client = _DisclosureCheckingClient([])
+    store = _DisclosureCheckingStore()
+
+    def build_client(_key, _secret):
+        record_after_disclosure("client_built")
+        return client
+
+    def build_store(_db):
+        record_after_disclosure("store_built")
+        return store
+
+    status = backfill_candles.main(
+        ["--hours", "1"],
+        settings_loader=_settings,
+        client_builder=build_client,
+        db_factory=_FakeDB,
+        candle_store_factory=build_store,
+        clock=lambda: _CLOCK,
+        stdout=StringIO(),
+        stderr=stderr,
+    )
+
+    assert status == 0
+    assert events == [
+        "client_built",
+        "store_built",
+        "storage_prepared",
+        "coinbase_read",
+        "database_write",
+    ]
+
+
 def test_default_scope_uses_public_market_source_products() -> None:
     status, report, _disclosure, client, db, store = _run(
         ["--dry-run", "--hours", "1"],

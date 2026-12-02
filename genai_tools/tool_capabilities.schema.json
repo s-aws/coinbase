@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://coinbase.local/schemas/genai-tool-capabilities-v1.json",
+  "$id": "https://coinbase.local/schemas/genai-tool-capabilities-v2.json",
   "title": "GenAI operator-tool capability contract",
   "type": "object",
   "additionalProperties": false,
@@ -14,7 +14,7 @@
       "const": "./tool_capabilities.schema.json"
     },
     "schema_version": {
-      "const": 1
+      "const": 2
     },
     "contract": {
       "type": "object",
@@ -23,7 +23,7 @@
         "analysis_scope",
         "execution_authority",
         "runtime_enforcement",
-        "runtime_scope_disclosure",
+        "pre_side_effect_scope_disclosure",
         "limitations"
       ],
       "properties": {
@@ -34,10 +34,10 @@
           "const": "not_granted"
         },
         "runtime_enforcement": {
-          "const": "none"
+          "const": "pre_side_effect_scope_disclosure_only"
         },
-        "runtime_scope_disclosure": {
-          "const": "not_enforced"
+        "pre_side_effect_scope_disclosure": {
+          "const": "enforced"
         },
         "limitations": {
           "type": "array",
@@ -76,7 +76,7 @@
         "execution_authority",
         "entrypoint",
         "target_scope",
-        "runtime_scope_disclosure",
+        "pre_side_effect_scope_disclosure",
         "supported_callers",
         "capabilities",
         "observable_debt"
@@ -91,7 +91,7 @@
           "pattern": "^[0-9a-f]{64}$"
         },
         "review_state": {
-          "const": "stage_3_candidate"
+          "const": "reviewed_retained"
         },
         "execution_authority": {
           "const": "not_granted"
@@ -107,11 +107,8 @@
             "database_order_lifecycle"
           ]
         },
-        "runtime_scope_disclosure": {
-          "enum": [
-            "enforced",
-            "not_enforced"
-          ]
+        "pre_side_effect_scope_disclosure": {
+          "const": "enforced"
         },
         "supported_callers": {
           "type": "array",
@@ -135,15 +132,7 @@
           }
         },
         "observable_debt": {
-          "type": "array",
-          "minItems": 0,
-          "uniqueItems": true,
-          "items": {
-            "enum": [
-              "implicit_database_client",
-              "sys_path_mutation"
-            ]
-          }
+          "const": []
         }
       }
     }

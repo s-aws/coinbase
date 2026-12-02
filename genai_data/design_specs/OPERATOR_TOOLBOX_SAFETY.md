@@ -2,18 +2,21 @@
 
 ## Status and Authority
 
-- Status: `ACCEPTED`
+- Status: `IMPLEMENTED`
 - Implemented stages: Stage 1 retirement of 32 high-risk operator tools and
   Stage 2 retirement of the corrected 32-file unsupported-tool boundary, plus
   the Stage 3A static capability/debt contract, Stage 3B reduction from ten
   retained candidates to seven, and Stage 3C consolidation of four overlapping
   PostgreSQL probes into one hardened lifecycle audit, and Stage 3D hardening
   of the two authenticated fee diagnostics, plus Stage 3E hardening of the
-  reset-owned candle backfill.
+  reset-owned candle backfill, and Stage 3F finalization of the version-2
+  reviewed-retained, debt-free capability contract.
 - Approval: the operator approved each separately reviewed Stage 1, Stage 2,
   Stage 3A, Stage 3B, and Stage 3C implementation boundary on 2026-11-29 and
   approved Stages 3D and 3E on 2026-11-30.
-- Final-contract hardening remains separately gated.
+- Stage 3F approval and completion: after a focused final-contract audit, the
+  operator approved Stage 3F implementation on 2026-12-02; the approved
+  implementation and validation boundary is complete.
 
 This specification records the reviewed safety boundary for tracked source in
 `genai_tools/`. Current source and tests remain the evidence for implemented
@@ -647,8 +650,9 @@ operator `KeyboardInterrupt` to propagate.
 
 The manifest keeps authenticated REST-read plus PostgreSQL DDL/write
 capabilities and its sole supported reset caller. The record moves to enforced
-scope disclosure and empty observable debt. The manifest-wide static contract
-remains conservatively `not_enforced` until separately approved Stage 3F.
+scope disclosure and empty observable debt. At the Stage 3E closeout, the
+manifest-wide static contract remained conservatively `not_enforced` pending
+the separately reviewed Stage 3F final contract.
 
 The separately reviewed `market_tick` fixed-scale precision fault is now
 implemented and validated under `PUBLIC_MARKET_DATA_COMPONENT.md`. It did not
@@ -705,11 +709,84 @@ change toolbox behavior or expand Stage 3E.
 9. The task is committed once with `Harden reset-owned candle backfill` and is
    not pushed.
 
+## Stage 3F: Approved Final Capability Contract
+
+The four retained tools already had matching reviewed source digests, empty
+observable debt, no execution authority, and implementation-specific coverage
+for sanitized disclosure before their first database or Coinbase side effect.
+The remaining risk was the transitional version-1 schema itself: it still
+described every tool as a candidate, allowed per-tool `not_enforced`
+disclosure, retained two obsolete debt categories, and declared the aggregate
+contract `not_enforced`. A future manifest could therefore validate while
+regressing the final safety state.
+
+Stage 3F replaces that permissive vocabulary with a version-2 final contract.
+Every record is `reviewed_retained`; aggregate and per-tool
+`pre_side_effect_scope_disclosure` are both required to be `enforced`; the
+only runtime enforcement claimed is that disclosure boundary; and
+`observable_debt` is structurally fixed to an empty array. Execution authority
+remains `not_granted`. The static-governance limitations remain explicit:
+the manifest does not isolate credentials, resolve dynamic dispatch or
+reflection, verify a runtime target, or prove transitive side effects.
+
+No retained tool source changes. The lifecycle audit already flushes its
+sanitized database and identifier scope before opening a cursor. Both fee
+diagnostics emit exact product/order scope before authenticated-client
+construction. Candle backfill emits its database, product, window, request,
+and action scope before client construction, optional-table preparation,
+Coinbase reads, or PostgreSQL writes; Stage 3F adds one explicit ordering
+regression across those operations. Constructors used only to materialize a
+target description remain inert and are not external side effects.
+
+## Stage 3F Blast Radius
+
+- Runtime and supported entrypoints: no production code, import, caller, or
+  behavior change. The four retained tool sources remain byte-for-byte
+  unchanged.
+- Identifiers: no identifier behavior changes. The lifecycle audit continues
+  to use `client_order_id` internally and canonical REST-submission evidence
+  for exchange-ID resolution; the fee audit still sends only `order_id` to
+  Coinbase.
+- Concurrency and locks: no lock or thread changes. The lifecycle audit keeps
+  the existing serialized read-only cursor boundary and candle storage keeps
+  its instance-owned readiness lock.
+- Transactions and existing data: no connection, query, DDL, write,
+  migration, repair, or data compatibility change; no tool is run.
+- Failure, retry, recovery, and reconciliation: unchanged. The schema prevents
+  a future manifest from silently accepting disclosure or observable-debt
+  regression.
+- UI, API, CLI, protocol, deployment, bootstrap, reset, and runtime process:
+  unchanged. The reset remains the sole supported candle-backfill caller and
+  no restart is required for governance-only files.
+- Tests: freeze schema version 2, the final review/disclosure states, empty
+  debt, retained static-analysis limitations, and candle pre-side-effect
+  ordering without external I/O.
+- Documentation and graph: reconcile the toolbox, design-spec index, living
+  module/testing references, workflow state, test index, and generated graph.
+- External state: no operator tool, Coinbase request, database command,
+  deployment, reset, runtime restart, Git push, or `products.json` change.
+
+## Stage 3F Acceptance Criteria
+
+1. Draft 2020-12 validation accepts one exact schema-version-2 manifest and no
+   version-1 candidate, `not_enforced`, or nonempty-debt state.
+2. All four records are reviewed-retained, grant no execution authority,
+   require pre-side-effect scope disclosure, retain exact capabilities and
+   callers, and carry empty observable debt.
+3. All four source digests and main guards still match, and no retained tool
+   source changes.
+4. Fake/in-memory coverage proves disclosure precedes the lifecycle-audit
+   database cursor, both fee-client constructions, and every candle external
+   read/write boundary.
+5. The complete local non-external suite, changed-Python compilation, diff
+   check, clean release validation, and repository-graph build/check pass
+   without executing a tool or external command.
+6. The source change is committed once with `Finalize operator toolbox safety
+   contract`, followed only by required graph-evidence maintenance, and is not
+   pushed.
+
 ## Separately Gated Later Work
 
-- Stage 3F: replace remaining temporary debt allowances with the final
-  reduced-debt contract and require sanitized pre-side-effect target disclosure
-  across every retained side-effecting tool.
 - Review Coinbase negative maker-rate/rebate behavior against the production
   profitability model before accepting or valuing negative schedules.
 - A future CLI or operator-console command path must cross the existing typed
@@ -838,3 +915,23 @@ change toolbox behavior or expand Stage 3E.
 - Runtime, required schema, UI, API, protocol, deployment, and bootstrap remain
   unchanged. No operator tool, live database command, Coinbase request,
   deployment, reset, or Git push was executed.
+
+## Stage 3F Implementation Evidence
+
+- Draft 2020-12 validation accepts the exact schema-version-2 four-tool
+  manifest. Every record is `reviewed_retained`, requires enforced
+  pre-side-effect scope disclosure, grants no execution authority, retains its
+  reviewed capabilities and callers, and has structurally empty observable
+  debt. Version-1 candidate, `not_enforced`, and nonempty-debt vocabulary is
+  absent from the final schema.
+- All four retained source digests and main guards match the checkout, and no
+  retained tool source changed. Fake/in-memory regression freezes the final
+  contract and proves candle disclosure precedes client construction, storage
+  preparation, Coinbase reads, and PostgreSQL writes.
+- The complete local non-external suite passes with 2,186 tests and 11 external
+  tests deselected. Changed-Python compilation, `git diff --check`, clean
+  release validation, and repository-graph build/check pass.
+- Runtime, schema, data, UI, API, CLI, protocol, deployment, bootstrap, reset,
+  and supported callers remain unchanged. No operator tool, live database
+  command, Coinbase request, deployment, reset, runtime restart, Git push, or
+  `products.json` change was performed.

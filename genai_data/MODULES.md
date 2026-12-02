@@ -740,10 +740,11 @@ manifest asset count, and the expected lowercase SHA-256 manifest digest.
   backfill with a fixed request ceiling, explicit products and database target,
   completed-minute chunks, strict response validation, exact-decimal storage,
   per-chunk transactions, sanitized scope/results, and an inert dry run. The
-  `tool_capabilities.json` manifest and schema freeze the exact four remaining
-  Python candidates' source digests, capabilities, supported callers,
-  disclosure state, and observable debt without granting execution authority.
-  Final-contract hardening remains separately gated.
+  schema-version-2 `tool_capabilities.json` manifest and schema freeze the
+  exact four reviewed-retained Python tools' source digests, capabilities,
+  supported callers, mandatory pre-side-effect disclosure, and structurally
+  empty observable debt without granting execution authority or claiming a
+  sandbox.
 
 ## `integration/` (Runtime Adapters and Hook Registries)
 

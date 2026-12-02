@@ -126,7 +126,8 @@ Examples include:
   superseded-network, misleading-measurement, legacy-generator, and historical
   artifact, and superseded database-probe surfaces;
   schema-validated exact retained-tool inventory, source digests, main guards,
-  declared capabilities/debt, sole database-write boundary, reset caller, and
+  final reviewed-retained state, mandatory pre-side-effect disclosure, empty
+  debt, declared capabilities, sole database-write boundary, reset caller, and
   known mutation/credential-output signatures; fake-cursor lifecycle-audit
   coverage freezes mandatory targeting, disclosure-before-connection,
   canonical exchange mapping, nonrecursive flat-lineage handling, evidence
@@ -135,7 +136,10 @@ Examples include:
   targets, disclosure before authenticated-client construction, exactly two
   synchronous schedule reads without a worker, bounded complete fill
   pagination, stable order evidence, Decimal aggregation, identifier
-  assertions, allowlisted output, sanitized failures, and fallback rejection
+  assertions, allowlisted output, sanitized failures, and fallback rejection;
+  Stage 3F additionally freezes the version-2 final contract and candle
+  disclosure ordering before client construction, optional-table preparation,
+  authenticated reads, and PostgreSQL writes
 
 ### E2E
 Top-level user-message and workflow tests.

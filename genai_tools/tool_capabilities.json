@@ -1,11 +1,11 @@
 {
   "$schema": "./tool_capabilities.schema.json",
-  "schema_version": 1,
+  "schema_version": 2,
   "contract": {
     "analysis_scope": "static_source_governance",
     "execution_authority": "not_granted",
-    "runtime_enforcement": "none",
-    "runtime_scope_disclosure": "not_enforced",
+    "runtime_enforcement": "pre_side_effect_scope_disclosure_only",
+    "pre_side_effect_scope_disclosure": "enforced",
     "limitations": [
       "credential_isolation",
       "dynamic_dispatch",
@@ -18,11 +18,11 @@
     {
       "path": "genai_tools/audit_order_lifecycle.py",
       "source_sha256": "760094951a2596be5720e104657bd05c1477fa6aec0a4a83755f5d5a1d3c3f8d",
-      "review_state": "stage_3_candidate",
+      "review_state": "reviewed_retained",
       "execution_authority": "not_granted",
       "entrypoint": "main",
       "target_scope": "database_order_lifecycle",
-      "runtime_scope_disclosure": "enforced",
+      "pre_side_effect_scope_disclosure": "enforced",
       "supported_callers": [],
       "capabilities": [
         "postgres_read"
@@ -32,11 +32,11 @@
     {
       "path": "genai_tools/backfill_candles.py",
       "source_sha256": "7d87bd138c66c03e6b1000e7b0a480da89ace768b770c618ae363e99ac2c604d",
-      "review_state": "stage_3_candidate",
+      "review_state": "reviewed_retained",
       "execution_authority": "not_granted",
       "entrypoint": "main",
       "target_scope": "configured_or_explicit_product_candles",
-      "runtime_scope_disclosure": "enforced",
+      "pre_side_effect_scope_disclosure": "enforced",
       "supported_callers": [
         "__dangerous_delete_all_tables__.py"
       ],
@@ -50,11 +50,11 @@
     {
       "path": "genai_tools/check_live_fee_tier.py",
       "source_sha256": "84a901eba7ad843530c90e0fc3d5e826f8143b25ce6e8b75f12b7e0dc0a8fa4a",
-      "review_state": "stage_3_candidate",
+      "review_state": "reviewed_retained",
       "execution_authority": "not_granted",
       "entrypoint": "main",
       "target_scope": "coinbase_fee_tier_products",
-      "runtime_scope_disclosure": "enforced",
+      "pre_side_effect_scope_disclosure": "enforced",
       "supported_callers": [],
       "capabilities": [
         "coinbase_authenticated_rest_read"
@@ -64,11 +64,11 @@
     {
       "path": "genai_tools/lookup_order_fees.py",
       "source_sha256": "697a02b908d57121e137fdd6c0c40f5c3b3aba3150cbb04090c3612f64053a31",
-      "review_state": "stage_3_candidate",
+      "review_state": "reviewed_retained",
       "execution_authority": "not_granted",
       "entrypoint": "main",
       "target_scope": "coinbase_exchange_order_fees",
-      "runtime_scope_disclosure": "enforced",
+      "pre_side_effect_scope_disclosure": "enforced",
       "supported_callers": [],
       "capabilities": [
         "coinbase_authenticated_rest_read"

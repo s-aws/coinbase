@@ -317,6 +317,39 @@ def test_stage_3_capability_manifest_is_valid_and_exact() -> None:
         assert record["supported_callers"] == sorted(record["supported_callers"])
 
 
+def test_stage_3f_capability_contract_is_final_and_debt_free() -> None:
+    schema = _load_json(CAPABILITY_SCHEMA_PATH)
+    manifest = _load_json(CAPABILITY_MANIFEST_PATH)
+
+    assert schema["$id"].endswith("genai-tool-capabilities-v2.json")
+    assert manifest["schema_version"] == 2
+    assert manifest["contract"] == {
+        "analysis_scope": "static_source_governance",
+        "execution_authority": "not_granted",
+        "runtime_enforcement": "pre_side_effect_scope_disclosure_only",
+        "pre_side_effect_scope_disclosure": "enforced",
+        "limitations": [
+            "credential_isolation",
+            "dynamic_dispatch",
+            "reflection",
+            "runtime_target_identity",
+            "transitive_side_effects",
+        ],
+    }
+
+    serialized_schema = json.dumps(schema, sort_keys=True)
+    assert "stage_3_candidate" not in serialized_schema
+    assert "not_enforced" not in serialized_schema
+    assert "implicit_database_client" not in serialized_schema
+    assert "sys_path_mutation" not in serialized_schema
+
+    for record in manifest["tools"]:
+        assert record["review_state"] == "reviewed_retained"
+        assert record["pre_side_effect_scope_disclosure"] == "enforced"
+        assert record["execution_authority"] == "not_granted"
+        assert record["observable_debt"] == []
+
+
 def test_stage_3_tool_sources_match_reviewed_manifest_and_have_main_guards() -> None:
     for record in _manifest_tools():
         tool_path = PROJECT_ROOT / record["path"]
@@ -337,7 +370,7 @@ def test_stage_3c_lifecycle_audit_has_hardened_static_contract() -> None:
     }
 
     assert audit_record["target_scope"] == "database_order_lifecycle"
-    assert audit_record["runtime_scope_disclosure"] == "enforced"
+    assert audit_record["pre_side_effect_scope_disclosure"] == "enforced"
     assert audit_record["execution_authority"] == "not_granted"
     assert audit_record["capabilities"] == ["postgres_read"]
     assert audit_record["observable_debt"] == []
@@ -373,7 +406,7 @@ def test_stage_3d_fee_diagnostics_have_hardened_static_contract() -> None:
         module_call_names = {
             _call_name(call) for call in _module_scope_calls(_tool_tree(path))
         }
-        assert record["runtime_scope_disclosure"] == "enforced"
+        assert record["pre_side_effect_scope_disclosure"] == "enforced"
         assert record["execution_authority"] == "not_granted"
         assert record["capabilities"] == ["coinbase_authenticated_rest_read"]
         assert record["observable_debt"] == []
@@ -421,7 +454,7 @@ def test_stage_3e_candle_backfill_has_hardened_static_contract() -> None:
     assert backfill_record["target_scope"] == (
         "configured_or_explicit_product_candles"
     )
-    assert backfill_record["runtime_scope_disclosure"] == "enforced"
+    assert backfill_record["pre_side_effect_scope_disclosure"] == "enforced"
     assert backfill_record["execution_authority"] == "not_granted"
     assert backfill_record["capabilities"] == [
         "coinbase_authenticated_rest_read",

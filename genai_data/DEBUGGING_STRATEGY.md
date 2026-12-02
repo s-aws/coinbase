@@ -165,11 +165,13 @@ Check:
   operator capability requires a new focused review and approval.
 - The staged inventory and exact retired-surface contract are recorded in
   `design_specs/OPERATOR_TOOLBOX_SAFETY.md`; the four remaining Python tools are
-  Stage 3 candidates, not implicitly approved to run. The consolidated
+  reviewed-retained but are not implicitly approved to run. The consolidated
   lifecycle audit and both fee diagnostics are hardened for explicit-target,
   scope-disclosed, allowlisted read-only inspection. The current-schedule fee
   tool and historical-order fee tool answer different questions and must not be
-  merged into a generic account dump. Candle debt remains separately recorded.
+  merged into a generic account dump. The candle tool is the sole declared
+  database writer and remains callable only by the destructive reset workflow;
+  all four records carry structurally empty observable debt.
 - Before changing a retained tool, review and intentionally update its exact
   entry in `genai_tools/tool_capabilities.json`. The source digest forces that
   review, while its capability declarations remain static governance rather
