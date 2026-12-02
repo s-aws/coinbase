@@ -27,7 +27,7 @@ def _decimal(value: Any) -> Decimal:
 
 @dataclass(frozen=True, slots=True)
 class FillLedger:
-    """One exact, immutable Coinbase REST fill entry."""
+    """One exact, immutable Coinbase REST fill with signed commission."""
 
     exchange_entry_id: str
     exchange_trade_id: str

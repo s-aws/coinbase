@@ -221,7 +221,9 @@ Primary mutable structures:
 ### Exact execution records (`core/models.py`)
 
 - `OrderExecutionObservation`: immutable provisional cumulative order evidence
-  with authenticated-envelope metadata.
+  with authenticated-envelope metadata. `total_fees` may be finite and signed;
+  the raw audit retains it while the execution-state high-watermark remains a
+  nonnegative conservative summary.
 - `ExecutionWorkItem`: one durable placement identity and its current
   reconciliation/effect state.
 - `AuthoritativeFill`: one exact REST historical-fill entry.
@@ -489,9 +491,12 @@ Move-revealed audit table for stealth orders.
 
 Append-only authoritative REST fill entries. `exchange_entry_id` is unique and
 is the idempotency identity. Each row also retains exchange trade/order IDs,
-internal placement/root `client_order_id` values, exact size/price/commission,
-trade and sequence timestamps, liquidity indicator, sizing mode, and raw REST
-payload. A populated legacy synthetic schema is rejected rather than migrated.
+internal placement/root `client_order_id` values, exact size/price/signed
+commission, trade and sequence timestamps, liquidity indicator, sizing mode,
+and raw REST payload. Negative commission represents a realized rebate and is
+retained exactly. A populated legacy synthetic schema is rejected rather than
+migrated; an existing exact-ledger schema is forward-migrated by dropping only
+the former `fill_ledger_fees_check`, without rewriting rows.
 
 ### `order_event_stream`
 Normalized event timeline across placement, status changes, triggers, and hooks.
@@ -506,11 +511,14 @@ scheduling, stable-pass evidence, quarantine reason, converged fill-set digest,
 and terminal-effect acknowledgement. `ExecutionSyncStatus` and
 `ExecutionEffectStatus` define the closed state vocabularies.
 
-`venue_accepted_price` is nullable. In particular, the first authenticated
-observation of an externally created price-less order stores `NULL`, never the
+`venue_accepted_price` is nullable. The first authenticated observation of an
+externally created order initializes it only from the observation's actual
+optional limit-price field, never from a parent average-price projection or an
 invalid zero sentinel. A positive observed or REST-verified limit price may
-populate it later; owned-limit exact reconciliation does not treat `NULL` as
-accepted price evidence.
+populate it later. `NULL` is not accepted limit-price evidence, but it is the
+final authoritative accepted-price state for the narrowly supported terminal,
+externally created, base-sized market-order path. That path requires an exact
+durable size match and base-sized fills and permits no market-term revision.
 
 For Hotpoint placements this row is committed atomically with its
 `order_parent` root after explicit exchange acceptance; the exchange ID is then
@@ -528,7 +536,9 @@ original strategy intent.
 
 Immutable raw provisional evidence from user updates, snapshots, accepted
 placement, or REST reconciliation. Authenticated envelope generation and
-sequence form a partial unique identity. These rows never become fills.
+sequence form a partial unique identity. A finite signed `total_fees` value is
+retained as observation evidence but is never realized-fee authority. These
+rows never become fills.
 
 ## Analytics Support Tables
 

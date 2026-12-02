@@ -27,9 +27,10 @@ exact path. For one accepted placement it:
 1. reads Get Order;
 2. fully pages List Fills by exchange `order_id`;
 3. reads Get Order again and rejects an aggregate that changed during paging;
-4. verifies immutable order identity, current order configuration, fill count,
-   exact size, weighted price, commissions, hold state, accepted-size bounds,
-   and supported fill shape;
+4. verifies immutable order identity, typed current order configuration, fill
+   count, exact size, weighted price, commissions, hold state, accepted-size
+   bounds, and supported fill shape; terminal externally created base-sized
+   market orders are the sole nullable accepted-price exception;
 5. atomically inserts previously unseen exact entries and advances durable
    reconciliation state; and
 6. releases terminal effects only after two identical complete passes at least
@@ -38,10 +39,11 @@ exact path. For one accepted placement it:
 `fill_ledger.exchange_entry_id` is the exact fill idempotency key.
 `exchange_trade_id`, exchange `order_id`, timestamps, liquidity, and raw payload
 are evidence, not internal order identity. Reusing an entry ID with different
-immutable data, receiving an unsupported trade type or quote-sized owned limit
-fill, or discovering changed exact evidence after an applied effect quarantines
-the placement and requests a runtime pause. Incomplete or temporarily changing
-REST evidence remains durable retry work.
+immutable data, receiving an unsupported trade type or quote-sized fill,
+finding an internally owned market configuration, or discovering changed exact
+evidence after an applied effect quarantines the placement and requests a
+runtime pause. Quote-sized or nonterminal market configurations remain
+incomplete durable retry work.
 
 Original strategy size and price remain in `order_parent`, and original
 accepted size remains in `order_execution_state.intended_size`. Current
@@ -56,8 +58,9 @@ contradiction and quarantines the placement.
 
 Exact fill rows are committed before accounting consumers run. Lot building,
 the fill event stream, and fee accounting consume only those committed rows.
-Live exact fills may also trigger an opted-in Hotpoint action; startup-recovered
-fills are accounting-only and cannot replay that automation.
+Live exact fills for internally owned orders may also trigger an opted-in
+Hotpoint action. Externally created fills and startup-recovered fills are always
+accounting-only and cannot originate or replay that automation.
 
 Filled, cancelled, failed, expired, pending-rearm, and nonterminal corrected
 status effects are projected from a converged authoritative summary. A

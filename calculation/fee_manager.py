@@ -352,15 +352,20 @@ class FeeManager:
         return all(outcomes)
 
     @staticmethod
-    def _parse_fee_rate(raw_value: Any, field_name: str) -> float:
-        """Parse one required, finite, non-negative decimal fee rate."""
+    def _parse_fee_rate(
+        raw_value: Any,
+        field_name: str,
+        *,
+        allow_negative: bool = False,
+    ) -> float:
+        """Parse one required finite fee rate with an explicit sign policy."""
         if raw_value is None or isinstance(raw_value, bool):
             raise ValueError(f"missing or invalid {field_name}")
         try:
             value = float(raw_value)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"invalid {field_name}: {raw_value!r}") from exc
-        if not math.isfinite(value) or value < 0:
+        if not math.isfinite(value) or (not allow_negative and value < 0):
             raise ValueError(f"invalid {field_name}: {raw_value!r}")
         return value
 
@@ -396,7 +401,9 @@ class FeeManager:
                 raise ValueError("transaction summary omitted fee_tier")
 
             maker_fee = self._parse_fee_rate(
-                fee_tier.get("maker_fee_rate"), "maker_fee_rate"
+                fee_tier.get("maker_fee_rate"),
+                "maker_fee_rate",
+                allow_negative=True,
             )
             taker_fee = self._parse_fee_rate(
                 fee_tier.get("taker_fee_rate"), "taker_fee_rate"
@@ -784,7 +791,14 @@ class FeeManager:
         # Regime signals may widen fee protection, but may never discount a
         # known exchange rate. Target-movement adaptation remains unchanged.
         applied_regime_factor = max(1.0, raw_regime_factor)
-        validation_rate = exchange_rate * multiplier * applied_regime_factor
+        # A signed maker rate is useful schedule evidence, but a future rebate
+        # is not a cost reduction until an exact fill realizes it. Floor only
+        # the prospective validation input before applying conservative
+        # cushions; telemetry retains the raw signed exchange rate.
+        validation_base_rate = max(exchange_rate, 0.0)
+        validation_rate = (
+            validation_base_rate * multiplier * applied_regime_factor
+        )
         return FeeQuote(
             product_id=product_id,
             product_type=product_type,

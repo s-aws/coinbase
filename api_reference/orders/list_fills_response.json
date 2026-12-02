@@ -1,5 +1,5 @@
 {
-  "endpoint": "GET /api/v1/orders/historical/fills",
+  "endpoint": "GET /api/v3/brokerage/orders/historical/fills",
   "method": "GET",
   "description": "Response structure for list fills",
   "response": {
@@ -11,13 +11,13 @@
         "trade_time": "string - ISO8601 timestamp",
         "price": "string - price per unit",
         "size": "string - quantity filled",
-        "fee": "string - fee for this fill",
+        "fee": "string - signed fee alias for this fill when returned",
         "side": "string - BUY or SELL",
         "liquidity": "string - MAKER or TAKER",
         "product_id": "string - product traded",
         "user_fee_rate": "string - fee rate applied",
         "user_id": "string - user ID",
-        "commission": "string - commission amount",
+        "commission": "string - finite signed commission amount; a negative exact value is a realized rebate",
         "settlement_currency": "string - currency settled in"
       }
     ],

@@ -814,14 +814,23 @@ class UserFeedProcessor:
             "completion_percentage",
         ):
             value = order.get(field)
+            allow_negative = field == "total_fees"
+            range_label = (
+                "finite_number"
+                if allow_negative
+                else "finite_nonnegative_number"
+            )
             if isinstance(value, bool):
-                return [f"{field}(finite_nonnegative_number)"]
+                return [f"{field}({range_label})"]
             try:
                 numeric_value = float(value)
             except (TypeError, ValueError):
-                return [f"{field}(finite_nonnegative_number)"]
-            if not isfinite(numeric_value) or numeric_value < 0:
-                return [f"{field}(finite_nonnegative_number)"]
+                return [f"{field}({range_label})"]
+            if (
+                not isfinite(numeric_value)
+                or (not allow_negative and numeric_value < 0)
+            ):
+                return [f"{field}({range_label})"]
             numeric_values[field] = numeric_value
 
         number_of_fills = numeric_values["number_of_fills"]

@@ -114,7 +114,10 @@ Examples include:
   retention, and bootstrap-free health reads; current notification-builder
   conformance; browser cutover; and backup-version contracts
 - provisional-observation merge, exact REST paging/convergence, retry,
-  quarantine, restart recovery, and terminal consumer barriers
+  quarantine, restart recovery, and terminal consumer barriers; this includes
+  terminal external base-sized market success with nullable accepted price and
+  suppressed automation, plus fail-closed internal ownership, quote sizing,
+  nonterminal status, size/price conflict, and quote-sized fill evidence
 - fresh-database enforcement, release validation, foreground paused deployment,
   and authoritative dashboard-health contracts
 - source-only modular-monolith enforcement for module classification, allowed

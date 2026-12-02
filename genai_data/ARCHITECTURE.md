@@ -663,12 +663,16 @@ and fallback execution of the non-daemon drain worker.
 4. Post-bootstrap `update` and `patch` rows are validated as complete canonical
    lifecycle snapshots, then all rows from the complete envelope are admitted
    atomically, keyed by `client_order_id`, and routed exactly once through
-   `process_user_order`.
+   `process_user_order`. The cumulative `total_fees` field may be finite and
+   signed; every other numeric field retains its existing nonnegative or
+   positive admission rule.
 5. `process_user_order` normalizes payload, resolves ownership, ensures the
    parent row, and atomically appends the raw observation while advancing only
    monotonic provisional high-watermarks in `order_execution_state`. The
    accepted total is leaves plus cumulative filled quantity; a changed size or
    limit price requests verification without mutating stored venue terms.
+   Immutable audit retains a signed provisional fee, while the conservative
+   fee high-watermark remains nonnegative.
 6. A cumulative advance, terminal observation, or venue-term disagreement
    durably requests exact work.
    The keyed WebSocket FIFO does not block on REST; `ExecutionReconciler`
@@ -853,18 +857,31 @@ Authoritative execution reconciliation:
 
 - Persist immutable accepted placement identity immediately after Coinbase
   acceptance; missing identity for an exchange-open owned row fails startup.
-- A first provisional observation for an externally created order may have no
-  positive limit or average price. Its execution row retains a nullable venue
-  price instead of manufacturing zero; positive REST-verified limit terms are
-  still required before the existing owned-limit reconciliation can converge.
+- A first provisional observation for an externally created order initializes
+  accepted price only from that observation's actual optional limit-price
+  field. It never substitutes the parent projection's average price or a zero
+  sentinel, so a price-less market observation retains a nullable venue price.
+- Positive REST-verified limit terms remain required for limit reconciliation.
+  The only price-less exception is a terminal, externally created, base-sized
+  `MARKET` configuration whose accepted size exactly matches durable state and
+  whose fills are all base-sized. Order type and nullable accepted price are
+  part of the stable aggregate signature. Quote-sized or nonterminal market
+  evidence retries; internal market ownership, changed size, a manufactured
+  durable price, or quote-sized fill evidence quarantines and pauses. Market
+  terms cannot be revised, and external fills are always accounting-only.
 - Bracket fully paginated List Fills with two Get Order reads and retry if the
   aggregate changes during paging or any completeness check fails.
+- Accept finite signed fill commission only when the stable Get Order
+  `total_fees` aggregate is also finite, signed, and exactly matches the fill
+  sum. A negative value is authoritative realized rebate evidence, not a
+  prospective profitability credit.
 - Preserve original strategy terms separately from current accepted venue
   terms. Only an externally created order with matching accepted Coinbase edit
   history may advance the current terms, and every advance is append-only
   audited; internal or unverifiable edits quarantine and pause.
-- Insert exact fills by unique `entry_id` and advance execution state in one
-  transaction. Consumers receive only committed rows.
+- Insert exact fills, including signed commission, by unique `entry_id` and
+  advance execution state in one transaction. Consumers receive only committed
+  rows.
 - The overlapping account-fill scan checks `entry_id` against `fill_ledger`
   before resolving ownership or requesting work. Already imported history does
   not reset a converged order to pending; unseen owned entries retain the same

@@ -10,6 +10,7 @@ import pytest
 
 from calculation.fee_manager import FeeManager
 from calculation.profit_validator import ProfitValidator
+from core.constants import get_derivatives_per_side_fee
 from core.enums import (
     ContractExpiryType,
     FeeScheduleSource,
@@ -244,6 +245,20 @@ def test_explicit_spot_hint_wins_over_future_suffix():
             "fee_tier": {"maker_fee_rate": "0.0004"},
             "has_cost_plus_commission": True,
         },
+        {
+            "fee_tier": {
+                "maker_fee_rate": "nan",
+                "taker_fee_rate": "0.0006",
+            },
+            "has_cost_plus_commission": True,
+        },
+        {
+            "fee_tier": {
+                "maker_fee_rate": "-0.0002",
+                "taker_fee_rate": "-0.0001",
+            },
+            "has_cost_plus_commission": True,
+        },
     ],
 )
 def test_malformed_inverted_or_missing_rates_retain_last_good(malformed_future):
@@ -330,3 +345,77 @@ def test_fee_quote_is_immutable():
 
     with pytest.raises(FrozenInstanceError):
         quote.exchange_fee_rate = 1.0
+
+
+@pytest.mark.regression
+def test_negative_maker_rate_is_observed_but_never_credited_prospectively():
+    manager, client = _manager()
+    client.outcomes[ProductType.SPOT] = _valid_spot_summary(
+        maker="-0.0002",
+        taker="0.00085",
+    )
+
+    assert manager._refresh_fee_rate() is True
+
+    maker = manager.get_profit_validation_fee_quote(
+        SPOT_PRODUCT_ID,
+        post_only=True,
+    )
+    taker = manager.get_profit_validation_fee_quote(
+        SPOT_PRODUCT_ID,
+        post_only=False,
+    )
+    result = ProfitValidator(
+        fee_manager=manager
+    ).validate_order_profitability(
+        parent_filled_price=100.0,
+        parent_side="BUY",
+        follow_up_price=101.0,
+        order_size=1.0,
+        product_type=ProductType.SPOT.value,
+        product_id=SPOT_PRODUCT_ID,
+        post_only=True,
+    )
+
+    assert maker.exchange_fee_rate == pytest.approx(-0.0002)
+    assert maker.product_multiplier > 1.0
+    assert maker.applied_fee_regime_factor >= 1.0
+    assert maker.validation_fee_rate == 0.0
+    assert taker.exchange_fee_rate == pytest.approx(0.00085)
+    assert taker.validation_fee_rate > 0.0
+    assert result["exchange_fee_rate"] == pytest.approx(-0.0002)
+    assert result["fee_rate_effective"] == 0.0
+    assert result["total_fees"] == 0.0
+
+
+@pytest.mark.regression
+def test_negative_future_maker_rate_keeps_fixed_contract_fees():
+    manager, client = _manager()
+    client.outcomes[ProductType.FUTURE] = _valid_future_summary(
+        maker="-0.0002",
+        taker="0.0003",
+    )
+
+    assert manager._refresh_fee_rate() is True
+
+    result = ProfitValidator(
+        fee_manager=manager
+    ).validate_order_profitability(
+        parent_filled_price=100.0,
+        parent_side="BUY",
+        follow_up_price=101.0,
+        order_size=2.0,
+        product_type=ProductType.FUTURE.value,
+        product_id=FUTURE_PRODUCT_ID,
+        contract_size=0.01,
+        post_only=True,
+    )
+
+    expected_fixed_fees = (
+        get_derivatives_per_side_fee(FUTURE_PRODUCT_ID) * 2.0 * 2.0
+    )
+    assert result["exchange_fee_rate"] == pytest.approx(-0.0002)
+    assert result["fee_rate_effective"] == 0.0
+    assert result["percentage_fees"] == 0.0
+    assert result["mandatory_fees"] == pytest.approx(expected_fixed_fees)
+    assert result["total_fees"] == pytest.approx(expected_fixed_fees)

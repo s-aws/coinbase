@@ -54,7 +54,7 @@ class PositionLot:
         quantity: Amount in this lot
         entry_price: Price per unit when acquired
         entry_timestamp: When this lot was first created
-        fees: Total fees paid to acquire this lot
+        fees: Signed realized commission for this lot; rebates are negative
         entry_value: Total value = quantity * entry_price
         
         # Profit tracking
@@ -74,7 +74,7 @@ class PositionLot:
     quantity: float  # Total size of lot
     entry_price: float  # Average entry price
     entry_timestamp: datetime  # When acquired
-    fees: float = 0.0  # Total fees to acquire
+    fees: float = 0.0  # Signed realized commission; rebates are negative
     
     # Calculated values
     entry_value: float = 0.0  # quantity * entry_price

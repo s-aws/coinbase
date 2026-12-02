@@ -2,6 +2,183 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the narrow terminal, externally created,
+  base-sized market-order exact-reconciliation boundary. After approving the
+  investigation and plan, the operator explicitly approved implementation,
+  complete validation/documentation/graph closeout, the canonical paused
+  restart with authenticated Coinbase reads and natural reconciliation
+  writes, and the combined signed-fee/blocker task commit on 2026-12-02.
+- Implementation evidence: the canonical reconciliation parser now returns
+  typed order terms and admits only the approved terminal external base-sized
+  market shape with nullable accepted price. Stable signatures include order
+  type and nullable price; external fills suppress automation; unsupported or
+  contradictory market evidence retains the approved retry/quarantine policy.
+  First external execution-state creation persists only an actually observed
+  optional limit price, never a parent average-price fallback. No schema or
+  parallel reconciliation path was added.
+- Completion validation evidence: the complete local non-external gate passes 2,211
+  tests with 11 external tests deselected. This includes external-market
+  convergence, nullable-price two-pass persistence, external accounting-only
+  callbacks, internal-market quarantine, unsupported quote sizing,
+  nonterminal retry, durable size/price conflict, quote-sized fill rejection,
+  and external terminal no-follow-up coverage. Changed-Python compilation, both
+  JSON fixture checks, diff checking, all 115 operator-console tests, lint,
+  strict typecheck, deterministic protocol declarations, production build, and
+  two-asset verification pass. The isolated clean-product repository graph
+  build/check records 433 files, 12,202 symbols, 1,761 indexed tests, and 222
+  semantic records with zero findings or mismatches.
+- Paused restart evidence: canonical `python -m main` startup used the
+  setup-generated loopback access contract with `ENGINE_START_PAUSED=true`.
+  Runtime health is stable `PAUSED` with admission closed, zero in-flight work,
+  healthy lifecycle storage, zero lifecycle quarantines, a verified two-asset
+  console, and an exact `127.0.0.1:8765` listener. The target external market
+  order naturally committed 25 unique base-sized fills totaling 700, exact
+  commission 285.516600, two stable passes, `CONVERGED/APPLIED`, parent
+  `FILLED`, nullable accepted price, and one immutable `EXTERNAL_ORDER`
+  no-child decision. Seven other startup drift rows converged as cancelled;
+  execution quarantine count is zero. The runtime remains paused and running.
+- Closeout boundary: the combined signed-fee and market-blocker changes are
+  ready for their approved task-ending commit. The runtime-generated
+  `products.json` key-order change remains unstaged and untouched; no push,
+  resume, placement, cancellation, edit, bypass, or manual row repair occurred.
+- Investigation approval: on 2026-12-02 the operator approved a focused
+  read-only review of external placement
+  `145080cf-361c-4669-b464-3344cedbd4b8`, its sanitized Coinbase Get Order
+  configuration, and the startup reconciliation boundary. This approval does
+  not authorize source implementation, execution-state mutation, order
+  placement/cancellation, reconciliation bypass, resume, or database repair.
+- Verified exchange evidence: the exact Get Order response identifies a
+  settled `FILLED` `MARKET` order with one
+  `market_market_ioc` configuration, positive base size 700, no limit price,
+  25 fills, filled size 700, and total fees 285.5166. A bounded order-filtered
+  List Fills read returned one complete page with 25 unique base-sized `FILL`
+  entries, aggregate size 700, matching VWAP, and matching commission. All
+  exchange, client, product, and side identities match the durable row.
+- Verified fault boundary: `ExecutionReconciler._venue_order_terms` accepts
+  only exactly one configuration containing both `base_size` and
+  `limit_price`; both aggregate signatures and summary construction require a
+  positive accepted limit price. The response is therefore rejected before
+  any exact fill or terminal effect can commit even though the existing model
+  and schema already permit a nullable accepted limit price.
+- Verified durable state: this external row remains parent `OPEN`, provisional
+  `FILLED`, sync `RETRY`, effect `NONE`, with null accepted price, zero exact
+  fill-ledger rows, zero terminal-decision rows, and 30 retries. Among 105
+  external execution rows it is the only null-price row and the only such
+  active work item. The runtime remains stopped and the listener unbound.
+- Investigation conclusion: this is the explicitly deferred base-sized
+  external-market-order exact-semantics gap, not a signed-fee regression,
+  shared REST throttling fault, schema defect, or broad external-order
+  ingestion failure. The safe next stage is a narrow design for terminal,
+  externally created, base-sized market orders through the existing exact
+  reconciliation path; quote-sized markets, internal market orders, new
+  placement behavior, and manual data repair remain outside that boundary.
+- Planning evidence: all other 104 external execution rows have an observed
+  limit order type, a positive observed limit price, and a positive stored
+  venue price. However, the current first-observation insert derives an
+  external venue price from `order_parent.price`, which can be an average fill
+  price for a terminal market snapshot. A parser-only patch would therefore
+  leave future market observations vulnerable to false limit-price evidence.
+- Proposed behavior contract: parse exactly one unambiguous base-sized venue
+  configuration into typed order terms; retain the current positive-price
+  limit path; additionally admit a price-less market configuration only when
+  Coinbase reports `MARKET`, the durable row is externally created, REST
+  status is terminal, the accepted base size exactly matches durable state,
+  durable accepted price is null, and every exact fill remains base-sized.
+  Include order type and nullable price in the stable aggregate signature.
+- Proposed safety/failure contract: an internally owned market
+  configuration, positive durable market price, changed market size, identity
+  conflict, or quote-sized exact fill quarantines and pauses. A quote-sized or
+  otherwise unsupported market configuration and a nonterminal market order
+  remain incomplete/retry evidence and continue to fail startup closed. No
+  market venue-term revision or manufactured limit price is allowed.
+- Proposed implementation surface: update only the canonical parser and exact
+  reconciler in `business/execution_reconciliation.py`; make first external
+  execution-state creation use the observation's actual optional limit price
+  rather than `order_parent` average-price fallback in `database/order.py`;
+  suppress automation callbacks for every externally created exact fill while
+  retaining accounting hooks; add regression/database/lifecycle coverage in
+  the existing execution-reconciliation and terminal-follow-up suites; and
+  reconcile relevant architecture, data-model, execution-core, module,
+  testing, agent-state, and repository-graph evidence. Existing enums and
+  optional summary/schema fields are reused; no schema or protocol type is
+  added.
+- Proposed existing-data and deployment contract: no manual row rewrite or
+  migration. After the complete local gate and task commit are ready, perform
+  one canonical paused restart. Startup may make authenticated Coinbase reads
+  and naturally commit this order's 25 exact fills, two-pass convergence,
+  parent terminal projection, and immutable `EXTERNAL_ORDER` decision. Verify
+  those records, the bound localhost listener, and continued `PAUSED` state;
+  never resume, place, cancel, or edit an order. Keep runtime-generated
+  `products.json` unstaged and untouched by repository edits.
+- Proposed closeout boundary: because the already-approved signed-fee task is
+  uncommitted and overlaps reconciliation, tests, living documentation, and
+  generated graph state, close both the signed-fee work and this startup
+  blocker in one fully validated task-ending commit after the paused restart.
+  Partially staging either behavior would leave graph evidence inconsistent
+  with its source snapshot. No push is proposed.
+- Proposed acceptance evidence: market success, internal-market quarantine,
+  unsupported quote sizing, nonterminal retry, size/price conflict, external
+  no-automation, null-price persistence despite a positive average-price
+  parent, nullable-price two-pass fill persistence, and external terminal
+  no-follow-up coverage; then `./scripts/run_tests.sh`, changed-source compile
+  and fixture checks, `git diff --check`, graph rebuild/check, paused runtime
+  convergence, final diff/staging review, and the combined task commit.
+- Explicit non-goals for the proposed implementation: no engine-created market
+  orders, quote-sized market support, market edit/revision support, prospective
+  rebate credit, UI/API/CLI/protocol/schema/setup change, new reconciliation
+  path, bypass, manual database repair, reset, destructive action, Resume,
+  exchange mutation, `products.json` edit/stage, or Git push.
+- Active objective: accept finite signed maker schedules and realized fee
+  evidence without ever crediting an unrealized rebate in pre-trade
+  profitability.
+- Approval: after the read-only fee-schedule, profitability, private-feed,
+  authoritative REST, persistence, schema, lot-accounting, deployment, and
+  current-database review, the operator explicitly approved implementation,
+  complete validation/documentation/graph/commit closeout, the one-time local
+  additive schema migration, and runtime restart on 2026-12-02.
+- Approved behavior and subsystems: preserve a signed finite maker rate in the
+  filtered fee snapshot and telemetry while keeping taker rates nonnegative;
+  floor prospective percentage-fee validation at zero before product/regime
+  cushions; retain mandatory fixed futures fees; admit finite signed
+  `total_fees` only at the provisional private-feed fee boundary; admit finite
+  signed REST fill commission and order fee aggregates; persist signed
+  realized commission exactly; remove only the legacy
+  `fill_ledger_fees_check` constraint idempotently without rewriting rows; and
+  let existing lot accounting consume realized signed evidence. Add complete
+  success/failure/migration/accounting coverage and reconcile living docs and
+  graph evidence.
+- Explicit non-goals: no prospective rebate credit, negative taker rate,
+  weakened validation for prices/sizes/counts/holds, Coinbase call, order
+  placement/cancellation/resume, UI/API/protocol change, database reset or row
+  rewrite, `products.json` edit, Git push, or unrelated fee-model redesign.
+- Accepted risk boundary: current Coinbase public documentation types fee-rate
+  and commission fields but does not promise a negative-rate contract or
+  numeric lower bound. The implementation therefore admits signed finite
+  evidence conservatively, records raw signed values, and values rebates only
+  after authoritative realization. The existing provisional fee high-watermark
+  remains a nonnegative conservative summary; immutable observation audit and
+  exact REST state retain signed evidence.
+- Implementation and validation evidence: maker schedules now admit finite
+  signed rates while taker schedules remain nonnegative; pre-trade validation
+  floors prospective rebates at zero and retains mandatory fixed futures fees;
+  provisional WebSocket and authoritative REST boundaries preserve signed fee
+  evidence with exact aggregate matching; the exact fill ledger accepts signed
+  realized commission; and lot accounting consumes negative commission as a
+  rebate. The complete local non-external suite passes 2,203 tests with 11
+  external tests deselected. Changed-Python compilation, JSON fixture parsing,
+  and diff checking pass. The approved additive local migration preserved all
+  76 fill-ledger rows and removed only `fill_ledger_fees_check`.
+- Restart blocker: the prior PID 411156 stopped cleanly, but the canonical
+  paused restart failed closed before binding the listener. Existing external
+  placement `145080cf-361c-4669-b464-3344cedbd4b8` is locally OPEN and
+  externally created while immutable WebSocket audit already reports FILLED
+  size 700 with 25 fills. Startup exact reconciliation cannot converge because
+  Coinbase Get Order does not contain exactly one supported base-sized limit
+  configuration. No runtime is listening and admission never opened. Resolving
+  or changing that pre-existing execution state/parser boundary is outside the
+  signed-fee approval and requires a separately approved focused review; it
+  must not be bypassed or repaired by deleting execution evidence.
+
 - Workflow stage: `COMPLETE` for approved Operator Toolbox Safety Stage 3F
   final-contract hardening.
 - Completed objective: replaced the remaining transitional
@@ -1160,10 +1337,11 @@
   data, UI, API, protocol, deployment, bootstrap, reset, candle backfill, and
   external state are unchanged. No database target, Coinbase endpoint,
   deployment, reset, operator tool, or Git push was invoked.
-- Accepted deferral: Coinbase documents negative maker rates as possible
-  rebates, while current FeeManager parsing rejects negative rates. That
-  production profitability-model question remains a separately gated focused
-  review and is not bundled into diagnostic hardening.
+- Accepted deferral at that closeout: diagnostic evidence included negative
+  actual commission, while the then-current FeeManager parser rejected
+  negative rates. That production profitability-model question remained a
+  separately gated focused review and was not bundled into diagnostic
+  hardening.
 - Completed implementation objective: Operator Toolbox Safety Stage 3C. Four
   overlapping PostgreSQL probes are replaced by one explicit-target lifecycle
   audit that discloses sanitized scope before connecting, uses one

@@ -311,10 +311,15 @@ Adaptive fee telemetry defaults:
 The live source endpoint is
 `GET /api/v3/brokerage/transaction_summary`. Futures snapshots require
 `has_cost_plus_commission=true`. Maker pricing is selected only for
-`post_only=True`; all other orders are modeled as taker. Fee quotes report the
-selected source, pricing tier, cost-plus flag, and exchange/validation rates
-from one atomic snapshot. A valid explicit product-type hint takes precedence
-when a profitability check has no canonical exchange product id.
+`post_only=True`; all other orders are modeled as taker. Maker schedule rates
+may be finite and signed, while taker rates must remain finite and
+nonnegative. Fee quotes preserve the raw signed exchange rate for telemetry,
+but profitability floors the prospective base at zero before applying product
+and regime cushions. No unrealized maker rebate offsets percentage or fixed
+futures costs. Quotes report the selected source, pricing tier, cost-plus flag,
+and exchange/validation rates from one atomic snapshot. A valid explicit
+product-type hint takes precedence when a profitability check has no canonical
+exchange product id.
 
 ### `business/market_metrics.py`
 Window presets:

@@ -190,12 +190,16 @@ class _PagedRest:
         accepted_price: str = "100",
         status: str = "FILLED",
         edit_history: list[dict] | None = None,
+        total_fees: str = "0.25",
+        commission: str = "0.125",
     ) -> None:
         self.client_order_id = client_order_id
         self.accepted_size = accepted_size
         self.accepted_price = accepted_price
         self.status = status
         self.edit_history = edit_history if edit_history is not None else []
+        self.total_fees = total_fees
+        self.commission = commission
         self.list_calls: list[dict] = []
 
     def get_order(self, order_id: str):
@@ -209,7 +213,7 @@ class _PagedRest:
                 "filled_size": "1",
                 "number_of_fills": 2,
                 "average_filled_price": "100.6",
-                "total_fees": "0.25",
+                "total_fees": self.total_fees,
                 "outstanding_hold_amount": "0",
                 "settled": self.status == "FILLED",
                 "order_configuration": {
@@ -245,11 +249,53 @@ class _PagedRest:
             "side": "BUY",
             "price": price,
             "size": size,
-            "commission": "0.125",
+            "commission": self.commission,
             "trade_type": "FILL",
             "trade_time": "2026-11-28T00:00:00Z",
             "size_in_quote": False,
         }
+
+
+class _BaseSizedMarketRest(_PagedRest):
+    """Return one base-sized market configuration through the same fill API."""
+
+    def __init__(
+        self,
+        client_order_id: str,
+        *,
+        accepted_size: str = "1",
+        status: str = "FILLED",
+        configuration: dict | None = None,
+    ) -> None:
+        super().__init__(
+            client_order_id,
+            accepted_size=accepted_size,
+            status=status,
+        )
+        self.configuration = configuration or {
+            "market_market_ioc": {"base_size": accepted_size}
+        }
+
+    def get_order(self, order_id: str):
+        response = super().get_order(order_id)
+        response["order"]["order_type"] = "MARKET"
+        response["order"]["order_configuration"] = self.configuration
+        return response
+
+
+def _external_market_work_item(
+    client_order_id: str,
+    *,
+    accepted_size: str = "1",
+    accepted_price: Decimal | None = None,
+) -> ExecutionWorkItem:
+    return replace(
+        _work_item(client_order_id),
+        intended_size=Decimal(accepted_size),
+        venue_accepted_size=Decimal(accepted_size),
+        venue_accepted_price=accepted_price,
+        externally_created=True,
+    )
 
 
 def test_exact_service_pages_fills_and_delivers_only_committed_entries() -> None:
@@ -286,6 +332,268 @@ def test_exact_service_pages_fills_and_delivers_only_committed_entries() -> None
     assert all(call.args[1] is True for call in committed.call_args_list)
     terminal.assert_called_once_with(persistence.summary)
     assert persistence.marked_digest == persistence.summary.fill_set_digest
+
+
+def test_exact_service_converges_external_base_sized_market_without_automation(
+) -> None:
+    client_order_id = "external-market-order"
+    persistence = _ServicePersistence(
+        _external_market_work_item(client_order_id)
+    )
+    committed = Mock()
+    terminal = Mock(return_value=True)
+    reconciler = ExecutionReconciler(
+        persistence=persistence,
+        rest_client=_BaseSizedMarketRest(client_order_id),
+        on_fill_committed=committed,
+        on_execution_converged=terminal,
+        product_metadata_reader=lambda _product_id: {
+            "base_increment": "0.0001",
+            "price_increment": "0.01",
+        },
+        request_pause=Mock(),
+        log_callback=Mock(),
+    )
+
+    result = reconciler.reconcile_once(
+        client_order_id,
+        allow_automation=True,
+        startup=False,
+    )
+
+    assert result is not None
+    assert persistence.summary is not None
+    assert persistence.summary.intended_size == Decimal("1")
+    assert persistence.summary.accepted_limit_price is None
+    assert persistence.summary.filled_size == Decimal("1.0")
+    assert committed.call_count == 2
+    assert all(call.args[1] is False for call in committed.call_args_list)
+    terminal.assert_called_once_with(persistence.summary)
+
+
+def test_internal_market_configuration_quarantines_without_effects() -> None:
+    client_order_id = "internal-market-order"
+    persistence = _ServicePersistence(_work_item(client_order_id))
+    pause = Mock()
+    committed = Mock()
+    terminal = Mock(return_value=True)
+    reconciler = ExecutionReconciler(
+        persistence=persistence,
+        rest_client=_BaseSizedMarketRest(client_order_id),
+        on_fill_committed=committed,
+        on_execution_converged=terminal,
+        product_metadata_reader=lambda _product_id: {},
+        request_pause=pause,
+        log_callback=Mock(),
+    )
+
+    assert reconciler.reconcile_once(
+        client_order_id,
+        allow_automation=True,
+        startup=False,
+    ) is None
+    assert persistence.quarantine_reasons == [
+        "internally owned order reported a market configuration"
+    ]
+    committed.assert_not_called()
+    terminal.assert_not_called()
+    pause.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ("work_item", "rest", "expected_error", "quarantined"),
+    [
+        (
+            _external_market_work_item("nonterminal-market"),
+            _BaseSizedMarketRest("nonterminal-market", status="OPEN"),
+            "external market order is not terminal",
+            False,
+        ),
+        (
+            _external_market_work_item("quote-sized-market"),
+            _BaseSizedMarketRest(
+                "quote-sized-market",
+                configuration={
+                    "market_market_ioc": {"quote_size": "100"}
+                },
+            ),
+            "exactly one base-sized configuration",
+            False,
+        ),
+        (
+            _external_market_work_item(
+                "market-size-conflict",
+                accepted_size="2",
+            ),
+            _BaseSizedMarketRest("market-size-conflict"),
+            "external market order size changed from durable state",
+            True,
+        ),
+        (
+            _external_market_work_item(
+                "market-price-conflict",
+                accepted_price=Decimal("100"),
+            ),
+            _BaseSizedMarketRest("market-price-conflict"),
+            "external market order has a durable accepted limit price",
+            True,
+        ),
+    ],
+)
+def test_market_configuration_failures_remain_fail_closed(
+    work_item,
+    rest,
+    expected_error,
+    quarantined,
+) -> None:
+    persistence = _ServicePersistence(work_item)
+    pause = Mock()
+    reconciler = ExecutionReconciler(
+        persistence=persistence,
+        rest_client=rest,
+        on_fill_committed=Mock(),
+        on_execution_converged=Mock(return_value=True),
+        product_metadata_reader=lambda _product_id: {},
+        request_pause=pause,
+        log_callback=Mock(),
+    )
+
+    assert reconciler.reconcile_once(
+        work_item.client_order_id,
+        allow_automation=False,
+        startup=False,
+    ) is None
+    if quarantined:
+        assert persistence.quarantine_reasons == [expected_error]
+        assert persistence.retry_errors == []
+        pause.assert_called_once_with()
+    else:
+        assert persistence.quarantine_reasons == []
+        assert len(persistence.retry_errors) == 1
+        assert expected_error in persistence.retry_errors[0]
+
+
+def test_external_market_quote_sized_fill_quarantines() -> None:
+    client_order_id = "market-quote-sized-fill"
+    persistence = _ServicePersistence(
+        _external_market_work_item(client_order_id)
+    )
+    rest = _BaseSizedMarketRest(client_order_id)
+    raw_fill = rest._raw_fill
+    rest._raw_fill = lambda *args: {
+        **raw_fill(*args),
+        "size_in_quote": True,
+    }
+    pause = Mock()
+    reconciler = ExecutionReconciler(
+        persistence=persistence,
+        rest_client=rest,
+        on_fill_committed=Mock(),
+        on_execution_converged=Mock(return_value=True),
+        product_metadata_reader=lambda _product_id: {},
+        request_pause=pause,
+        log_callback=Mock(),
+    )
+
+    assert reconciler.reconcile_once(
+        client_order_id,
+        allow_automation=False,
+        startup=False,
+    ) is None
+    assert persistence.quarantine_reasons == [
+        "Base-sized execution unexpectedly reports size_in_quote"
+    ]
+    pause.assert_called_once_with()
+
+
+def test_exact_service_preserves_signed_realized_commission() -> None:
+    client_order_id = "signed-commission-order"
+    persistence = _ServicePersistence(_work_item(client_order_id))
+    rest = _PagedRest(
+        client_order_id,
+        total_fees="-0.25",
+        commission="-0.125",
+    )
+    reconciler = ExecutionReconciler(
+        persistence=persistence,
+        rest_client=rest,
+        on_fill_committed=Mock(),
+        on_execution_converged=Mock(return_value=True),
+        product_metadata_reader=lambda _product_id: {
+            "base_increment": "0.0001",
+            "price_increment": "0.01",
+        },
+        request_pause=Mock(),
+        log_callback=Mock(),
+    )
+
+    result = reconciler.reconcile_once(
+        client_order_id,
+        allow_automation=False,
+        startup=False,
+    )
+
+    assert result is not None
+    assert persistence.summary is not None
+    assert persistence.summary.total_commission == Decimal("-0.250")
+    assert {
+        fill.commission for fill in persistence.summary.fills
+    } == {Decimal("-0.125")}
+
+
+def test_signed_order_total_must_match_exact_fill_commissions() -> None:
+    client_order_id = "signed-commission-mismatch"
+    persistence = _ServicePersistence(_work_item(client_order_id))
+    rest = _PagedRest(
+        client_order_id,
+        total_fees="-0.20",
+        commission="-0.125",
+    )
+    reconciler = ExecutionReconciler(
+        persistence=persistence,
+        rest_client=rest,
+        on_fill_committed=Mock(),
+        on_execution_converged=Mock(return_value=True),
+        product_metadata_reader=lambda _product_id: {},
+        request_pause=Mock(),
+        log_callback=Mock(),
+    )
+
+    assert reconciler.reconcile_once(
+        client_order_id,
+        allow_automation=False,
+        startup=False,
+    ) is None
+    assert persistence.summary is None
+    assert persistence.retry_errors
+
+
+@pytest.mark.parametrize("commission", ("NaN", "Infinity", "-Infinity"))
+def test_nonfinite_signed_commission_remains_invalid(commission) -> None:
+    client_order_id = f"nonfinite-commission-{commission}"
+    persistence = _ServicePersistence(_work_item(client_order_id))
+    rest = _PagedRest(
+        client_order_id,
+        total_fees=commission,
+        commission=commission,
+    )
+    reconciler = ExecutionReconciler(
+        persistence=persistence,
+        rest_client=rest,
+        on_fill_committed=Mock(),
+        on_execution_converged=Mock(return_value=True),
+        product_metadata_reader=lambda _product_id: {},
+        request_pause=Mock(),
+        log_callback=Mock(),
+    )
+
+    assert reconciler.reconcile_once(
+        client_order_id,
+        allow_automation=False,
+        startup=False,
+    ) is None
+    assert persistence.summary is None
+    assert persistence.retry_errors
 
 
 def test_external_accepted_edit_revises_current_terms_without_changing_intent() -> None:
@@ -868,6 +1176,81 @@ def test_terminal_websocket_observation_is_only_provisional(
     )[0]["count"] == 0
 
 
+def test_signed_provisional_fee_is_audited_without_reducing_high_watermark(
+    persisted_execution,
+) -> None:
+    client_order_id, persistence, database = persisted_execution
+    observation = OrderExecutionObservation(
+        client_order_id=client_order_id,
+        exchange_order_id=f"exchange-{client_order_id}",
+        root_client_order_id=client_order_id,
+        product_id="BTC-USDC",
+        side=OrderSide.BUY,
+        status=OrderStatus.OPEN,
+        intended_size=Decimal("1"),
+        cumulative_filled_size=Decimal("0"),
+        filled_value=Decimal("0"),
+        total_fees=Decimal("-0.125"),
+        number_of_fills=0,
+        completion_percentage=Decimal("0"),
+        outstanding_hold_amount=Decimal("0"),
+        metadata=OrderObservationMetadata(
+            source=ExecutionObservationSource.WS_USER,
+            generation=1,
+            sequence_num=101,
+            exchange_timestamp="2026-12-02T00:00:00Z",
+            wire_event_type="update",
+        ),
+        raw_payload={"status": "OPEN", "total_fees": "-0.125"},
+    )
+
+    persistence.merge_order_execution_observation(observation)
+
+    assert database.execute_query(
+        "SELECT total_fees FROM order_observation_audit "
+        "WHERE client_order_id = %s",
+        (client_order_id,),
+    ) == [{"total_fees": Decimal("-0.125")}]
+    assert database.execute_query(
+        "SELECT max_provisional_total_fees FROM order_execution_state "
+        "WHERE client_order_id = %s",
+        (client_order_id,),
+    ) == [{"max_provisional_total_fees": Decimal("0")}]
+
+
+def test_authoritative_signed_commission_persists_exactly(
+    persisted_execution,
+) -> None:
+    client_order_id, persistence, database = persisted_execution
+    fill = _fill(client_order_id, commission="-0.125")
+    summary = _summary(
+        client_order_id,
+        fills=(fill,),
+        digest="signed-commission-digest",
+    )
+    work_item = persistence.get_execution_work_item(client_order_id)
+    assert work_item is not None
+
+    commit = persistence.record_execution_reconciliation_pass(
+        work_item=work_item,
+        summary=summary,
+        complete_signature="signed-commission-signature",
+        observed_at=datetime(2026, 12, 2, tzinfo=timezone.utc),
+        minimum_stable_seconds=2.0,
+    )
+
+    assert commit.newly_inserted_fills == (fill,)
+    assert database.execute_query(
+        "SELECT fees FROM fill_ledger WHERE exchange_entry_id = %s",
+        (fill.exchange_entry_id,),
+    ) == [{"fees": Decimal("-0.125")}]
+    assert database.execute_query(
+        "SELECT rest_total_commission FROM order_execution_state "
+        "WHERE client_order_id = %s",
+        (client_order_id,),
+    ) == [{"rest_total_commission": Decimal("-0.125")}]
+
+
 def test_websocket_term_change_queues_rest_without_overwriting_accepted_terms(
     persisted_execution,
 ) -> None:
@@ -919,7 +1302,7 @@ def test_websocket_term_change_queues_rest_without_overwriting_accepted_terms(
     }
 
 
-def test_first_websocket_observation_uses_parent_terms_until_rest_verifies() -> None:
+def test_first_external_websocket_observation_keeps_observed_limit_price() -> None:
     client_order_id = f"external-first-{uuid4().hex[:16]}"
     database = PostgresDB()
     persistence = DatabaseOrderPersistenceAdapter(database)
@@ -975,7 +1358,7 @@ def test_first_websocket_observation_uses_parent_terms_until_rest_verifies() -> 
         assert state == {
             "intended_size": Decimal("10.0"),
             "venue_accepted_size": Decimal("10.0"),
-            "venue_accepted_price": Decimal("100.0"),
+            "venue_accepted_price": Decimal("101"),
             "sync_status": ExecutionSyncStatus.PENDING.value,
             "sync_reason": ExecutionReconciliationReason.VENUE_TERMS_REVISION.value,
         }
@@ -988,7 +1371,7 @@ def test_first_websocket_observation_uses_parent_terms_until_rest_verifies() -> 
 
 
 def test_external_price_less_observation_initializes_nullable_venue_price() -> None:
-    """A price-less external order must not write zero into a positive field."""
+    """An external average price is not accepted limit-price evidence."""
 
     client_order_id = f"external-price-less-{uuid4().hex[:12]}"
     database = PostgresDB()
@@ -998,7 +1381,7 @@ def test_external_price_less_observation_initializes_nullable_venue_price() -> N
         product_id="GOL-27JAN27-CDE",
         side="SELL",
         size=54.0,
-        price=0.0,
+        price=59576.17,
         target_movement=0.01,
         status="PENDING",
         externally_created=True,
@@ -1048,6 +1431,90 @@ def test_external_price_less_observation_initializes_nullable_venue_price() -> N
             "provisional_status": OrderStatus.PENDING.value,
             "sync_status": ExecutionSyncStatus.IDLE.value,
         }
+    finally:
+        database.execute_update(
+            "DELETE FROM order_parent WHERE client_order_id = %s",
+            (client_order_id,),
+        )
+        database.disconnect()
+
+
+def test_external_market_summary_persists_with_nullable_venue_price() -> None:
+    client_order_id = f"external-market-{uuid4().hex[:12]}"
+    database = PostgresDB()
+    persistence = DatabaseOrderPersistenceAdapter(database)
+    persistence.insert_order_parent(
+        client_order_id=client_order_id,
+        product_id="BTC-USDC",
+        side="BUY",
+        size=1.0,
+        price=100.0,
+        target_movement=0.01,
+        status="FILLED",
+        externally_created=True,
+    )
+    observation = OrderExecutionObservation(
+        client_order_id=client_order_id,
+        exchange_order_id=f"exchange-{client_order_id}",
+        root_client_order_id=client_order_id,
+        product_id="BTC-USDC",
+        side=OrderSide.BUY,
+        status=OrderStatus.FILLED,
+        intended_size=Decimal("1"),
+        cumulative_filled_size=Decimal("1"),
+        filled_value=Decimal("100"),
+        total_fees=Decimal("0.25"),
+        number_of_fills=1,
+        completion_percentage=Decimal("100"),
+        outstanding_hold_amount=Decimal("0"),
+        metadata=OrderObservationMetadata(
+            source=ExecutionObservationSource.WS_USER,
+            generation=1,
+            sequence_num=1,
+            exchange_timestamp="2026-12-02T10:55:41Z",
+            wire_event_type="update",
+        ),
+        raw_payload={
+            "status": "FILLED",
+            "order_type": "MARKET",
+            "average_filled_price": "100",
+        },
+    )
+
+    try:
+        persistence.merge_order_execution_observation(observation)
+        work_item = persistence.get_execution_work_item(client_order_id)
+        assert work_item is not None
+        assert work_item.venue_accepted_price is None
+        fill = _fill(client_order_id)
+        summary = replace(
+            _summary(client_order_id, fills=(fill,)),
+            accepted_limit_price=None,
+        )
+        first_at = datetime.now(timezone.utc)
+
+        first = persistence.record_execution_reconciliation_pass(
+            work_item=work_item,
+            summary=summary,
+            complete_signature="market-stable-signature",
+            observed_at=first_at,
+            minimum_stable_seconds=2.0,
+        )
+        second_work = persistence.get_execution_work_item(client_order_id)
+        assert second_work is not None
+        second = persistence.record_execution_reconciliation_pass(
+            work_item=second_work,
+            summary=summary,
+            complete_signature="market-stable-signature",
+            observed_at=first_at + timedelta(seconds=2),
+            minimum_stable_seconds=2.0,
+        )
+
+        assert first.sync_status is ExecutionSyncStatus.STABILIZING
+        assert first.newly_inserted_fills == (fill,)
+        assert second.sync_status is ExecutionSyncStatus.CONVERGED
+        assert second.converged_summary == summary
+        assert second.newly_inserted_fills == ()
     finally:
         database.execute_update(
             "DELETE FROM order_parent WHERE client_order_id = %s",

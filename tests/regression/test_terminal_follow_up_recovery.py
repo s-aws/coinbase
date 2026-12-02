@@ -1,5 +1,6 @@
 """Regression guards for terminal follow-up recovery boundaries."""
 
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
@@ -147,6 +148,7 @@ def test_external_terminal_source_is_tracked_before_durable_decision(
         filled_size=("1" if status == OrderStatus.FILLED.value else "0"),
     )
     if handler_name == "handle_filled_order":
+        summary = replace(summary, accepted_limit_price=None)
         engine.handle_filled_order(summary)
     else:
         engine.handle_cancelled_order(
@@ -156,6 +158,9 @@ def test_external_terminal_source_is_tracked_before_durable_decision(
 
     assert sequence == ["track", "decide"]
     tracked_order = engine._handle_external_order_tracking.call_args.args[1]
+    if handler_name == "handle_filled_order":
+        assert tracked_order["price"] == "100"
+        assert tracked_order["limit_price"] == "0"
     engine._handle_external_order_tracking.assert_called_once_with(
         order["client_order_id"],
         tracked_order,

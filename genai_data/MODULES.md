@@ -34,6 +34,8 @@ Use it to find the single canonical behavior path before editing.
 - Concrete execution persistence adapter: `database/execution_persistence.py`
 - Authoritative REST execution reconciliation and exact fill reads:
   `business/execution_reconciliation.py`, `business/fill_ledger.py`
+  (including the fail-closed terminal external base-sized market-order
+  exception; externally created fills remain accounting-only)
 - Hotpoint detection, rate limiting, placement, and decay:
   `business/hotpoint_detector.py`, `business/hotpoint_rate_limiter.py`,
   `business/hotpoint_placer.py`, `business/hotpoint_decay_sweeper.py`
@@ -226,6 +228,8 @@ Responsibilities:
   exact replay and post-commit cache hydration
 - provisional observation ingestion and exact REST reconciliation dispatch
 - separation of original strategy terms from REST-verified current venue terms
+- terminal external base-sized market convergence with nullable accepted price,
+  strict ownership/size/fill-shape checks, and no external-fill automation
 - ownership classification (`local`, `external`, `unknown`)
 - order/position/status/log publication through an injected execution
   projection sink
@@ -483,10 +487,13 @@ lifecycle truth.
 ### Fill and Reconciliation
 - `business/execution_reconciliation.py`: coalesced exact REST work. It brackets
   fully paginated List Fills with two Get Order reads, validates aggregate and
-  fill identity/completeness, records durable retry/quarantine state, requires
-  two stable terminal passes, and delivers effects only after commit.
+  fill identity/completeness, accepts finite signed commission only when the
+  stable signed order aggregate matches the exact fill sum, records durable
+  retry/quarantine state, requires two stable terminal passes, and delivers
+  effects only after commit.
 - `business/fill_ledger.py`: read-only authoritative fill-ledger repository for
-  lot/accounting consumers. It consumes `FillLedgerReader` and contains no SQL.
+  lot/accounting consumers. Signed realized commission is preserved, including
+  negative rebates. It consumes `FillLedgerReader` and contains no SQL.
 - `business/order_event_stream.py`: synchronous best-effort publisher for the
   retained WebSocket-status, exact-fill, and placement extension hooks. It
   consumes `OrderEventStreamPersistence`, contains no database import, and is
@@ -588,10 +595,13 @@ latter subsystem and cancel/re-entry distance policy are absent here.
 - `calculation/fee_manager.py`: owns separate immutable SPOT/CBE and
   FUTURE/EXPIRING/FCM transaction-summary caches, atomic public fee quotes,
   maker selection only for `post_only=True`, taker selection otherwise, and
-  adaptive regime multipliers that cannot discount the selected exchange rate.
-  Explicit product-type hints and canonical product-id resolution select the
-  same schedule and multiplier within each quote. Non-finite volume updates
-  are ignored so they cannot replace last-known-good EWMA state.
+  adaptive regime multipliers. Finite signed maker schedules remain raw quote
+  telemetry; taker schedules remain finite and nonnegative. Prospective
+  validation floors the selected rate at zero before applying product/regime
+  cushions, so it never credits an unrealized rebate. Explicit product-type
+  hints and canonical product-id resolution select the same schedule and
+  multiplier within each quote. Non-finite volume updates are ignored so they
+  cannot replace last-known-good EWMA state.
 - `calculation/price_camouflage.py`: deterministic round-number price nudging.
 
 ## `database/` (Schema and SQL Helpers)

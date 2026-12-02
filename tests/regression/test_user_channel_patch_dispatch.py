@@ -118,6 +118,19 @@ def test_execution_observation_does_not_treat_generic_price_as_limit():
     assert observation.accepted_limit_price is None
 
 
+def test_execution_observation_preserves_signed_total_fees():
+    engine = _bare_user_engine()
+    engine.get_parent_of_child = Mock(return_value=None)
+    order = {
+        **_order(1),
+        "total_fees": "-0.125",
+    }
+
+    observation = engine._build_execution_observation(order, _metadata())
+
+    assert observation.total_fees == Decimal("-0.125")
+
+
 def _private_ingress_engine(*, queue_size: int = 8):
     engine = _bare_user_engine()
     engine.product_ids = ("BTC-USDC",)
@@ -439,6 +452,38 @@ def test_patch_envelope_does_not_rewrite_expired_lifecycle_status():
     assert expired["status"] == "EXPIRED"
 
 
+def test_signed_total_fees_live_row_dispatches_without_desynchronizing():
+    engine = _bare_user_engine()
+    reconnect_event = threading.Event()
+    generation = engine._begin_user_stream_generation(reconnect_event)
+    engine.process_user_event(
+        {"type": "snapshot", "orders": []},
+        generation=generation,
+    )
+    rebated = {
+        **_order(1, status="FILLED"),
+        "cumulative_quantity": "1",
+        "leaves_quantity": "0",
+        "filled_value": "100",
+        "total_fees": "-0.125",
+        "number_of_fills": "1",
+        "completion_percentage": "100",
+        "avg_price": "100",
+    }
+
+    engine.process_user_event(
+        {"type": "patch", "orders": [rebated]},
+        generation=generation,
+    )
+
+    engine.process_user_order.assert_called_once_with(
+        rebated,
+        observation_metadata=ANY,
+    )
+    assert engine._user_feed_phase is UserFeedPhase.LIVE
+    assert reconnect_event.is_set() is False
+
+
 def test_live_delta_missing_client_order_id_fails_the_whole_event_closed():
     engine = _bare_user_engine()
     reconnect_event = threading.Event()
@@ -581,6 +626,8 @@ def test_position_processing_survives_order_protocol_failure():
         {"client_order_id": 123},
         {"client_order_id": ""},
         {"client_order_id": "   "},
+        {"cumulative_quantity": "-0.1"},
+        {"total_fees": "NaN"},
         {
             "cumulative_quantity": "1",
             "number_of_fills": "1",

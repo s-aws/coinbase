@@ -6,8 +6,8 @@
     "total_fees": "number - total fees across assets in USD for the filtered summary",
     "fee_tier": {
       "pricing_tier": "string - account pricing-tier label",
-      "taker_fee_rate": "string - decimal taker rate",
-      "maker_fee_rate": "string - decimal maker rate",
+      "taker_fee_rate": "string - finite nonnegative decimal taker rate in FeeManager",
+      "maker_fee_rate": "string - finite signed decimal maker rate in FeeManager",
       "aop_from": "string - lower bound of the applicable pricing range",
       "aop_to": "string - upper bound of the applicable pricing range",
       "volume_types_and_range": [
@@ -53,6 +53,8 @@
     "cache_scope": "One immutable schedule per canonical product type: shared SPOT/CBE and shared FUTURE/EXPIRING/FCM.",
     "failure_behavior": "A failed filtered request retains that product type's last-known-good/default snapshot without overwriting the other cache.",
     "quote_selection": "post_only=true selects maker; post_only=false selects taker.",
+    "rate_sign_policy": "Maker rates may be finite and signed; taker rates must be finite and nonnegative.",
+    "rebate_valuation": "Raw quote telemetry preserves a negative maker rate, but prospective validation floors the selected base at zero before product and regime cushions. Only exact realized fill commission may reduce cost.",
     "quote_telemetry": "Public FeeQuote reports product type, liquidity assumption, exchange/validation rates, pricing tier, cost-plus state, promo state, source, and refresh time from one atomic snapshot."
   },
   "fixed_cde_cost_scope": {

@@ -133,6 +133,19 @@ def test_profit_threshold_computation() -> None:
     assert round(lot.min_profitable_exit_price, 2) == 50280.15
 
 
+def test_realized_rebate_lowers_exact_lot_cost_basis() -> None:
+    reader = _ExactFillReader([_row(1, fees="-3")])
+
+    position = PositionLotBuilder(
+        FillLedgerRepository(reader)
+    ).build_position_by_product("BTC-USDC")
+
+    assert len(position.lots) == 1
+    lot = position.lots[0]
+    assert lot.fees == -3.0
+    assert round(lot.min_profitable_exit_price, 2) == 50219.85
+
+
 def test_profit_threshold_engine_selects_fifo_targets() -> None:
     position = LotPosition(instrument="BTC-USDC")
     for lot_id, price in (("lot-1", 50000.0), ("lot-2", 50100.0)):

@@ -36,6 +36,7 @@ from database.execution_persistence import DatabaseOrderPersistenceAdapter
 from database.order import (
     _insert_stealth_lifecycle_outbox_with_cursor,
     clear_all_stealth_orders,
+    create_fill_ledger_table,
     update_order_parent_execution_statuses,
 )
 from database.schema import (
@@ -520,6 +521,86 @@ def test_projection_schema_drops_legacy_lifecycle_cascade_constraints(
             ],),
         )
         assert remaining_constraints == []
+    finally:
+        db.disconnect()
+
+
+def test_fill_ledger_schema_migrates_signed_commission_without_row_rewrite(
+    fresh_runtime_schema,
+    monkeypatch,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    client_order_id = str(uuid.uuid4())
+    try:
+        initialize_database_schema()
+        with db.get_cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO order_parent (
+                    client_order_id, product_id, side, size, price, status
+                ) VALUES (%s, 'BTC-USDC', 'BUY', 1, 100, 'FILLED')
+                """,
+                (client_order_id,),
+            )
+            cursor.execute(
+                """
+                INSERT INTO fill_ledger (
+                    exchange_entry_id, exchange_trade_id,
+                    exchange_order_id, client_order_id,
+                    root_client_order_id, instrument, side,
+                    quantity, price, fees, trade_time, raw_payload_json
+                ) VALUES (
+                    'legacy-entry', 'legacy-trade', 'legacy-order',
+                    %s, %s, 'BTC-USDC', 'BUY', 1, 100, 0.25,
+                    CURRENT_TIMESTAMP, '{}'::jsonb
+                )
+                """,
+                (client_order_id, client_order_id),
+            )
+            cursor.execute(
+                "ALTER TABLE fill_ledger ADD CONSTRAINT "
+                "fill_ledger_fees_check CHECK (fees >= 0)"
+            )
+
+        create_fill_ledger_table(db_client=db)
+
+        assert db.execute_query(
+            """
+            SELECT constraint_name
+              FROM information_schema.table_constraints
+             WHERE table_schema = current_schema()
+               AND table_name = 'fill_ledger'
+               AND constraint_name = 'fill_ledger_fees_check'
+            """
+        ) == []
+        assert db.execute_query(
+            "SELECT fees FROM fill_ledger WHERE exchange_entry_id = %s",
+            ("legacy-entry",),
+        ) == [{"fees": Decimal("0.25")}]
+
+        with db.get_cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO fill_ledger (
+                    exchange_entry_id, exchange_trade_id,
+                    exchange_order_id, client_order_id,
+                    root_client_order_id, instrument, side,
+                    quantity, price, fees, trade_time, raw_payload_json
+                ) VALUES (
+                    'rebate-entry', 'rebate-trade', 'rebate-order',
+                    %s, %s, 'BTC-USDC', 'BUY', 1, 100, -0.125,
+                    CURRENT_TIMESTAMP, '{}'::jsonb
+                )
+                """,
+                (client_order_id, client_order_id),
+            )
+        assert db.execute_query(
+            "SELECT fees FROM fill_ledger WHERE exchange_entry_id = %s",
+            ("rebate-entry",),
+        ) == [{"fees": Decimal("-0.125")}]
     finally:
         db.disconnect()
 

@@ -539,14 +539,22 @@ The implementation establishes these contracts:
   behavior. Accepted placement freezes internal/root/exchange identity,
   product, side, and original intended size. Current REST-verified venue size,
   price, and revision are separate fields. A price-less externally created
-  order begins with a nullable venue price rather than an invalid zero; this is
-  provisional absence, not accepted limit-price evidence.
+  order begins with a nullable venue price derived from its actual observed
+  limit-price field rather than a parent average or invalid zero. This is not
+  accepted limit-price evidence, but it may remain authoritative for the
+  narrow supported external-market case below.
 - `ExecutionReconciler` brackets a fully paginated order-filtered List Fills
   read with two Get Order reads. A complete pass validates immutable identity,
   page/cursor integrity, exact fill count and size, VWAP, commission, terminal
-  hold release, supported owned-limit sizing/trade type, and accepted-size
-  bounds. Incomplete evidence retries; contradictory evidence quarantines and
-  requests a global pause.
+  hold release, supported sizing/trade type, and accepted-size bounds. Limit
+  orders retain the positive accepted-price contract. A price-less market
+  configuration is supported only when it is unambiguously base-sized,
+  terminal, externally created, unchanged from durable size, and composed only
+  of base-sized fills. Order type and nullable price participate in the stable
+  aggregate signature. Unsupported quote sizing or nonterminal market evidence
+  retries; internal ownership, changed market size, a durable positive market
+  price, or quote-sized fill evidence quarantines and requests a global pause.
+  Market venue terms cannot be revised.
 - A changed Get Order configuration may advance current venue terms only for an
   externally created order with matching accepted edit-history evidence. The
   transition is idempotently appended to `order_venue_revision_audit`; original
@@ -555,7 +563,9 @@ The implementation establishes these contracts:
 - `fill_ledger` contains only authoritative REST entries and uses unique
   `exchange_entry_id` for idempotency. Reuse with changed immutable fields is a
   contradiction. Fill insertion and reconciliation-state advancement share one
-  transaction; callbacks receive only committed rows. The overlapping account
+  transaction; callbacks receive only committed rows. Every externally created
+  order remains accounting-only even during a live pass, so it cannot originate
+  Hotpoint automation. The overlapping account
   scan skips ledger-known `entry_id` values before requesting work, so replayed
   history cannot reopen already converged orders.
 - The shared REST adapter serializes all read-only calls through one exclusive

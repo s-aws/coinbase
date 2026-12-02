@@ -536,9 +536,9 @@ field. Identical duplicate `entry_id` rows are ignored with a warning;
 conflicting evidence under one `entry_id` is rejected.
 
 This stage observes negative actual commission without reinterpreting it and
-does not modify production fee acceptance. Coinbase's possible negative maker
-rate/rebate behavior conflicts with the current `FeeManager` non-negative
-parser and requires a separate profitability-model review.
+does not modify production fee acceptance. That evidence conflicted with the
+then-current `FeeManager` non-negative parser and required a separate
+profitability-model review.
 
 The capability manifest continues to grant no execution authority. Both fee
 tools retain only `coinbase_authenticated_rest_read`, move to enforced runtime
@@ -785,10 +785,12 @@ target description remain inert and are not external side effects.
    contract`, followed only by required graph-evidence maintenance, and is not
    pushed.
 
-## Separately Gated Later Work
+## Separately Gated Later Work Status
 
-- Review Coinbase negative maker-rate/rebate behavior against the production
-  profitability model before accepting or valuing negative schedules.
+- The negative maker-rate/rebate review was completed under separate operator
+  approval on 2026-12-02. Production now accepts finite signed maker telemetry
+  but floors prospective profitability at zero; only exact signed REST
+  commission is valued as a realized rebate.
 - A future CLI or operator-console command path must cross the existing typed
   application boundary. This specification does not authorize one.
 

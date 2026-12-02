@@ -5008,8 +5008,10 @@ def create_fill_ledger_table(
 
     This schema deliberately has no synthetic key or reconciliation lifecycle.
     A Coinbase ``entry_id`` is the immutable idempotency identity. Populated
-    legacy schemas are not migrated because the former rows do not represent
-    exact exchange executions.
+    synthetic legacy schemas are not migrated because the former rows do not
+    represent exact exchange executions. Current exact-ledger schemas are
+    forward-migrated to retain finite signed commission evidence, including a
+    realized rebate represented by a negative value.
     """
     client = db_client if db_client is not None else DB_CLIENT
     with client.get_cursor() as cursor:
@@ -5041,7 +5043,7 @@ def create_fill_ledger_table(
                 side VARCHAR(10) NOT NULL CHECK (side IN ('BUY', 'SELL')),
                 quantity NUMERIC NOT NULL CHECK (quantity > 0),
                 price NUMERIC NOT NULL CHECK (price > 0),
-                fees NUMERIC NOT NULL DEFAULT 0 CHECK (fees >= 0),
+                fees NUMERIC NOT NULL DEFAULT 0,
                 trade_time TIMESTAMPTZ NOT NULL,
                 sequence_timestamp TIMESTAMPTZ,
                 liquidity_indicator TEXT,
@@ -5062,6 +5064,10 @@ def create_fill_ledger_table(
             CREATE INDEX IF NOT EXISTS idx_fill_ledger_exchange_order
                 ON fill_ledger(exchange_order_id);
             """
+        )
+        cursor.execute(
+            "ALTER TABLE fill_ledger DROP CONSTRAINT IF EXISTS "
+            "fill_ledger_fees_check"
         )
         print("fill_ledger table done.")
 
@@ -7274,8 +7280,7 @@ def merge_order_execution_observation(
                        parent.size,
                        CASE
                            WHEN parent.externally_created
-                                AND parent.price <= 0
-                           THEN NULL
+                           THEN %s
                            ELSE parent.price
                        END
                   FROM order_parent AS parent
@@ -7288,6 +7293,7 @@ def merge_order_execution_observation(
                     observation.exchange_order_id,
                     observation.product_id,
                     observation.side.value,
+                    observation.accepted_limit_price,
                     observation.client_order_id,
                 ),
             )

@@ -789,15 +789,25 @@ class OrderEngine:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _observation_decimal(value: Any, field: str) -> Decimal:
+    def _observation_decimal(
+        value: Any,
+        field: str,
+        *,
+        allow_negative: bool = False,
+    ) -> Decimal:
         if isinstance(value, bool):
             raise OrderProcessingError(f"{field} must be a decimal")
         try:
             parsed = Decimal(str(value if value not in (None, "") else 0))
         except (InvalidOperation, ValueError) as exc:
             raise OrderProcessingError(f"{field} must be a decimal") from exc
-        if not parsed.is_finite() or parsed < 0:
-            raise OrderProcessingError(f"{field} must be finite and nonnegative")
+        if not parsed.is_finite() or (not allow_negative and parsed < 0):
+            range_description = (
+                "finite" if allow_negative else "finite and nonnegative"
+            )
+            raise OrderProcessingError(
+                f"{field} must be {range_description}"
+            )
         return parsed
 
     def _build_execution_observation(
@@ -858,6 +868,7 @@ class OrderEngine:
             total_fees=self._observation_decimal(
                 order.get("total_fees", 0),
                 "total_fees",
+                allow_negative=True,
             ),
             number_of_fills=int(number_of_fills),
             completion_percentage=self._observation_decimal(

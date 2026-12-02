@@ -2,8 +2,10 @@
 
 Percentage exchange fees are budgeted on both the entry and exit notional.
 ``FeeManager`` supplies an immutable quote selected from the product-specific
-fee schedule: maker only when ``post_only=True`` and taker otherwise. Futures
-also include the product's all-in fixed per-contract fee on both sides.
+fee schedule: maker only when ``post_only=True`` and taker otherwise. A signed
+maker rebate remains telemetry until an exact fill realizes it, so prospective
+validation floors the percentage rate at zero. Futures also include the
+product's all-in fixed per-contract fee on both sides.
 
 This is pre-trade validation, not fill-ledger accounting. It intentionally
 assumes the same selected liquidity rate for both legs; actual fill liquidity
@@ -156,10 +158,11 @@ class ProfitValidator:
         Args:
             product_id: Optional product hint for multiplier resolution.
             post_only: When ``True``, the order will rest as a maker if it
-                doesn't cross. FeeManager returns the maker rate × multiplier
-                instead of the taker rate. Default ``False`` matches the
-                behavior for ``CONFIGURED_LIMIT`` reveals where the user-
-                supplied price may cross the spread (taker semantics).
+                doesn't cross. FeeManager selects the maker schedule, floors
+                any prospective rebate at zero, then applies its validation
+                cushions. Default ``False`` matches the behavior for
+                ``CONFIGURED_LIMIT`` reveals where the user-supplied price may
+                cross the spread (taker semantics).
             product_type: Optional explicit schedule hint when ``product_id``
                 is missing or is a local alias.
         """
@@ -360,9 +363,10 @@ class ProfitValidator:
                 f"Determined: OPEN={open_side}, CLOSE={close_side}"
             )
         
-        # Get the effective fee rate (base_fee_rate x multiplier x regime_factor).
-        # post_only orders rest as makers (lower rate); regular orders that
-        # may cross the spread pay the taker rate.
+        # Get the nonnegative validation fee rate (schedule base x multiplier
+        # x regime factor). post_only orders select maker evidence, but a
+        # negative maker schedule is not credited before exact realization;
+        # regular orders that may cross the spread select the taker rate.
         fee_rate = (
             _fee_rate_override
             if _fee_rate_override is not None
@@ -396,9 +400,10 @@ class ProfitValidator:
             # Parent was SELL (open), follow-up will be BUY (close)
             gross_profit = (filled_price - follow_up_price) * effective_size
         
-        # Budget the selected maker/taker rate on BOTH sides (open + close).
-        # The pre-trade model intentionally applies one liquidity assumption
-        # to the complete round trip.
+        # Budget the selected nonnegative validation rate on BOTH sides
+        # (open + close). The pre-trade model intentionally applies one
+        # liquidity assumption to the complete round trip and never assumes a
+        # future rebate.
         percentage_fees = (filled_price + follow_up_price) * effective_size * fee_rate
 
         if triggered_by_fill:

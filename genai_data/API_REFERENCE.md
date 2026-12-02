@@ -1,6 +1,6 @@
 # API Reference
 
-Reconciled with the `prod` checkout on 2026-12-01. Current surfaces are the
+Reconciled with the `prod` checkout on 2026-12-02. Current surfaces are the
 Coinbase wrappers and the local dashboard WebSocket server. This checkout has
 no enterprise HTTP Admin API, Spot sweep/campaign CLI, account-condition guard,
 cancel/re-entry distance policy, or same-side hidden-order retreat subsystem.
@@ -81,7 +81,12 @@ Public inspection surfaces are
 `get_fee_info(product_id)`. A quote uses the maker rate only when
 `post_only=True`; every other order uses the taker rate. Quote telemetry carries
 the selected source, pricing tier, cost-plus flag, liquidity assumption,
-exchange rate, and validation rate from the same immutable sample.
+exchange rate, and validation rate from the same immutable sample. Maker rates
+are admitted when finite and may be signed; taker rates remain finite and
+nonnegative. A signed maker rate is preserved as raw telemetry, while the
+prospective validation base is floored at zero before product/regime cushions.
+The model does not value an unrealized rebate, and fixed futures charges remain
+mandatory.
 
 These percentage schedules are separate from the CDE fixed per-contract cost.
 The settlement-confirmed BIP/default fixed cost is `$0.12` per contract side;
@@ -100,8 +105,11 @@ one explicit exchange `order_id` and expected product. It brackets complete,
 bounded List Fills pagination with Get Order reads, asserts an optional expected
 `client_order_id` without using it as an exchange lookup key, aggregates exact
 size/price/commission evidence with `Decimal`, and fails nonzero on incomplete,
-changed, or conflicting evidence. Its output excludes raw payload/account
-fields and deliberately omits generic notional/basis-point calculations.
+changed, or conflicting evidence. Production reconciliation accepts finite
+signed REST commission only when the stable Get Order `total_fees` aggregate
+matches the exact fill sum; negative commission is persisted as a realized
+rebate. Its output excludes raw payload/account fields and deliberately omits
+generic notional/basis-point calculations.
 
 `get_account_wallets()` reads one SDK accounts page and filters deleted
 accounts. It does not exhaust pagination in this checkout; do not treat its
@@ -139,7 +147,10 @@ wallet map as proof of complete account inventory.
   It also supplies `has_next` when Coinbase returns only a continuation
   `cursor`: a nonempty fills page with a cursor continues pagination; an
   empty page or missing cursor ends it. An explicit SDK `has_next` is retained.
-  Callers must walk every page for complete account history.
+  Callers must walk every page for complete account history. Production exact
+  reconciliation admits finite signed `commission`; all price, size, count,
+  hold, and completion fields keep their established positive/nonnegative
+  rules.
 - `list_orders` exposes the SDK continuation `cursor`; callers
   that require a complete exchange snapshot must walk every page and honor the
   response's `has_next`/`cursor` contract.
