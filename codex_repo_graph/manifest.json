@@ -11,16 +11,16 @@
     "opaque_identifiers_and_literal_payloads"
   ],
   "excluded_git_ref_count": 0,
-  "graph_digest": "e7726c2e17b9b370fbc8ea9fb41934fd4d8d28646817e6888987508ece6124ab",
+  "graph_digest": "b34b907a4b81638b0f4b988ad461342b00df0d147e7d59cb43540e791ff9b62b",
   "graph_format_version": "2.0.0",
   "graph_schema_version": "1.2.0",
-  "history_snapshot_head": "1135fd742679ddb5946e84e12d535d57a9a91f78",
+  "history_snapshot_head": "203089e27a1417dbe054aed44c16dcac877a8cf8",
   "index_hashes": {
     "edges.jsonl": "67b9ea08cd6f2e7131c4878d5788b3eb85599a586fcb804d505fa6d65c158b6d",
     "files.jsonl": "cf4ed39aba30199a6dfeb4f9715bb2d166ccb595f091243ef38cbd18752ab6db",
-    "git_commits.jsonl": "c3045d4497330aacd4519e243f6987fa1a2363d43f038c1e9228e995c1b51c0e",
-    "git_refs.jsonl": "54ecf722bbfefa5f822bddfae6c839c1121c88261d3dafdf4b1cb9740ae13afb",
-    "path_history.jsonl": "31d9a6ccb9864c0de9e78a63ae486101644bf6291ddd7f31fd8127dcb8600890",
+    "git_commits.jsonl": "7f7ad9e91cc2eb2a98542c018ab10192c93ad3259cbd9e11bae0bf8089f28607",
+    "git_refs.jsonl": "050e830b9430d3f7ed44bfa828d80792068a9a957ac542460be70997ebdf11d1",
+    "path_history.jsonl": "49a12a78fc40f7ea359a76023c40a69564d740282f6e174fff35591298ae6ad4",
     "symbols.jsonl": "13e4c359d2b1e138deefa9f6ca1e3a826f25ab539d5e5fcd640597bcbf9f45b1",
     "tests.jsonl": "c545550bbaac17feedd563872205818237b950a403b0f5bd174f64ca417b878f"
   },
