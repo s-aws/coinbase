@@ -15,6 +15,8 @@ import { StrategyMaintenanceController } from "./strategy-maintenance";
 import { StrategyMaintenanceView } from "./strategy-maintenance-view";
 import { RuntimeRecoveryController } from "./runtime-recovery";
 import { RuntimeRecoveryView } from "./runtime-recovery-view";
+import { StrategyCleanupController } from "./strategy-cleanup";
+import { StrategyCleanupView } from "./strategy-cleanup-view";
 import { OperatorConsoleView } from "./view";
 import {
   buildOperatorConsoleViewModel,
@@ -236,6 +238,30 @@ const recoveryView = new RuntimeRecoveryView(recoveryRoot, {
   },
 });
 
+const cleanupRoot = root.querySelector<HTMLElement>("#strategy-cleanup-root");
+if (cleanupRoot === null) {
+  throw new Error("Strategy cleanup mount point is missing");
+}
+
+const cleanup = new StrategyCleanupController(session);
+const cleanupView = new StrategyCleanupView(cleanupRoot, {
+  onReview: () => {
+    cleanup.reviewClearAll();
+  },
+  onConfirmationChange: (value) => {
+    cleanup.updateConfirmation(value);
+  },
+  onSubmit: () => {
+    void cleanup.submitReviewed();
+  },
+  onCancelReview: () => {
+    cleanup.cancelReview();
+  },
+  onDismissOutcome: () => {
+    cleanup.dismissOutcome();
+  },
+});
+
 function updateComposerEnvironment(state: ConsoleState): void {
   const products = state.products;
   const productIds =
@@ -289,6 +315,14 @@ function updateRecoveryContext(state: ConsoleState): void {
   });
 }
 
+function updateCleanupContext(state: ConsoleState): void {
+  cleanup.updateContext({
+    connectionReady: state.connection.phase === "ready",
+    runtime: state.runtime,
+    stealth: state.stealth,
+  });
+}
+
 const renderConsole = (): void => {
   const state = store.getState();
   const model = buildOperatorConsoleViewModel(state);
@@ -297,6 +331,7 @@ const renderConsole = (): void => {
   updateMaintenanceContext(state, model);
   updateBackupContext(state);
   updateRecoveryContext(state);
+  updateCleanupContext(state);
   view.scheduleRender(model);
   composerView.render(composer.getState());
 };
@@ -317,6 +352,9 @@ backup.subscribe((state) => {
 recovery.subscribe((state) => {
   recoveryView.render(state);
 });
+cleanup.subscribe((state) => {
+  cleanupView.render(state);
+});
 
 const initialView = viewFromHash(window.location.hash);
 if (initialView !== "overview") {
@@ -328,12 +366,14 @@ updateInterventionContext(store.getState(), initialModel);
 updateMaintenanceContext(store.getState(), initialModel);
 updateBackupContext(store.getState());
 updateRecoveryContext(store.getState());
+updateCleanupContext(store.getState());
 view.renderImmediately(initialModel);
 composerView.render(composer.getState());
 interventionsView.render(interventions.getState());
 maintenanceView.render(maintenance.getState());
 backupView.render(backup.getState());
 recoveryView.render(recovery.getState());
+cleanupView.render(cleanup.getState());
 
 window.addEventListener("hashchange", () => {
   store.dispatch({

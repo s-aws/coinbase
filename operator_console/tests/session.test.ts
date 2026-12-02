@@ -1100,6 +1100,71 @@ describe("operator session", () => {
     session.stop();
   });
 
+  it("routes and strictly validates the Stage 5D Clear All result", async () => {
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const cleanup = session.clearStealthOrders();
+    expect(parseMessage(socket.sent[1] ?? "")).toMatchObject({
+      method: "v1.stealth.clear_all",
+      params: {},
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 1),
+      result: {
+        outcome: "succeeded",
+        rows_deleted: 3,
+        in_memory_cancelled: 2,
+        in_memory_cancel_failures: 0,
+        message: "cleared",
+      },
+    });
+    await expect(cleanup).resolves.toMatchObject({
+      rows_deleted: 3,
+      in_memory_cancelled: 2,
+      in_memory_cancel_failures: 0,
+    });
+    session.stop();
+  });
+
+  it("classifies contradictory Stage 5D success evidence as outcome unknown", async () => {
+    const socket = new FakeSocket();
+    const { callbacks, records } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const cleanup = session.clearStealthOrders();
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 1),
+      result: {
+        outcome: "succeeded",
+        rows_deleted: 3,
+        in_memory_cancelled: 2,
+        in_memory_cancel_failures: 1,
+        message: "cleared despite failure",
+      },
+    });
+    await expect(cleanup).rejects.toBeInstanceOf(OperatorOutcomeUnknownError);
+    expect(records.protocolIssues).toContain(
+      "Clear All response violated its protocol contract",
+    );
+    session.stop();
+  });
+
   it("never treats a sent Stage 5C timeout as safe to replay", async () => {
     vi.useFakeTimers();
     const socket = new FakeSocket();
@@ -1119,6 +1184,29 @@ describe("operator session", () => {
     );
     await vi.advanceTimersByTimeAsync(100);
     await expectation;
+    session.stop();
+  });
+
+  it("never treats a sent Stage 5D Clear All timeout as safe to replay", async () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      requestTimeoutMilliseconds: 100,
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const pending = session.clearStealthOrders();
+    const expectation = expect(pending).rejects.toBeInstanceOf(
+      OperatorOutcomeUnknownError,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await expectation;
+    expect(socket.sent).toHaveLength(2);
     session.stop();
   });
 });

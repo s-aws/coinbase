@@ -276,6 +276,8 @@ export class OperatorConsoleView {
 
             <div id="runtime-recovery-root"></div>
 
+            <div id="strategy-cleanup-root"></div>
+
             <div class="overview-grid">
               <section class="panel lifecycle-panel" aria-labelledby="lifecycle-heading">
                 <div class="panel-heading-row">
@@ -454,8 +456,8 @@ export class OperatorConsoleView {
         </main>
 
         <footer class="console-footer">
-          <span>Unified Operator Console · Stage 5C</span>
-          <span>Reviewed creation, interventions, maintenance, backup portability, and explicit recovery · Legacy trading pages remain supported</span>
+          <span>Unified Operator Console · Stage 5D</span>
+          <span>Reviewed creation, interventions, maintenance, backup portability, recovery, and guarded cleanup · Legacy trading pages remain supported</span>
         </footer>
       </div>
     `;

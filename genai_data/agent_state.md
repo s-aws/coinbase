@@ -2,48 +2,52 @@
 
 ## Status
 
-- Workflow stage: `COMPLETE` for approved unified operator-console Stage 5C.
-- Completed objective: the unified console now exposes two separate reviewed
-  recovery controls through the existing typed operator protocol: runtime
-  Resume and exact lifecycle-quarantine requeue, with the bounded durable
-  quarantine evidence needed to choose and review the latter.
-- Approval: after Stage 5B completion, the operator explicitly approved the
-  proposed Stage 5C boundary on 2026-12-01 and separately instructed that the
-  canonical runtime be restarted after completion and left paused.
-- Implemented behavior and scope: Resume is available only from a live,
-  authoritative `PAUSED` runtime and freezes the semantic runtime/admission
-  evidence displayed at review; requeue targets one immutable lifecycle
-  `event_id`, binds it to the projected `client_order_id`, and freezes that
-  quarantine row before submission. Both commands recheck their independent
-  gate immediately before send, never update projections optimistically, and
-  permit exact deliberate resend only after a proven pre-send failure. A sent
-  or indeterminate outcome is never replayed. Successful requeue must correlate
-  the exact event and client identities; `changed=true` must report `RETRY`,
-  while an idempotent `changed=false` may report the row's current durable
-  delivery status.
-- Explicit non-goals: no runtime Pause or Shutdown, no destructive Clear All
-  (Stage 5D), no legacy-client removal/cutover (Stage 6), no backend, schema,
-  database, or exchange behavior change, no live Resume or requeue during
-  implementation/validation, no production-data reset, no `products.json`
-  edit, and no Git push.
+- Workflow stage: `COMPLETE` for approved unified operator-console Stage 5D.
+- Completed objective: add one independently reviewed destructive Clear All
+  workflow to the unified console through the existing typed
+  `v1.stealth.clear_all` and `ExecutionCore` behavior path.
+- Approval: after Stage 5C completion and a focused current-checkout review of
+  the existing guarded cleanup contract, the operator explicitly approved the
+  proposed Stage 5D implementation boundary on 2026-12-01.
+- Approved behavior and scope: expose Clear All only from a live bootstrapped
+  session with authoritative runtime, strategy-family, and lifecycle-delivery
+  evidence; freeze the displayed affected-order identities and material
+  runtime/lifecycle facts in a separate immutable review; disclose that the
+  command first stops automation and requests canonical exchange cancellations,
+  may remain blocked until authoritative settlement, deletes only guarded
+  operational rows, and retains durable audit evidence; recheck the review
+  gate immediately before send; never optimistically remove projections; and
+  permit deliberate exact-review resend only after a proven pre-send failure.
+  A sent, malformed, disconnected, timed-out, or otherwise indeterminate
+  outcome is never replayed.
+- Completed implementation boundary: TypeScript operator session, one Clear
+  All controller/view workflow, console composition/styles, focused Vitest
+  wire, controller, and DOM coverage, living operator documentation, agent
+  state, and repository-graph evidence. The existing Python handler, schema,
+  `ExecutionCore`, bridge, manager, database transaction, exchange behavior,
+  and retained legacy caller remain the single unchanged backend behavior path.
+- Explicit non-goals: no runtime Pause or Shutdown, no Stage 6 legacy-client
+  removal/cutover, no backend/schema/database/exchange behavior change, no live
+  Clear All invocation during implementation or validation, no production-data
+  reset, no `products.json` edit, and no Git push.
 - Baseline and preserved state: implementation began from `prod` at
-  `abc042a7`. The pre-existing runtime-generated `products.json` modification
-  remains unstaged and untouched. After validation, canonical PID 374678
-  received SIGINT, exited cleanly, and released port 8765. The same
-  `./.venv/bin/python3.14 -m main` command now runs as PID 377912 in attached
-  session 61284 on `100.67.27.6:8765`.
-- Validation evidence: the canonical frontend gate passes deterministic
-  protocol generation, ESLint, strict typecheck, all 74 Vitest cases,
+  `1135fd74`; the pre-existing runtime-generated `products.json` modification
+  remains unstaged and untouched. Canonical runtime PID 377912 received SIGINT,
+  exited cleanly, and released port 8765. The same
+  `./.venv/bin/python3.14 -m main` command now runs as PID 382449 in attached
+  session 78770 on `100.67.27.6:8765`.
+- Completion evidence: canonical frontend validation passes deterministic
+  protocol generation, ESLint, strict typecheck, all 86 Vitest cases,
   production build, and two-asset verification with manifest
-  `735d660bc12351c11f2a826d15ed9194b01aedc70101e87b1d9cc4963cd53e07`.
+  `163722e80eedc35ed1e880a510a1837ccd571456f926fcf26a3965f6b4191028`.
   The mandatory regression gate passes 1,348 tests; the complete local Python
   gate passes 2,203 tests with 11 external tests deselected. Repository-graph
-  validation records 428 files, 12,232 symbols, 1,751 indexed tests, and 222
+  validation records 432 files, 12,273 symbols, 1,751 indexed tests, and 222
   semantic records with no mismatches, parse findings, fatal errors, or
-  history-snapshot errors. Post-restart health reports `PAUSED`, admission
-  closed, zero in-flight work, a running lifecycle-delivery worker with
-  available storage, no undelivered rows or quarantines, and the same Stage 5C
-  asset manifest.
+  history-snapshot errors. Post-restart HTTP and JSON-RPC health report the new
+  manifest, exact `PAUSED` state, admission closed, zero in-flight work, a
+  running lifecycle-delivery worker, no undelivered events, and no
+  quarantines. No live Clear All request was sent.
 
 - Workflow stage: `COMPLETE` for approved unified operator-console Stage 5B.
 - Completed implementation objective: add independently reviewed root strategy-maintenance

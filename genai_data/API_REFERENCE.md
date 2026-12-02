@@ -452,6 +452,23 @@ The same console independently reviews `v1.strategy.update_target`,
 `client_order_id`; successful responses do not optimistically rewrite the
 browser projection.
 
+Stage 5C adds independently reviewed `v1.runtime.resume` and
+`v1.audit.stealth_lifecycle.requeue` controls. Resume freezes semantic runtime,
+admission, in-flight, and lifecycle evidence and is enabled only for a live
+exactly-`PAUSED` projection. Requeue freezes one quarantined `event_id` and its
+owning `client_order_id`, requires healthy durable delivery, and never opens
+trading admission.
+
+Stage 5D adds a reviewed `v1.stealth.clear_all` control without changing the
+wire or backend behavior path. The browser freezes every projected logical
+`client_order_id` plus operational placement/cancellation evidence, semantic
+runtime/in-flight state, and lifecycle-delivery evidence. It requires the exact
+confirmation phrase `CLEAR ALL`, is available through all wind-down states
+except `STOPPED`, and never removes projected rows optimistically. A proven
+pre-send failure alone preserves the exact review for deliberate resend. A
+sent timeout, disconnect, malformed success, or other indeterminate outcome is
+not replayable.
+
 ### Stealth message contract rules
 
 - A dashboard request type is considered active only when it is implemented end to end: browser/terminal caller, `dashboard_server.py` handler, bridge method if the handler routes through `StealthOrderBridge`, manager/domain method, and regression coverage.
@@ -474,7 +491,11 @@ Cancellation is available while paused/draining and for REVEALED orders.
 Clear All first requests canonical cancellations. If any cancellation fails or
 remains unresolved, the JSON-RPC error data reports `cleared=false` and
 retains all memory, database rows, and recovery history. The operator can retry
-after confirmation; there is no deferred-delete job. Database deletion is
+only from a fresh review after authoritative cancellation settlement; a sent
+or unknown outcome must never be replayed. There is no deferred-delete job.
+The structured rejection can report cancellations already requested, so a
+correlated rejection is not evidence that no exchange-side work occurred.
+Database deletion is
 transactionally guarded against active status, pending intent, live placement
 identifiers, and unaccounted revealed exposure. Parent deletion similarly refuses
 to remove a logical root or placement row needed by unresolved stealth activity.

@@ -88,20 +88,22 @@ listener precedence and browser endpoint limits. The operator API is
 unauthenticated, so bind explicitly to loopback for local-only access.
 
 ### Primary UIs and consumers
-- `operator_console/` (Stage 5B runtime, strategy, and execution monitoring;
+- `operator_console/` (Stage 5D runtime, strategy, and execution monitoring;
   review-bound single-order/span composition; per-order interventions;
-  root-owned maintenance; and active-root backup portability at the listener
-  root)
+  root-owned maintenance; active-root backup portability; explicit runtime
+  recovery; and reviewed guarded cleanup at the listener root)
 - `ui_stealth_orders_manager.html`
 - `ui_order_span_builder.html`
 
-The TypeScript/Vite console currently provides Stage 5B read projections,
+The TypeScript/Vite console currently provides Stage 5D read projections,
 navigation, canonical span planning, reviewed single-order/span creation,
 reviewed per-order Cancel/Rehide/reprice-now/move-revealed interventions,
 reviewed original-root target/replacement/price-condition maintenance, and
-lossless-v2 export plus reviewed v2/v1/legacy import. It does not expose runtime
-Resume, lifecycle requeue, destructive cleanup, Pause, or Shutdown and does not
-yet replace the two legacy workflow clients.
+lossless-v2 export plus reviewed v2/v1/legacy import. Runtime Resume, exact
+lifecycle-quarantine requeue, and guarded Clear All each have independent
+immutable reviews and no automatic replay after a sent/unknown outcome. The
+console does not expose Pause or Shutdown and does not yet replace the two
+legacy workflow clients.
 
 ### Operator protocol
 

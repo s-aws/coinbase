@@ -261,15 +261,16 @@ console:
 xdg-open http://localhost:8765/
 ```
 
-The Stage 5B console can inspect a paused engine. Its creation composer,
+The Stage 5D console can inspect a paused engine. Its creation composer,
 originating Rehide/reprice-now/move-revealed interventions, and backup import
 are enabled only while the runtime is exactly `RUNNING` and admitting new
 work. Reviewed per-order Cancel remains available as a wind-down action through
 `PAUSED` and `DRAINING`. Root target, replacement-ceiling, and price-condition
 maintenance remain available in `RUNNING` or `PAUSED`, while lossless active-root
-export is read-only and requires only a live session. Use the retained
-stealth-manager page to resume a paused engine or perform a workflow that has
-not yet migrated.
+export is read-only and requires only a live session. The Overview recovery
+card provides reviewed Resume and exact lifecycle requeue; its separate guarded
+cleanup card provides reviewed Clear All through every state except `STOPPED`.
+Use a retained legacy page only for a compatibility workflow not yet cut over.
 
 Startup and periodic reconciliation are mandatory. There is no supported
 environment bypass: unresolved owned terminal, rearm, retry, effect, or
@@ -278,12 +279,13 @@ quarantine work prevents strategy activation instead of being skipped.
 ### 5. Connect an operator UI
 
 With the configuration above, the engine exposes its unauthenticated JSON-RPC
-operator protocol at `ws://localhost:8765` and the built Stage 5B console at
+operator protocol at `ws://localhost:8765` and the built Stage 5D console at
 `http://localhost:8765/`. The console shows runtime, lifecycle, market,
 strategy-family, and execution evidence and provides a review-bound composer
 for new single stealth orders and deterministic spans plus reviewed per-order
 Cancel, Rehide, reprice-now, and move-revealed interventions, root-owned
-maintenance, and active-root backup portability. The two legacy pages remain
+maintenance, active-root backup portability, explicit runtime recovery, and
+reviewed guarded cleanup. The two legacy pages remain
 supported for workflows not yet migrated. `main` reads
 `DASHBOARD_SERVER_HOST`, falling
 back to `HOSTNAME`, then `localhost`; `DASHBOARD_SERVER_PORT` defaults to
@@ -303,7 +305,7 @@ port, or configure a proxy for the page's expected endpoint. A wildcard bind
 such as `0.0.0.0` is not a client destination. The server provides plain `ws`,
 so pages choosing `wss` under HTTPS need TLS termination in front of it.
 
-#### Use the Stage 5B console
+#### Use the Stage 5D console
 
 When running from a source checkout, build and verify the production assets
 before starting `python -m main`:
@@ -331,7 +333,9 @@ Use the three console views as follows:
   observations, active-strategy and position counts, and the recent bounded
   operator log. Its recovery card keeps global runtime Resume separate from
   exact lifecycle-delivery requeue and requires an immutable review for either
-  command.
+  command. Its separate Clear All card freezes the complete projected logical
+  identity set plus runtime and lifecycle evidence before permitting guarded
+  destructive cleanup.
 - **Strategies** defaults to active strategy families. Select **All** to include
   settled families, or search by client order ID, parent client order ID,
   product, side, or status. Select a root or child to inspect quantities,
@@ -430,6 +434,24 @@ The **Reviewed runtime recovery** card also has deliberately separate gates:
   a sent, timed-out, disconnected, or otherwise indeterminate command must not
   be replayed until fresh authoritative projections resolve it.
 
+The **Clear all stealth strategies** card is an independent destructive
+boundary. It is available from a live authoritative projection in any runtime
+state except fully `STOPPED`, matching the server's wind-down admission. Select
+**Review Clear All**, inspect every frozen `client_order_id` and its
+parent/product/status/quantity/placement evidence, then inspect the frozen
+runtime and lifecycle facts. Submission remains disabled until `CLEAR ALL` is
+typed exactly.
+
+Clear All stops automation and requests canonical exchange cancellations before
+the server considers deletion. If a cancellation fails or remains unresolved,
+or durable lifecycle delivery is not settled, the correlated rejection reports
+that zero rows were deleted and may show cancellations already requested.
+Refresh and create a new review after settlement; do not resend the stale
+review. A successful result reports deleted rows and cancellation counts, but
+the browser still waits for an authoritative projection instead of removing
+rows optimistically. If the sent outcome is unknown, do not retry at all until
+exchange, strategy, runtime, and lifecycle evidence resolves it.
+
 Creation, originating interventions, and import require a **Live** WebSocket,
 `RUNNING` admission, and an immutable review. Cancel and maintenance use their
 narrower lifecycle gates described above; recovery uses its independent gates
@@ -440,6 +462,9 @@ described above. The console distinguishes these outcomes:
   bytes; the exact reviewed request may be retried after the gate recovers.
 - **Server rejected the request** — a correlated JSON-RPC error is definitive;
   edit the draft before submitting again.
+- **Clear All blocked; no rows deleted** — server guards retained every row,
+  although cancellation requests may already have been issued. Refresh and
+  create a new review only after settlement.
 - **Span partially created** — prior rungs remain durable. **Resume same span**
   explicitly resends the same frozen payload and `span_id`; it never generates
   replacement identities.
@@ -463,11 +488,10 @@ logical ownership. Market rows, navigation rows, logs, and execution evidence
 are deliberately bounded browser projections, not substitutes for durable
 audit history.
 
-The Stage 5C console still contains no destructive Clear All, runtime Pause, or
-runtime Shutdown controls. Filtering, searching, and selecting rows are
-browser-local and send no mutation. Destructive cleanup remains a separately
-reviewed Stage 5D decision; the legacy manager remains available for retained
-compatibility workflows until cutover.
+The Stage 5D console still contains no runtime Pause or runtime Shutdown
+controls. Filtering, searching, and selecting rows are browser-local and send
+no mutation. The legacy pages remain available only for retained compatibility
+workflows until the separately reviewed cutover stage.
 
 If the page does not reach **Live**, first verify the listener and built assets:
 
@@ -609,7 +633,7 @@ and verifies terminal cleanup without retained per-order state.
 | `dashboard_server.py` | Instance-owned embedded HTTP/WebSocket operator listener, JSON-RPC dispatch, bounded fanout, and state-notification adapter composed by `main.py` |
 | `order.py` | Legacy Python compatibility adapter; originating spans route through the shared `ExecutionCore` |
 | `operator_api/` | Strict JSON-RPC framing, verified production static delivery, and complete method-param/result and notification schemas |
-| `operator_console/` | Stage 5B TypeScript/Vite operator console, bounded projection state, review-bound single/span creation, per-order interventions, root maintenance, backup portability, and schema-derived client contracts |
+| `operator_console/` | Stage 5D TypeScript/Vite operator console, bounded projection state, review-bound single/span creation, per-order interventions, root maintenance, backup portability, explicit recovery, guarded cleanup, and schema-derived client contracts |
 
 Deeper architecture, configuration, and message-contract references are
 indexed by [ai-context.md](ai-context.md). Current code, schema, configuration,

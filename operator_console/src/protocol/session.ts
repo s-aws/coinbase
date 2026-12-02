@@ -8,6 +8,7 @@ import type {
   SessionBootstrapResult,
   SpreadNotificationParams,
   StealthCancelResult,
+  StealthClearAllResult,
   StealthCreateResult,
   StealthCreateSpanResult,
   StealthExportResult,
@@ -36,6 +37,7 @@ export const OPERATOR_METHODS = {
   runtimeStatus: "v1.runtime.status",
   resumeRuntime: "v1.runtime.resume",
   requeueStealthLifecycle: "v1.audit.stealth_lifecycle.requeue",
+  clearStealthOrders: "v1.stealth.clear_all",
   createStealthOrder: "v1.stealth.create",
   planStealthSpan: "v1.stealth.plan_span",
   createStealthSpan: "v1.stealth.create_span",
@@ -554,10 +556,35 @@ function isStealthLifecycleRequeueResult(
   return !value.changed || value.delivery_status === "RETRY";
 }
 
+function isStealthClearAllResult(
+  value: unknown,
+): value is StealthClearAllResult {
+  return (
+    isRecord(value) &&
+    value.outcome === "succeeded" &&
+    isNonNegativeInteger(value.rows_deleted) &&
+    isNonNegativeInteger(value.in_memory_cancelled) &&
+    value.in_memory_cancel_failures === 0 &&
+    typeof value.message === "string" &&
+    value.message.trim() !== "" &&
+    hasOnlyKeys(
+      value,
+      new Set([
+        "outcome",
+        "rows_deleted",
+        "in_memory_cancelled",
+        "in_memory_cancel_failures",
+        "message",
+      ]),
+    )
+  );
+}
+
 function isMutationMethod(method: OperatorMethod): boolean {
   return (
     method === OPERATOR_METHODS.resumeRuntime ||
     method === OPERATOR_METHODS.requeueStealthLifecycle ||
+    method === OPERATOR_METHODS.clearStealthOrders ||
     method === OPERATOR_METHODS.createStealthOrder ||
     method === OPERATOR_METHODS.createStealthSpan ||
     method === OPERATOR_METHODS.cancelStealthOrder ||
@@ -971,6 +998,17 @@ export class OperatorSession {
       throw this.#unknownMutationResult(
         OPERATOR_METHODS.requeueStealthLifecycle,
         "Lifecycle requeue response violated its protocol contract",
+      );
+    }
+    return result;
+  }
+
+  public async clearStealthOrders(): Promise<StealthClearAllResult> {
+    const result = await this.#request(OPERATOR_METHODS.clearStealthOrders, {});
+    if (!isStealthClearAllResult(result)) {
+      throw this.#unknownMutationResult(
+        OPERATOR_METHODS.clearStealthOrders,
+        "Clear All response violated its protocol contract",
       );
     }
     return result;

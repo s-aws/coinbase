@@ -3,18 +3,19 @@
 | Field | Value |
 |---|---|
 | Status | `ACCEPTED` |
-| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stages 2B, 3, 4, 5A, and 5B approved 2026-12-01 |
+| Operator approval | Accepted 2026-11-27; TypeScript/build-chain and Stage 2A decisions confirmed 2026-11-27; prerequisite Execution Core checklist item 7 approved through Stage 7.4 on 2026-11-29; Stages 2B, 3, 4, 5A, 5B, 5C, and 5D approved 2026-12-01 |
 | Checklist or objective | Replace the experimental browser UIs after the application command boundary is stable |
-| Last evidence review | 2026-12-01, Stage 5B complete after frontend, complete local Python, mandatory regression, and repository-graph validation |
-| Implementation | Stages 1, 2A, 2B, 3, 4, 5A, and 5B implemented; prerequisite Execution Core checklist item 7 complete; console stages 5C-6 not started |
+| Last evidence review | 2026-12-01, Stage 5D complete after frontend, complete local Python, mandatory regression, runtime-restart, and repository-graph validation |
+| Implementation | Stages 1, 2A, 2B, 3, 4, 5A, 5B, 5C, and 5D implemented; prerequisite Execution Core checklist item 7 complete; console Stage 6 not started |
 
 > `ACCEPTED` records the reviewed target between implementation stages. Stages
-> 1, 2A, 2B, 3, 4, 5A, and 5B are complete; no later stage is active. The unified
+> 1, 2A, 2B, 3, 4, 5A, 5B, 5C, and 5D are implemented; Stage 6 is not active. The unified
 > console provides monitoring, review-bound single-order/span creation, and
 > reviewed per-order Cancel, Rehide, reprice-now, and move-revealed commands,
-> original-root strategy maintenance, and active-root backup portability.
+> original-root strategy maintenance, active-root backup portability, explicit
+> runtime/lifecycle recovery, and reviewed guarded Clear All.
 > The current HTML prototypes remain supported for workflows not yet migrated
-> until stages 5C-6 are separately reviewed, validated, and cut over.
+> until Stage 6 is separately reviewed, validated, and cut over.
 
 ## Problem
 
@@ -46,12 +47,13 @@ would not meet that requirement.
   error and shutdown preserves ingress through `DRAINING`.
 - `ui_stealth_orders_manager.html` and `ui_order_span_builder.html` are the two
   retained mutation-capable browser clients. Both are standalone
-  HTML/JavaScript prototypes. The Stage 5B unified console provides runtime,
+  HTML/JavaScript prototypes. The Stage 5D unified console provides runtime,
   strategy-family, market, lifecycle-delivery, and execution evidence views
   plus reviewed single-order/span creation and reviewed per-order Cancel,
   Rehide, reprice-now, and move-revealed commands, reviewed original-root
   target/replacement/price-condition maintenance, and lossless-v2 export plus
-  reviewed v2/v1/legacy import through the existing command path.
+  reviewed v2/v1/legacy import, independent reviewed runtime/lifecycle recovery,
+  and reviewed guarded cleanup through the existing command path.
 - Stage 2B pins Node.js 26.14.0 and npm 11.21.3, commits exact direct
   dependencies and `package-lock.json`, and routes setup, release validation,
   and deployment through `scripts/operator_console.sh`. Setup now provisions
@@ -274,8 +276,16 @@ radius review before source changes.
      its owning `client_order_id`, crosses no trading-admission boundary, and
      requires healthy lifecycle delivery. Neither path updates projections
      optimistically or replays a sent/unknown outcome.
-   - **Stage 5D not started:** destructive Clear All. Browser pause/shutdown
-     controls remain outside this plan unless separately justified and reviewed.
+   - **Stage 5D implemented:** one independently reviewed destructive Clear All
+     control through the existing typed wind-down path. The review freezes every
+     projected logical `client_order_id`, placement/cancellation evidence,
+     semantic runtime/in-flight state, and lifecycle-delivery evidence and
+     requires the exact `CLEAR ALL` phrase. Correlated guard failure discloses
+     that zero rows were deleted while cancellations may already have been
+     requested; only a proven pre-send failure preserves the exact review for
+     deliberate resend. The browser never removes rows optimistically or
+     replays a sent/unknown cleanup. Browser pause/shutdown controls remain
+     outside this plan unless separately justified and reviewed.
 6. **Cutover:** feature-parity review, production static health, delete both
    prototypes and their exclusive tests/assets, complete-suite/release/graph
    validation, and documentation reconciliation.
@@ -301,11 +311,11 @@ radius review before source changes.
 
 ## Open Decisions
 
-No Stage 2B, Stage 3, Stage 4, Stage 5A, Stage 5B, or Stage 5C decision remains
+No Stage 2B, Stage 3, Stage 4, Stage 5A, Stage 5B, Stage 5C, or Stage 5D decision remains
 open. The repository pins Node.js 26.14.0, npm 11.21.3, and exact direct package
-versions; the lockfile owns the complete transitive resolution. Stages 5D-6
-and any browser pause/shutdown controls still require separate scope review and
-operator approval before implementation.
+versions; the lockfile owns the complete transitive resolution. Stage 6 and any
+browser pause/shutdown controls still require separate scope review and operator
+approval before implementation.
 
 ## Implementation Mapping
 
@@ -341,8 +351,14 @@ implemented by `runtime-recovery.ts`, `runtime-recovery-view.ts`, the two typed
 session wrappers and strict result/identity validation, focused
 controller/DOM/wire coverage, and the existing `ExecutionCore` runtime and
 lifecycle-delivery methods. Resume and exact requeue remain separately gated;
-only a proven pre-send failure preserves a retryable frozen review. Stages
-5D-6 remain separately gated.
+only a proven pre-send failure preserves a retryable frozen review. Stage 5D
+is implemented by `strategy-cleanup.ts`,
+`strategy-cleanup-view.ts`, the strict typed `v1.stealth.clear_all` session
+wrapper, controller/DOM/wire coverage, and the existing server wind-down and
+guarded transaction. It binds review to the complete projected logical identity
+set plus runtime/lifecycle evidence, requires exact destructive confirmation,
+surfaces structured blocked cancellation evidence, and preserves projections
+until authoritative refresh. Stage 6 remains separately gated.
 
 The prerequisite application boundary is also implemented: every retained
 mutation and runtime control reaches `ExecutionCore`, generic parent CRUD is
