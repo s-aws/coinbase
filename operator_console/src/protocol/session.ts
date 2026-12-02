@@ -1,7 +1,9 @@
 import type {
   CreateOrderParams,
   CreateSpanParams,
+  EngineState,
   RuntimeNotificationParams,
+  RuntimeControlResult,
   RuntimeStatusResult,
   SessionBootstrapResult,
   SpreadNotificationParams,
@@ -10,6 +12,8 @@ import type {
   StealthCreateSpanResult,
   StealthExportResult,
   StealthImportResult,
+  StealthLifecycleDeliveryStatus,
+  StealthLifecycleRequeueResult,
   StealthMoveRevealedResult,
   StealthOrdersProjection,
   StealthPlanSpanResult,
@@ -30,6 +34,8 @@ import type {
 export const OPERATOR_METHODS = {
   bootstrap: "v1.session.bootstrap",
   runtimeStatus: "v1.runtime.status",
+  resumeRuntime: "v1.runtime.resume",
+  requeueStealthLifecycle: "v1.audit.stealth_lifecycle.requeue",
   createStealthOrder: "v1.stealth.create",
   planStealthSpan: "v1.stealth.plan_span",
   createStealthSpan: "v1.stealth.create_span",
@@ -485,8 +491,73 @@ function isStrategyUpdateReplacementLimitResult(
   );
 }
 
+const ENGINE_STATES = new Set<EngineState>([
+  "STARTING",
+  "RUNNING",
+  "PAUSING",
+  "PAUSED",
+  "DRAINING",
+  "STOPPED",
+]);
+
+const LIFECYCLE_DELIVERY_STATUSES = new Set<StealthLifecycleDeliveryStatus>([
+  "PENDING",
+  "LEASED",
+  "RETRY",
+  "DELIVERED",
+  "QUARANTINED",
+]);
+
+function isEngineState(value: unknown): value is EngineState {
+  return typeof value === "string" && ENGINE_STATES.has(value as EngineState);
+}
+
+function isLifecycleDeliveryStatus(
+  value: unknown,
+): value is StealthLifecycleDeliveryStatus {
+  return (
+    typeof value === "string" &&
+    LIFECYCLE_DELIVERY_STATUSES.has(value as StealthLifecycleDeliveryStatus)
+  );
+}
+
+function isRuntimeControlResult(value: unknown): value is RuntimeControlResult {
+  if (
+    !isRecord(value) ||
+    value.outcome !== "succeeded" ||
+    typeof value.changed !== "boolean" ||
+    !isEngineState(value.engine_state) ||
+    typeof value.startup_pause_pending !== "boolean"
+  ) {
+    return false;
+  }
+  return (
+    !value.changed ||
+    (value.engine_state === "RUNNING" && !value.startup_pause_pending)
+  );
+}
+
+function isStealthLifecycleRequeueResult(
+  value: unknown,
+): value is StealthLifecycleRequeueResult {
+  if (
+    !isRecord(value) ||
+    value.outcome !== "succeeded" ||
+    typeof value.event_id !== "string" ||
+    (value.client_order_id !== null &&
+      typeof value.client_order_id !== "string") ||
+    !isLifecycleDeliveryStatus(value.delivery_status) ||
+    typeof value.changed !== "boolean"
+  ) {
+    return false;
+  }
+  return !value.changed || value.delivery_status === "RETRY";
+}
+
 function isMutationMethod(method: OperatorMethod): boolean {
   return (
+    method === OPERATOR_METHODS.resumeRuntime ||
+    method === OPERATOR_METHODS.requeueStealthLifecycle ||
     method === OPERATOR_METHODS.createStealthOrder ||
     method === OPERATOR_METHODS.createStealthSpan ||
     method === OPERATOR_METHODS.cancelStealthOrder ||
@@ -871,6 +942,36 @@ export class OperatorSession {
       const issue = "Span planning response violated its protocol contract";
       this.#protocolIssue(issue);
       throw new Error(issue);
+    }
+    return result;
+  }
+
+  public async resumeRuntime(): Promise<RuntimeControlResult> {
+    const result = await this.#request(OPERATOR_METHODS.resumeRuntime, {});
+    if (!isRuntimeControlResult(result)) {
+      throw this.#unknownMutationResult(
+        OPERATOR_METHODS.resumeRuntime,
+        "Runtime Resume response violated its protocol contract",
+      );
+    }
+    return result;
+  }
+
+  public async requeueStealthLifecycleEvent(
+    params: ParamsFor<"v1.audit.stealth_lifecycle.requeue">,
+  ): Promise<StealthLifecycleRequeueResult> {
+    const result = await this.#request(
+      OPERATOR_METHODS.requeueStealthLifecycle,
+      params,
+    );
+    if (
+      !isStealthLifecycleRequeueResult(result) ||
+      result.event_id !== params.event_id
+    ) {
+      throw this.#unknownMutationResult(
+        OPERATOR_METHODS.requeueStealthLifecycle,
+        "Lifecycle requeue response violated its protocol contract",
+      );
     }
     return result;
   }

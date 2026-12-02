@@ -2064,6 +2064,169 @@ progress::-moz-progress-bar {
   line-height: 1.5;
 }
 
+.recovery-card {
+  margin-top: 1rem;
+  padding: 1.25rem;
+  border: 1px solid rgba(244, 187, 95, 0.22);
+  border-radius: var(--radius-md);
+  background:
+    linear-gradient(145deg, rgba(244, 187, 95, 0.045), transparent 48%),
+    rgba(14, 19, 29, 0.9);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.15);
+}
+
+.recovery-heading-row,
+.recovery-command-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.recovery-heading-row h2,
+.recovery-command-heading h3 {
+  margin: 0.3rem 0 0;
+  color: #eef2fc;
+  font-weight: 650;
+}
+
+.recovery-heading-row h2 {
+  font-size: 1rem;
+}
+
+.recovery-command-heading h3 {
+  font-size: 0.82rem;
+}
+
+.recovery-heading-row > div > p:last-child {
+  max-width: 680px;
+  margin: 0.45rem 0 0;
+  color: var(--muted);
+  font-size: 0.7rem;
+  line-height: 1.55;
+}
+
+.recovery-command-grid {
+  display: grid;
+  grid-template-columns: minmax(230px, 0.72fr) minmax(0, 1.6fr);
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.recovery-command {
+  min-width: 0;
+  padding: 0.95rem;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.recovery-command > p {
+  margin: 0.7rem 0 0;
+  color: var(--muted);
+  font-size: 0.68rem;
+  line-height: 1.5;
+}
+
+.recovery-command > .button {
+  width: 100%;
+  margin-top: 0.9rem;
+}
+
+.recovery-command > small {
+  display: block;
+  min-height: 2.8em;
+  margin-top: 0.55rem;
+  color: var(--faint);
+  font-size: 0.61rem;
+  line-height: 1.4;
+}
+
+.recovery-quarantine-list {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.75rem;
+}
+
+.recovery-empty {
+  padding: 0.85rem;
+  border: 1px dashed var(--line-strong);
+  border-radius: 9px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.012);
+}
+
+.recovery-empty strong,
+.recovery-empty p {
+  display: block;
+  margin: 0;
+}
+
+.recovery-empty strong {
+  color: #dce4f5;
+  font-size: 0.72rem;
+}
+
+.recovery-empty p {
+  margin-top: 0.3rem;
+  font-size: 0.62rem;
+  line-height: 1.45;
+}
+
+.recovery-quarantine-row {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.35fr) minmax(145px, 0.8fr) auto;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.75rem;
+  border: 1px solid rgba(255, 116, 137, 0.2);
+  border-radius: 9px;
+  background: rgba(255, 116, 137, 0.035);
+}
+
+.recovery-quarantine-identity {
+  display: grid;
+  min-width: 0;
+  gap: 0.25rem;
+}
+
+.recovery-quarantine-identity span {
+  color: var(--faint);
+  font-size: 0.56rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.recovery-quarantine-identity code {
+  overflow: hidden;
+  color: #dce4f5;
+  font-size: 0.61rem;
+  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+}
+
+.recovery-quarantine-evidence {
+  display: grid;
+  gap: 0.2rem;
+  color: var(--faint);
+  font-size: 0.6rem;
+}
+
+.recovery-quarantine-evidence p {
+  max-height: 3.8em;
+  margin: 0.2rem 0 0;
+  overflow: hidden;
+  color: #ffacb9;
+  line-height: 1.35;
+}
+
+.recovery-card #recovery-outcome-detail {
+  margin: 0.75rem 0 0;
+  color: var(--muted);
+  font-size: 0.68rem;
+  line-height: 1.5;
+}
+
 .backup-card {
   margin-top: 1rem;
   padding: 1.25rem;
@@ -2429,6 +2592,21 @@ progress::-moz-progress-bar {
   .intervention-outcome-heading {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .recovery-heading-row,
+  .recovery-command-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .recovery-command-grid,
+  .recovery-quarantine-row {
+    grid-template-columns: 1fr;
+  }
+
+  .recovery-quarantine-row .button {
+    width: 100%;
   }
 
   .intervention-target {

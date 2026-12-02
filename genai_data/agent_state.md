@@ -2,6 +2,49 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for approved unified operator-console Stage 5C.
+- Completed objective: the unified console now exposes two separate reviewed
+  recovery controls through the existing typed operator protocol: runtime
+  Resume and exact lifecycle-quarantine requeue, with the bounded durable
+  quarantine evidence needed to choose and review the latter.
+- Approval: after Stage 5B completion, the operator explicitly approved the
+  proposed Stage 5C boundary on 2026-12-01 and separately instructed that the
+  canonical runtime be restarted after completion and left paused.
+- Implemented behavior and scope: Resume is available only from a live,
+  authoritative `PAUSED` runtime and freezes the semantic runtime/admission
+  evidence displayed at review; requeue targets one immutable lifecycle
+  `event_id`, binds it to the projected `client_order_id`, and freezes that
+  quarantine row before submission. Both commands recheck their independent
+  gate immediately before send, never update projections optimistically, and
+  permit exact deliberate resend only after a proven pre-send failure. A sent
+  or indeterminate outcome is never replayed. Successful requeue must correlate
+  the exact event and client identities; `changed=true` must report `RETRY`,
+  while an idempotent `changed=false` may report the row's current durable
+  delivery status.
+- Explicit non-goals: no runtime Pause or Shutdown, no destructive Clear All
+  (Stage 5D), no legacy-client removal/cutover (Stage 6), no backend, schema,
+  database, or exchange behavior change, no live Resume or requeue during
+  implementation/validation, no production-data reset, no `products.json`
+  edit, and no Git push.
+- Baseline and preserved state: implementation began from `prod` at
+  `abc042a7`. The pre-existing runtime-generated `products.json` modification
+  remains unstaged and untouched. After validation, canonical PID 374678
+  received SIGINT, exited cleanly, and released port 8765. The same
+  `./.venv/bin/python3.14 -m main` command now runs as PID 377912 in attached
+  session 61284 on `100.67.27.6:8765`.
+- Validation evidence: the canonical frontend gate passes deterministic
+  protocol generation, ESLint, strict typecheck, all 74 Vitest cases,
+  production build, and two-asset verification with manifest
+  `735d660bc12351c11f2a826d15ed9194b01aedc70101e87b1d9cc4963cd53e07`.
+  The mandatory regression gate passes 1,348 tests; the complete local Python
+  gate passes 2,203 tests with 11 external tests deselected. Repository-graph
+  validation records 428 files, 12,232 symbols, 1,751 indexed tests, and 222
+  semantic records with no mismatches, parse findings, fatal errors, or
+  history-snapshot errors. Post-restart health reports `PAUSED`, admission
+  closed, zero in-flight work, a running lifecycle-delivery worker with
+  available storage, no undelivered rows or quarantines, and the same Stage 5C
+  asset manifest.
+
 - Workflow stage: `COMPLETE` for approved unified operator-console Stage 5B.
 - Completed implementation objective: add independently reviewed root strategy-maintenance
   commands plus reviewed active-root backup export/import to the unified

@@ -251,9 +251,9 @@ export class OperatorConsoleView {
               <div>
                 <p class="eyebrow">Runtime monitor</p>
                 <h1 id="overview-title">Execution at a glance</h1>
-                <p>Authoritative runtime and projection health. This stage is read-only.</p>
+                <p>Authoritative runtime health with separately reviewed recovery controls.</p>
               </div>
-              <span class="read-only-chip"><span aria-hidden="true">●</span> Read only</span>
+              <span class="read-only-chip"><span aria-hidden="true">●</span> Reviewed recovery</span>
             </div>
 
             <section class="runtime-hero" aria-labelledby="runtime-heading">
@@ -273,6 +273,8 @@ export class OperatorConsoleView {
                 <div><span>Positions</span><strong id="position-count">—</strong></div>
               </div>
             </section>
+
+            <div id="runtime-recovery-root"></div>
 
             <div class="overview-grid">
               <section class="panel lifecycle-panel" aria-labelledby="lifecycle-heading">
@@ -452,8 +454,8 @@ export class OperatorConsoleView {
         </main>
 
         <footer class="console-footer">
-          <span>Unified Operator Console · Stage 5B</span>
-          <span>Reviewed creation, interventions, maintenance, and backup portability · Legacy trading pages remain supported</span>
+          <span>Unified Operator Console · Stage 5C</span>
+          <span>Reviewed creation, interventions, maintenance, backup portability, and explicit recovery · Legacy trading pages remain supported</span>
         </footer>
       </div>
     `;

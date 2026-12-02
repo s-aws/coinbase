@@ -13,6 +13,8 @@ import { StrategyBackupController } from "./strategy-backup";
 import { StrategyBackupView } from "./strategy-backup-view";
 import { StrategyMaintenanceController } from "./strategy-maintenance";
 import { StrategyMaintenanceView } from "./strategy-maintenance-view";
+import { RuntimeRecoveryController } from "./runtime-recovery";
+import { RuntimeRecoveryView } from "./runtime-recovery-view";
 import { OperatorConsoleView } from "./view";
 import {
   buildOperatorConsoleViewModel,
@@ -210,6 +212,30 @@ const backupView = new StrategyBackupView(backupRoot, {
   },
 });
 
+const recoveryRoot = root.querySelector<HTMLElement>("#runtime-recovery-root");
+if (recoveryRoot === null) {
+  throw new Error("Runtime recovery mount point is missing");
+}
+
+const recovery = new RuntimeRecoveryController(session);
+const recoveryView = new RuntimeRecoveryView(recoveryRoot, {
+  onReviewResume: () => {
+    recovery.reviewResume();
+  },
+  onReviewRequeue: (eventId) => {
+    recovery.reviewRequeue(eventId);
+  },
+  onSubmit: () => {
+    void recovery.submitReviewed();
+  },
+  onCancelReview: () => {
+    recovery.cancelReview();
+  },
+  onDismissOutcome: () => {
+    recovery.dismissOutcome();
+  },
+});
+
 function updateComposerEnvironment(state: ConsoleState): void {
   const products = state.products;
   const productIds =
@@ -256,6 +282,13 @@ function updateBackupContext(state: ConsoleState): void {
   });
 }
 
+function updateRecoveryContext(state: ConsoleState): void {
+  recovery.updateContext({
+    connectionReady: state.connection.phase === "ready",
+    runtime: state.runtime,
+  });
+}
+
 const renderConsole = (): void => {
   const state = store.getState();
   const model = buildOperatorConsoleViewModel(state);
@@ -263,6 +296,7 @@ const renderConsole = (): void => {
   updateInterventionContext(state, model);
   updateMaintenanceContext(state, model);
   updateBackupContext(state);
+  updateRecoveryContext(state);
   view.scheduleRender(model);
   composerView.render(composer.getState());
 };
@@ -280,6 +314,9 @@ maintenance.subscribe((state) => {
 backup.subscribe((state) => {
   backupView.render(state);
 });
+recovery.subscribe((state) => {
+  recoveryView.render(state);
+});
 
 const initialView = viewFromHash(window.location.hash);
 if (initialView !== "overview") {
@@ -290,11 +327,13 @@ const initialModel = buildOperatorConsoleViewModel(store.getState());
 updateInterventionContext(store.getState(), initialModel);
 updateMaintenanceContext(store.getState(), initialModel);
 updateBackupContext(store.getState());
+updateRecoveryContext(store.getState());
 view.renderImmediately(initialModel);
 composerView.render(composer.getState());
 interventionsView.render(interventions.getState());
 maintenanceView.render(maintenance.getState());
 backupView.render(backup.getState());
+recoveryView.render(recovery.getState());
 
 window.addEventListener("hashchange", () => {
   store.dispatch({

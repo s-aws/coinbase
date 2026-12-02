@@ -267,8 +267,13 @@ radius review before source changes.
      `PAUSED`; import requires `RUNNING` admission, exposes per-entry partial
      truth and legacy Hotpoint-loss warnings, and never replays a sent or
      unknown outcome.
-   - **Stage 5C not started:** runtime Resume, lifecycle requeue, and associated
-     recovery/audit presentation.
+   - **Stage 5C implemented:** independent reviewed runtime Resume and exact
+     lifecycle-quarantine requeue controls plus bounded durable quarantine
+     evidence. Resume freezes semantic runtime/admission evidence and is gated
+     to a live exact `PAUSED` projection; requeue freezes one `event_id` and
+     its owning `client_order_id`, crosses no trading-admission boundary, and
+     requires healthy lifecycle delivery. Neither path updates projections
+     optimistically or replays a sent/unknown outcome.
    - **Stage 5D not started:** destructive Clear All. Browser pause/shutdown
      controls remain outside this plan unless separately justified and reviewed.
 6. **Cutover:** feature-parity review, production static health, delete both
@@ -296,11 +301,11 @@ radius review before source changes.
 
 ## Open Decisions
 
-No Stage 2B, Stage 3, Stage 4, Stage 5A, or Stage 5B decision remains open. The repository pins
-Node.js 26.14.0, npm 11.21.3, and exact direct package versions; the lockfile
-owns the complete transitive resolution. Stages 5C-6 and any browser
-pause/shutdown controls still require separate scope review and operator
-approval before implementation.
+No Stage 2B, Stage 3, Stage 4, Stage 5A, Stage 5B, or Stage 5C decision remains
+open. The repository pins Node.js 26.14.0, npm 11.21.3, and exact direct package
+versions; the lockfile owns the complete transitive resolution. Stages 5D-6
+and any browser pause/shutdown controls still require separate scope review and
+operator approval before implementation.
 
 ## Implementation Mapping
 
@@ -331,8 +336,13 @@ Stage 5B is implemented by `strategy-maintenance.ts`,
 result/identity validation, focused controller/DOM/wire coverage, and the
 existing server methods. Each maintenance review targets the original root
 `client_order_id`; export is read-only; import freezes one exact document and
-reports non-atomic per-entry outcomes without automatic replay. Stages 5C-6
-remain separately gated.
+reports non-atomic per-entry outcomes without automatic replay. Stage 5C is
+implemented by `runtime-recovery.ts`, `runtime-recovery-view.ts`, the two typed
+session wrappers and strict result/identity validation, focused
+controller/DOM/wire coverage, and the existing `ExecutionCore` runtime and
+lifecycle-delivery methods. Resume and exact requeue remain separately gated;
+only a proven pre-send failure preserves a retryable frozen review. Stages
+5D-6 remain separately gated.
 
 The prerequisite application boundary is also implemented: every retained
 mutation and runtime control reaches `ExecutionCore`, generic parent CRUD is

@@ -996,4 +996,129 @@ describe("operator session", () => {
     await flushPromises();
     session.stop();
   });
+
+  it("routes and validates Stage 5C Resume and exact lifecycle requeue", async () => {
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const resume = session.resumeRuntime();
+    expect(parseMessage(socket.sent[1] ?? "")).toMatchObject({
+      method: "v1.runtime.resume",
+      params: {},
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 1),
+      result: {
+        outcome: "succeeded",
+        changed: true,
+        engine_state: "RUNNING",
+        startup_pause_pending: false,
+      },
+    });
+    await expect(resume).resolves.toMatchObject({
+      changed: true,
+      engine_state: "RUNNING",
+    });
+
+    const eventId = "40000000-0000-4000-8000-000000000001";
+    const requeue = session.requeueStealthLifecycleEvent({ event_id: eventId });
+    expect(parseMessage(socket.sent[2] ?? "")).toMatchObject({
+      method: "v1.audit.stealth_lifecycle.requeue",
+      params: { event_id: eventId },
+    });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 2),
+      result: {
+        outcome: "succeeded",
+        event_id: eventId,
+        client_order_id: CLIENT_ORDER_ID,
+        delivery_status: "RETRY",
+        changed: true,
+      },
+    });
+    await expect(requeue).resolves.toMatchObject({
+      event_id: eventId,
+      delivery_status: "RETRY",
+      changed: true,
+    });
+    session.stop();
+  });
+
+  it("classifies invalid Stage 5C success evidence as outcome unknown", async () => {
+    const socket = new FakeSocket();
+    const { callbacks, records } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const resume = session.resumeRuntime();
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 1),
+      result: {
+        outcome: "succeeded",
+        changed: true,
+        engine_state: "PAUSED",
+        startup_pause_pending: false,
+      },
+    });
+    await expect(resume).rejects.toBeInstanceOf(OperatorOutcomeUnknownError);
+
+    const eventId = "40000000-0000-4000-8000-000000000001";
+    const requeue = session.requeueStealthLifecycleEvent({ event_id: eventId });
+    socket.emit({
+      jsonrpc: "2.0",
+      id: requestId(socket, 2),
+      result: {
+        outcome: "succeeded",
+        event_id: "40000000-0000-4000-8000-000000000009",
+        client_order_id: CLIENT_ORDER_ID,
+        delivery_status: "RETRY",
+        changed: true,
+      },
+    });
+    await expect(requeue).rejects.toBeInstanceOf(OperatorOutcomeUnknownError);
+    expect(records.protocolIssues).toEqual(
+      expect.arrayContaining([
+        "Runtime Resume response violated its protocol contract",
+        "Lifecycle requeue response violated its protocol contract",
+      ]),
+    );
+    session.stop();
+  });
+
+  it("never treats a sent Stage 5C timeout as safe to replay", async () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    const { callbacks } = callbackHarness();
+    const session = new OperatorSession({
+      url: "ws://operator.test/",
+      callbacks,
+      requestIdFactory: sequentialRequestIds(),
+      requestTimeoutMilliseconds: 100,
+      socketFactory: () => socket,
+    });
+    await bootstrapSession(session, socket);
+
+    const pending = session.resumeRuntime();
+    const expectation = expect(pending).rejects.toBeInstanceOf(
+      OperatorOutcomeUnknownError,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await expectation;
+    session.stop();
+  });
 });

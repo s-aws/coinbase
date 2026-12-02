@@ -329,7 +329,9 @@ Use the three console views as follows:
 - **Overview** shows the engine lifecycle and admission state, total and
   categorized in-flight work, lifecycle-delivery health, current market
   observations, active-strategy and position counts, and the recent bounded
-  operator log.
+  operator log. Its recovery card keeps global runtime Resume separate from
+  exact lifecycle-delivery requeue and requires an immutable review for either
+  command.
 - **Strategies** defaults to active strategy families. Select **All** to include
   settled families, or search by client order ID, parent client order ID,
   product, side, or status. Select a root or child to inspect quantities,
@@ -408,10 +410,30 @@ The **Backup and import** card has deliberately asymmetric gates:
   the entire document. A sent import with an unknown outcome is also not
   retryable until the strategy projection is inspected.
 
+The **Reviewed runtime recovery** card also has deliberately separate gates:
+
+- **Resume runtime** is available only from a **Live**, authoritative,
+  exactly-`PAUSED` projection with admission closed and no stop in progress.
+  Its immutable review freezes the engine/admission, in-flight, and lifecycle
+  evidence. Confirming Resume opens global execution admission; admission-open
+  hooks can originate exchange work immediately after the transition.
+- **Lifecycle requeue** is available only when the lifecycle worker and durable
+  storage are healthy and the bounded projection contains a quarantine. Each
+  row shows the exact durable `event_id`, owning logical `client_order_id`,
+  attempt count, quarantine time, and last error. Review targets that one event;
+  success resets its attempt budget, moves it to `RETRY`, and wakes its ordered
+  lane without opening trading admission. An idempotent no-change response
+  reports the event's current durable status.
+- Neither recovery command updates the browser projection optimistically.
+  Materially changed review evidence invalidates an unsubmitted review. Only a
+  proven pre-send failure permits deliberate resend of the same frozen review;
+  a sent, timed-out, disconnected, or otherwise indeterminate command must not
+  be replayed until fresh authoritative projections resolve it.
+
 Creation, originating interventions, and import require a **Live** WebSocket,
 `RUNNING` admission, and an immutable review. Cancel and maintenance use their
-narrower lifecycle gates described above. The console distinguishes these
-outcomes:
+narrower lifecycle gates described above; recovery uses its independent gates
+described above. The console distinguishes these outcomes:
 
 - **Submission confirmed** — a correlated success response was validated.
 - **Request not sent** — the socket rejected the request before accepting any
@@ -441,10 +463,11 @@ logical ownership. Market rows, navigation rows, logs, and execution evidence
 are deliberately bounded browser projections, not substitutes for durable
 audit history.
 
-The Stage 5B console still contains no runtime Resume, lifecycle-requeue,
-cleanup, pause, or shutdown controls. Filtering, searching, and selecting rows
-are browser-local and send no mutation. Use the legacy manager for those
-supported workflows until later console stages are implemented.
+The Stage 5C console still contains no destructive Clear All, runtime Pause, or
+runtime Shutdown controls. Filtering, searching, and selecting rows are
+browser-local and send no mutation. Destructive cleanup remains a separately
+reviewed Stage 5D decision; the legacy manager remains available for retained
+compatibility workflows until cutover.
 
 If the page does not reach **Live**, first verify the listener and built assets:
 
@@ -456,8 +479,8 @@ Then check the engine terminal for bootstrap or listener errors. For a custom
 host, port, HTTPS proxy, or TLS terminator, use the same reachable origin in
 the browser; never use a wildcard bind address such as `0.0.0.0` as the URL.
 
-For a mutation not covered by **Compose** or the reviewed **Strategies**
-interventions, open one of the local HTML files directly:
+For a retained compatibility workflow, open one of the local HTML files
+directly:
 
 - `ui_stealth_orders_manager.html` — create/manage stealth orders and display
   authoritative engine state. Its **Resume Engine** button is enabled only
