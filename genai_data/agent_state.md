@@ -2,6 +2,60 @@
 
 ## Status
 
+- Workflow stage: `PLANNING` for post-modular-monolith Stage 10, performance
+  baseline and evidence-driven optimization.
+- Active objective: finish the original consistency-and-speed objective by
+  establishing a reproducible component-level baseline, ranking measured
+  bottlenecks, and optimizing one reviewed bottleneck at a time without
+  weakening correctness, ordering, durability, backpressure, or recovery.
+- Approval boundary: on 2026-12-02 the operator explicitly approved durable
+  codification of the immediately proposed Stage 10 objective and continuation
+  into focused investigation. This authorizes documentation and read-only
+  evidence gathering only. It does not authorize runtime instrumentation,
+  source optimization, test/production database mutation, live exchange work,
+  Resume, placement, cancellation, process extraction, or deployment change.
+- Verified motivation: modular-monolith checklist items 1 through 9 are
+  complete, but their completion proves structural ownership and consistency,
+  not speed. No current accepted artifact records comparable before/after
+  component latency distributions, throughput, resource budgets, or
+  performance SLOs. Stage 9.4 explicitly requires measured contention,
+  backlog, resource, availability, trust-zone, scaling, or release-cadence
+  evidence before process extraction.
+- Investigation evidence: the repository already has exchange-free
+  cancellation-pipeline, cancellation-publication, and private-feed recovery
+  stress harnesses with whole-run wall/CPU/memory/resource bounds. Current
+  public-feed and private-feed health expose bounded queue/counter state;
+  lifecycle health exposes durable backlog age/count; however, queue wait
+  versus service time, lock wait/hold time, database transaction duration,
+  lifecycle delivery latency, REST read-admission delay, operator fanout cost,
+  and percentile distributions are not attributable today.
+- Candidate boundary, not conclusion: the broad ticker critical section, the
+  shared PostgreSQL cursor/transaction lock, lifecycle delivery, and serialized
+  REST read admission are measurement candidates. None is yet proven to be the
+  dominant end-to-end bottleneck, so speculative optimization is forbidden.
+- Current design authority: the `DRAFT`
+  `design_specs/PERFORMANCE_BASELINE_AND_OPTIMIZATION.md` records the Stage 10
+  objective, invariants, staged plan, acceptance criteria, and open decisions.
+  The draft authorizes no implementation.
+- Planning conclusion: start harness-first and leave production owners
+  untouched. Stage 10.2A should add one versioned JSON report contract plus
+  no-database public-ticker, keyed-dispatch, fake-REST-admission, and existing
+  operator-publication workloads. Stage 10.2B should separately extend the
+  isolated-test-database cancellation/recovery foundation for cursor,
+  lifecycle, durable-quiescence, and restart attribution. Fixed speed SLOs and
+  production metrics wait for reproducible baseline evidence.
+- Stage 10.0 closeout evidence: the objective, evidence inventory, attribution
+  gaps, staged approval boundaries, acceptance contract, and explicit
+  post-modularization checklist are durably recorded. The repository graph has
+  a dedicated `task:performance_optimization` route that resolves both its
+  exact ID and the `performance baseline` query to the draft design and current
+  implementation evidence. The complete local non-external gate passes 2,211
+  tests with 11 external tests deselected, and graph build/check passes with
+  zero findings or mismatches.
+- Next three actions: obtain explicit approval of the Stage 10.1 measurement
+  plan; after a separate explicit implementation approval, implement only
+  Stage 10.2A; then stop to review its evidence before Stage 10.2B.
+
 - Workflow stage: `COMPLETE` for the narrow terminal, externally created,
   base-sized market-order exact-reconciliation boundary. After approving the
   investigation and plan, the operator explicitly approved implementation,
@@ -1776,6 +1830,33 @@ and aggregate-continuity Stage 6.3C are complete and validated.
    missing supervision, liveness, deployment, and multi-process locking
    contracts. Delivered-row purge/deduplication remains separately deferred;
    any future split starts a new focused objective.
+
+## Post-Modularization Performance Checklist
+
+The modular-monolith boundary checklist is the prerequisite for this objective,
+not its performance completion evidence. Consistency invariants are hard gates;
+speed improvements cannot trade away ordering, idempotency, durability,
+backpressure, or recovery.
+
+1. `COMPLETE` - Stage 10.0: the objective, current observability and stress
+   inventory, critical paths, attribution gaps, staged approval boundaries,
+   acceptance contract, checklist, and dedicated repository-graph route are
+   codified and validated.
+2. `PLANNED` - Stage 10.1: review a reproducible measurement contract,
+   workload matrix, bounded report schema, instrumentation overhead budget,
+   blast radius, and explicit non-goals.
+3. `PENDING` - Stage 10.2A: after separate implementation approval, add the
+   harness-only report contract and no-database attributable workloads without
+   changing production owners.
+4. `PENDING` - Stage 10.2B: after separately approving isolated test-database
+   mutation, add cursor, lifecycle, durable-quiescence, and restart workloads.
+5. `PENDING` - Stage 10.3: capture the baseline, quantify variance, rank
+   measured bottlenecks, and propose SLOs plus the first optimization.
+6. `DEFERRED` - Stage 10.4: optimize one measured bottleneck per reviewed and
+   separately approved iteration, always comparing the identical workload.
+7. `DEFERRED` - Stage 10.5: promote stable regression limits and reopen process
+   extraction only if a measured Stage 9.4 trigger survives smaller in-process
+   remedies.
 
 ### Operator-Toolbox Safety Checklist
 
