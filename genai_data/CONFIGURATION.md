@@ -62,13 +62,24 @@ The complete safe deployment path is:
 ./scripts/deploy_runtime.sh
 ```
 
-It first runs `scripts/validate_release.sh`, invokes the guarded database
-bootstrap, forces `ENGINE_START_PAUSED=true`, starts the canonical `python -m
-main` entry point, and waits for correlated `v1.runtime.status` proof of stable
-`PAUSED` health with admission closed and zero in-flight work. Reconciliation
-has no runtime bypass. The launcher rejects an already responding engine and
-overlapping deployment launchers. It remains in the foreground; a
-service/container supervisor must own it for durable operation.
+It first runs `scripts/validate_release.sh`, then runs the fixed
+reference-host `scripts/run_performance_gate.sh` before any runtime-database
+bootstrap. That gate requires a clean commit, Python 3.14.8 and the exact
+recorded four-CPU Linux host class, exact workload/configuration contracts,
+passing correctness, zero exchange calls, zero net thread/file-descriptor
+growth, and the versioned p95 budgets in
+`scripts/performance_budgets.json`. It forces `COINBASE_TEST_DB_*` to
+`127.0.0.1:9876`, removes API and runtime-database variables from its child
+processes, runs each existing baseline once, and fails without retry. Its
+bounded latest reports and evaluation replace the prior files under ignored
+`.local/performance-evidence/gate/`. The deployment then invokes the guarded
+runtime-database bootstrap, forces `ENGINE_START_PAUSED=true`, starts the
+canonical `python -m main` entry point, and waits for correlated
+`v1.runtime.status` proof of stable `PAUSED` health with admission closed and
+zero in-flight work. Reconciliation has no runtime bypass. The launcher rejects
+an already responding engine and overlapping deployment launchers. It remains
+in the foreground; a service/container supervisor must own it for durable
+operation.
 
 `__dangerous_delete_all_tables__.py` is not an alternate migration command. It
 irreversibly drops the target's public tables before invoking the canonical
@@ -385,6 +396,10 @@ Do not introduce duplicate global settings when a per-order canonical field alre
 # Automated clean-worktree release gate
 ./scripts/validate_release.sh
 
+# Deployment-only exact reference-host performance gate. This uses only the
+# isolated test database and is already composed by deploy_runtime.sh.
+./scripts/run_performance_gate.sh
+
 # Database-only preparation after setting all COINBASE_DB_* values
 ./scripts/bootstrap_runtime_database.sh
 
@@ -435,5 +450,5 @@ COINBASE_DB_PASSWORD=postgres ./.venv/bin/python3.14 -m database.schema
 
 ---
 
-Last reconciled with checkout: 2026-11-29
+Last reconciled with checkout: 2026-12-03
 Dashboard listener and client endpoint reference updated: 2026-11-04

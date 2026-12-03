@@ -29,6 +29,7 @@ CONSOLE_HEALTHCHECK_SCRIPT = (
 FRONTEND_SCRIPT = PROJECT_ROOT / "scripts" / "operator_console.sh"
 NODE_BOOTSTRAP_SCRIPT = PROJECT_ROOT / "scripts" / "bootstrap_node_toolchain.sh"
 NODE_CHECKSUMS = PROJECT_ROOT / "scripts" / "node_toolchain_checksums.sha256"
+PERFORMANCE_GATE_SCRIPT = PROJECT_ROOT / "scripts" / "run_performance_gate.sh"
 OPERATOR_ACCESS_SCRIPT = (
     PROJECT_ROOT / "scripts" / "configure_operator_access.sh"
 )
@@ -66,6 +67,7 @@ def test_deployment_scripts_have_valid_entrypoint_help_and_syntax():
         BOOTSTRAP_SCRIPT,
         FRONTEND_SCRIPT,
         NODE_BOOTSTRAP_SCRIPT,
+        PERFORMANCE_GATE_SCRIPT,
         OPERATOR_ACCESS_SCRIPT,
     ):
         syntax = subprocess.run(
@@ -122,6 +124,7 @@ def test_release_validation_uses_canonical_non_external_gate():
     assert "git status --porcelain=v1 --untracked-files=all" in source
     assert "git push" not in source
     assert "external/" not in source
+    assert "run_performance_gate.sh" not in source
 
 
 def test_runtime_deployment_reuses_canonical_paths_and_stays_foreground():
@@ -129,6 +132,7 @@ def test_runtime_deployment_reuses_canonical_paths_and_stays_foreground():
 
     assert 'cd "${project_root}"' in source
     assert '"${project_root}/scripts/validate_release.sh"' in source
+    assert '"${project_root}/scripts/run_performance_gate.sh"' in source
     assert '"${project_root}/scripts/operator_console.sh" verify' in source
     assert '"${project_root}/scripts/bootstrap_runtime_database.sh"' in source
     assert '"${python_bin}" -m main &' in source
@@ -148,6 +152,23 @@ def test_runtime_deployment_reuses_canonical_paths_and_stays_foreground():
     assert "git push" not in source
     assert "nohup" not in source
     assert "--confirm-target" not in source
+
+    release_position = source.index(
+        '"${project_root}/scripts/validate_release.sh"'
+    )
+    performance_position = source.index(
+        '"${project_root}/scripts/run_performance_gate.sh"'
+    )
+    bootstrap_position = source.index(
+        '"${project_root}/scripts/bootstrap_runtime_database.sh"'
+    )
+    runtime_position = source.index('"${python_bin}" -m main &')
+    assert (
+        release_position
+        < performance_position
+        < bootstrap_position
+        < runtime_position
+    )
 
     bootstrap_source = BOOTSTRAP_SCRIPT.read_text(encoding="utf-8")
     assert 'cd "${project_root}"' in bootstrap_source

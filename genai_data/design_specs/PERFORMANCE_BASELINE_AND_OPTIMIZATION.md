@@ -496,6 +496,58 @@ SLO, a user-visible impact estimate, or a process-split trigger.
   be met cleanly inside the process. A process split remains a new objective,
   not an automatic Stage 10 result.
 
+#### Stage 10.5A promotion evidence
+
+Completed on 2026-12-03 under the separately approved evidence-only boundary.
+Three clean paired sessions used the same Python 3.14.8, four-CPU x86_64 Linux
+reference host, exact configurations, exact workload parameters, and five
+repetitions per report. Every `performance-baseline/v1` report passed all
+workload correctness assertions with zero exchange calls and zero maximum net
+thread/file-descriptor growth. The six report SHA-256 values and their exact
+commits/timestamps are versioned in `scripts/performance_budgets.json`; the
+paired report hashes are:
+
+| Session | No-database | Isolated database |
+|---|---|---|
+| 1 | `8d9fd885119f40d6368e37347d3879f589b45461e3f45fc7037bbf0ea867ac1a` | `80948ebb0459058a07e73282dc28dd134112b04bb3c09dad96ff8763aadbfd60` |
+| 2 | `e234e3dc9b353cb92d5db1ce40bd3971c8e11202946d9d166f5a55a478e0ede8` | `b557ce6fe97f3a0a1c875ddc003d96c068e5f2ae4f06c042bc78acbe594f1a6c` |
+| 3 | `7397c95fc303b9549bb75317a101c327ab4e5144f2fd8cde65b3bd21f5e6a845` | `ac95d4467de40a581de52d572e8c7cc70e528488a9e6c2e2bf7034de7c2119da` |
+
+The promoted exact-workload p95 ceilings are 2 ms public queued ticker; 75/300
+ms independent/same-key dispatch; 4/5 ms concurrent/rate-limited REST
+admission; 25 ms operator publication; 15/2 ms shared-cursor end-to-end/hold;
+100 ms lifecycle backlog delivery; 100 ms idle append-to-claim; 150/6 ms
+private batch/amortized order; and 150/2,000 ms restart snapshot/full recovery.
+The rate-limited REST ceiling was raised from the provisional 4 ms to 5 ms
+because the clean evidence maximum was 3.406 ms; silently accepting the tighter
+number would turn normal host variance into a flaky deployment gate.
+
+#### Stage 10.5B recurring gate
+
+The separately approved implementation adds one versioned budget/evidence
+manifest, one data-driven evaluator, and one shell owner around the existing
+baseline launchers. `scripts/run_performance_gate.sh` requires a clean current
+commit, forces the isolated loopback database at port `9876`, removes Coinbase
+credentials and runtime-database settings from its children, runs each baseline
+once, and evaluates exact host, configuration, workload, correctness, exchange,
+resource, and timing contracts without automatic retry. Only one latest report
+pair and evaluation are retained under ignored
+`.local/performance-evidence/gate/`.
+
+The recurring owner is stopped-runtime deployment preflight. The gate is not
+part of ordinary pytest or `scripts/validate_release.sh`; foreground deployment
+runs it after clean release validation and before production-database bootstrap
+or `python -m main`. A host mismatch fails rather than silently widening a
+budget. These ceilings remain exact reference-host benchmark budgets, not
+production SLIs, operator-health telemetry, or a portable service SLO.
+
+The architecture reassessment still supports one modular-monolith process.
+The only attributable bottleneck selected for optimization was solved with the
+smaller in-process post-commit wake hint, and all promoted workloads remain
+inside their ceilings. There is no measured Stage 9.4 trigger that justifies
+the replay, supervision, availability, security, and deployment complexity of
+a process split.
+
 ## Acceptance Criteria
 
 Stage 10 is complete only when:
@@ -551,6 +603,9 @@ poll wait as one attributable, reviewable optimization candidate. The first
 separately approved Stage 10.4 iteration then composed a best-effort post-commit
 wake hint into the existing producer and dispatcher path and reduced the exact
 idle append-to-claim p95 from 1,010.755 ms to 1.380 ms without changing the
-durable poll or correctness contracts. Additional optimization, production
-instrumentation, recurring regression limits, deployment, and Stage 10.5
-remain separately reviewed work.
+durable poll or correctness contracts. Stage 10.5A then established three
+clean, paired, exact-contract evidence sessions, and the separately approved
+Stage 10.5B implementation promoted those results into one deploy-only
+reference-host gate over the unchanged baseline runners. Additional
+optimization, production instrumentation, production SLOs, live exchange
+work, and process extraction remain separately reviewed work.

@@ -24,11 +24,11 @@ Run the complete non-external suite sequentially. Tests frequently monkeypatch
 process globals and several tests touch shared files or the test database. This
 repository does not provide a parallel test runner.
 
-## Current Inventory (2026-12-02)
+## Current Inventory (2026-12-03)
 
 - `tests/unit/`: 46 test files
 - `tests/integration/`: 7 test files
-- `tests/regression/`: 89 test files
+- `tests/regression/`: 90 test files
 - `tests/e2e/`: 2 test files
 - `tests/external/`: 1 test file
 - `tests/` root: 2 test files
@@ -212,6 +212,31 @@ refusal, never constructs an exchange client, and removes only workload-owned
 UUID rows. These commands are evidence harnesses, not substitutes for the
 complete suite and not host-independent speed gates.
 
+### Deployment-only performance regression gate
+
+```bash
+./scripts/run_performance_gate.sh
+```
+
+This is the recurring timing owner, but only during stopped-runtime deployment
+preflight. It is intentionally absent from ordinary pytest and
+`scripts/validate_release.sh`. The wrapper requires a clean current commit,
+forces the isolated test database to loopback port `9876`, unsets Coinbase
+credentials and runtime-database variables in its child environment, and runs
+the existing no-database and database baseline launchers exactly once each. It
+then invokes one evaluator over both `performance-baseline/v1` reports.
+
+`scripts/performance_budgets.json` pins the Python 3.14.8 four-CPU reference
+host, exact baseline configurations and workload parameters, three paired
+clean evidence sessions, zero exchange calls, zero per-repetition thread/file-
+descriptor growth, and fixed p95 ceilings. The ceilings are benchmark
+regression budgets for these exact workloads, not production SLOs. Host drift,
+contract drift, correctness failure, resource growth, or a timing breach fails
+the attempt without automatic retry. Only the fixed files
+`latest-no-database.json`, `latest-database.json`, and
+`latest-evaluation.json` are retained under ignored
+`.local/performance-evidence/gate/`.
+
 ### Focused runs
 
 Do not run a single test file, a name-filtered selection, or a single test case
@@ -243,7 +268,9 @@ export COINBASE_ENABLE_WEBSOCKET_EXTERNAL="true"
 
 `scripts/validate_release.sh` is the automated clean-worktree wrapper around
 the canonical locked frontend validation/build, complete Python suite, graph
-check, and final Git/diff checks. It performs no live deployment.
+check, and final Git/diff checks. It performs no live deployment and does not
+run the host-sensitive performance gate. `scripts/deploy_runtime.sh` invokes
+that gate after release validation and before production-database bootstrap.
 The canonical frontend gate also runs strict TypeScript and ESLint checks plus
 the complete Vitest suite. Stage 3 client tests freeze bootstrap notification
 gating, response correlation, visible malformed/unknown variants, reconnect
@@ -264,8 +291,9 @@ reviews, blank-field rejection, exact not-sent resend, no unknown-outcome replay
 version-2 and legacy backup parsing, Hotpoint-loss warnings, file-size and
 document-shape rejection, non-atomic per-entry partial evidence, asymmetric
 export/import gates, and rendered maintenance/backup interactions.
-`tests/regression/test_deployment_automation.py` pins the frontend entrypoint,
-excluded destructive/resume/push behavior, and stable `PAUSED` health contract;
+`tests/regression/test_deployment_automation.py` pins the frontend and
+performance-gate entrypoints, pre-bootstrap ordering, excluded destructive/
+resume/push behavior, and stable `PAUSED` health contract;
 `tests/regression/test_operator_static_assets.py` pins production-build and
 same-listener HTTP delivery behavior.
 
@@ -367,4 +395,4 @@ For shared Coinbase REST read-admission changes, also prove that:
 
 ---
 
-Last reconciled with checkout: 2026-12-01
+Last reconciled with checkout: 2026-12-03

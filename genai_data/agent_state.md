@@ -2,6 +2,32 @@
 
 ## Status
 
+- Workflow stage: `IMPLEMENTING` for the explicitly approved Stage 10.5B
+  reference-host performance regression gate. The operator approved this
+  boundary on 2026-12-03 after three clean, configuration-identical evidence
+  sessions passed the provisional budgets.
+- Active objective: add one versioned, data-driven evaluator over the existing
+  no-database and isolated-database `performance-baseline/v1` reports, retain
+  one bounded latest evidence set under ignored `.local/` state, and invoke
+  that gate only from stopped-runtime deployment preflight.
+- Approved implementation scope: a reviewed budget/evidence manifest; one
+  evaluator and one shell entry point that run each existing baseline exactly
+  once; clean-HEAD, reference-host, exact configuration/workload, isolated-
+  database, correctness, zero-exchange, zero thread/file-descriptor growth,
+  and fixed p95 budget validation; deployment-preflight composition;
+  regression coverage; living documentation and repository-graph
+  reconciliation; complete local validation; and task commits.
+- Approved failure contract: host or workload-contract drift and any budget or
+  correctness breach fail closed without automatic retry. Ordinary pytest and
+  `scripts/validate_release.sh` remain free of timing gates. The deployment
+  script must run the performance gate before production database bootstrap or
+  runtime launch.
+- Explicit non-goals: no production instrumentation, production-database
+  mutation, Coinbase access, runtime deployment/restart, schema, JSON-RPC/UI,
+  trading behavior, polling interval, process extraction, adaptive budget,
+  automatic retry, `products.json`, Git-push, or unrelated optimization
+  change.
+
 - Workflow stage: `COMPLETE` for the explicitly approved first Stage 10.4
   lifecycle wake-hint iteration. Stage 10.5 is not activated.
 - Completed objective: the canonical persistence adapter now notifies the

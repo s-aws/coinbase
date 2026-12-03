@@ -1,0 +1,275 @@
+{
+  "evidence": [
+    {
+      "generated_at": "2026-12-02T17:34:00.155159+00:00",
+      "git_commit": "a730a4da31e5dbca5ab95d6ce2cb1e15d3f224e2",
+      "report": "no_database",
+      "session": "2026-12-02-session1",
+      "sha256": "8d9fd885119f40d6368e37347d3879f589b45461e3f45fc7037bbf0ea867ac1a"
+    },
+    {
+      "generated_at": "2026-12-02T18:21:03.233867+00:00",
+      "git_commit": "3a570745fa7c7d22fc8b8d242b50b516b05aea28",
+      "report": "database",
+      "session": "2026-12-02-session1",
+      "sha256": "80948ebb0459058a07e73282dc28dd134112b04bb3c09dad96ff8763aadbfd60"
+    },
+    {
+      "generated_at": "2026-12-03T05:38:39.746070+00:00",
+      "git_commit": "0eda21c95e3a4c86e329aced7cb824738233070d",
+      "report": "no_database",
+      "session": "2026-12-03-session2",
+      "sha256": "e234e3dc9b353cb92d5db1ce40bd3971c8e11202946d9d166f5a55a478e0ede8"
+    },
+    {
+      "generated_at": "2026-12-03T05:38:55.896897+00:00",
+      "git_commit": "0eda21c95e3a4c86e329aced7cb824738233070d",
+      "report": "database",
+      "session": "2026-12-03-session2",
+      "sha256": "b557ce6fe97f3a0a1c875ddc003d96c068e5f2ae4f06c042bc78acbe594f1a6c"
+    },
+    {
+      "generated_at": "2026-12-03T05:39:21.314648+00:00",
+      "git_commit": "0eda21c95e3a4c86e329aced7cb824738233070d",
+      "report": "no_database",
+      "session": "2026-12-03-session3",
+      "sha256": "7397c95fc303b9549bb75317a101c327ab4e5144f2fd8cde65b3bd21f5e6a845"
+    },
+    {
+      "generated_at": "2026-12-03T05:39:37.315782+00:00",
+      "git_commit": "0eda21c95e3a4c86e329aced7cb824738233070d",
+      "report": "database",
+      "session": "2026-12-03-session3",
+      "sha256": "ac95d4467de40a581de52d572e8c7cc70e528488a9e6c2e2bf7034de7c2119da"
+    }
+  ],
+  "minimum_repetitions": 5,
+  "profile": "baseline",
+  "reference_environment": {
+    "equals": {
+      "cpu_count": 4,
+      "cpu_model": "AMD Ryzen Threadripper PRO 9985WX 64-Cores",
+      "machine": "x86_64",
+      "python_implementation": "CPython",
+      "python_version": "3.14.8"
+    },
+    "prefixes": {
+      "platform": "Linux-6.12.0-"
+    }
+  },
+  "repetition_measurements_exact": {
+    "exchange_calls": 0
+  },
+  "report_contracts": {
+    "database": {
+      "configuration": {
+        "cursor_hold_ms": 0.5,
+        "cursor_workers": 8,
+        "database_host": "127.0.0.1",
+        "database_port": 9876,
+        "exchange_access": "disabled",
+        "lifecycle_batch_size": 8,
+        "lifecycle_events": 32,
+        "private_batches": 4,
+        "private_orders_per_batch": 25,
+        "private_warmup_orders": 8,
+        "profile": "baseline",
+        "recovery_cycles": 20,
+        "recovery_orders": 25,
+        "recovery_orders_per_envelope": 10,
+        "repetitions": 5,
+        "settle_timeout_seconds": 30.0
+      },
+      "workloads": {
+        "private_event_durable_quiescence": {
+          "parameters": {
+            "batches": 4,
+            "orders_per_batch": 25,
+            "warmup_orders": 8
+          },
+          "timing_budgets": {
+            "batch_event_to_durable_quiescence": {
+              "maximum": 150.0,
+              "statistic": "p95",
+              "unit": "ms"
+            },
+            "per_order_amortized_durable_quiescence": {
+              "maximum": 6.0,
+              "statistic": "p95",
+              "unit": "ms"
+            }
+          }
+        },
+        "restart_recovery": {
+          "parameters": {
+            "orders_per_envelope": 10,
+            "reconnect_cycles": 20,
+            "restart_orders": 25,
+            "warmup_trials": 1
+          },
+          "timing_budgets": {
+            "end_to_end": {
+              "maximum": 2000.0,
+              "statistic": "p95",
+              "unit": "ms"
+            },
+            "restart_recovery": {
+              "maximum": 150.0,
+              "statistic": "p95",
+              "unit": "ms"
+            }
+          }
+        },
+        "shared_cursor_contention": {
+          "parameters": {
+            "database_hold_ms": 0.5,
+            "workers": 8
+          },
+          "timing_budgets": {
+            "end_to_end": {
+              "maximum": 15.0,
+              "statistic": "p95",
+              "unit": "ms"
+            },
+            "transaction_hold": {
+              "maximum": 2.0,
+              "statistic": "p95",
+              "unit": "ms"
+            }
+          }
+        },
+        "stealth_lifecycle_delivery": {
+          "parameters": {
+            "dispatcher_batch_size": 8,
+            "events": 32,
+            "warmup_events": 1
+          },
+          "timing_budgets": {
+            "creation_to_delivery": {
+              "maximum": 100.0,
+              "statistic": "p95",
+              "unit": "ms"
+            }
+          }
+        },
+        "stealth_lifecycle_idle_poll": {
+          "parameters": {
+            "dispatcher_batch_size": 8,
+            "dispatcher_poll_seconds": 1.0,
+            "events": 1,
+            "post_commit_wake_hint": true,
+            "prestart_warmup_events": 1
+          },
+          "timing_budgets": {
+            "append_to_claim": {
+              "maximum": 100.0,
+              "statistic": "p95",
+              "unit": "ms"
+            }
+          }
+        }
+      }
+    },
+    "no_database": {
+      "configuration": {
+        "dispatcher_requests": 200,
+        "dispatcher_service_ms": 1.0,
+        "dispatcher_workers": 4,
+        "operator_batches": 4,
+        "operator_orders_per_batch": 100,
+        "operator_publish_interval_ms": 1.0,
+        "profile": "baseline",
+        "repetitions": 5,
+        "rest_concurrent_reads": 8,
+        "rest_cooldown_ms": 3.0,
+        "rest_serial_reads": 10,
+        "rest_service_ms": 0.25,
+        "rest_spacing_ms": 2.0,
+        "settle_timeout_seconds": 5.0,
+        "ticker_events": 200,
+        "ticker_sink_delay_ms": 0.0,
+        "warmup_items": 25
+      },
+      "workloads": {
+        "keyed_dispatch": {
+          "parameters": {
+            "fake_service_ms": 1.0,
+            "requests_per_case": 200,
+            "warmup_requests_per_case": 25,
+            "worker_count": 4
+          },
+          "timing_budgets": {
+            "independent_keys.end_to_end": {
+              "maximum": 75.0,
+              "statistic": "p95",
+              "unit": "ms"
+            },
+            "same_key.end_to_end": {
+              "maximum": 300.0,
+              "statistic": "p95",
+              "unit": "ms"
+            }
+          }
+        },
+        "operator_publication": {
+          "parameters": {
+            "measured_batches": 4,
+            "orders_per_batch": 100,
+            "state_publish_interval_ms": 1.0,
+            "warmup_batches": 10,
+            "warmup_orders": 1000
+          },
+          "timing_budgets": {
+            "end_to_end": {
+              "maximum": 25.0,
+              "statistic": "p95",
+              "unit": "ms"
+            }
+          }
+        },
+        "public_ticker": {
+          "parameters": {
+            "events_per_lane": 200,
+            "fake_sink_delay_ms": 0.0,
+            "warmup_events_per_lane": 25
+          },
+          "timing_budgets": {
+            "queued.end_to_end": {
+              "maximum": 2.0,
+              "statistic": "p95",
+              "unit": "ms"
+            }
+          }
+        },
+        "rest_read_admission": {
+          "parameters": {
+            "concurrent_reads": 8,
+            "cooldown_ms": 3.0,
+            "fake_service_ms": 0.25,
+            "missing_budget_spacing_ms": 2.0,
+            "serial_missing_budget_reads": 10,
+            "warmup_reads": 25
+          },
+          "timing_budgets": {
+            "concurrent.end_to_end": {
+              "maximum": 4.0,
+              "statistic": "p95",
+              "unit": "ms"
+            },
+            "rate_limited.end_to_end": {
+              "maximum": 5.0,
+              "statistic": "p95",
+              "unit": "ms"
+            }
+          }
+        }
+      }
+    }
+  },
+  "report_schema": "performance-baseline/v1",
+  "resource_exact": {
+    "fd_growth": 0,
+    "thread_growth": 0
+  },
+  "schema": "performance-budgets/v1"
+}

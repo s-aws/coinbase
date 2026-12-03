@@ -116,8 +116,14 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
   `scripts/run_performance_database_baseline.sh` - exchange-free Stage 10
   evidence entry points for the no-database and isolated-test-database
   attributable workloads. Their baseline profiles require at least five
-  repetitions and produce `performance-baseline/v1`; neither is an SLO or a
-  recurring speed gate.
+  repetitions and produce `performance-baseline/v1`; neither standalone
+  launcher is an SLO or an ordinary recurring test gate.
+- `scripts/run_performance_gate.sh` - deploy-only clean-commit reference-host
+  gate that runs both existing baseline launchers once, evaluates the exact
+  versioned correctness/resource/p95 contracts in
+  `scripts/performance_budgets.json`, and retains one bounded latest evidence
+  set under ignored `.local/` state. It is absent from ordinary pytest and
+  release validation and runs before runtime-database bootstrap.
 - `scripts/bootstrap_node_toolchain.sh` - setup-owned, checksum-pinned Linux
   Node/npm provisioning into the ignored project-local toolchain, with a
   verified user-owned `libatomic` fallback for minimal Rocky hosts.
@@ -126,8 +132,9 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
   generation, frontend validation/build, and production-asset verification
   used by setup, release, and deployment.
 - `scripts/deploy_runtime.sh` - foreground deployment owner that validates the
-  release, bootstraps a fresh trading database, launches `main` paused, and
-  proves dashboard health before waiting on the engine.
+  release, runs the exact reference-host performance gate, bootstraps a fresh
+  trading database, launches `main` paused, and proves dashboard health before
+  waiting on the engine.
 - `scripts/bootstrap_runtime_database.sh` - guarded operator entry point for
   read-only runtime identity/fresh-state validation and database-only schema
   deployment before `main.py`; market telemetry may remain.

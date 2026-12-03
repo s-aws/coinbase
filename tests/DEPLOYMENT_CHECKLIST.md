@@ -1,6 +1,6 @@
 # Change and Deployment Checklist
 
-Reconciled on 2026-12-01. Automation covers deterministic checks and the
+Reconciled on 2026-12-03. Automation covers deterministic checks and the
 non-destructive launch path. It does not grant deployment authority, perform
 code review, reset data, resume trading, or prove live Coinbase behavior.
 
@@ -74,6 +74,13 @@ Bootstrap also removes legacy canonical cascade constraints from lifecycle
 history and eligible snapshots so ordinary guarded cleanup retains delivered
 audit projections. Secondary reveal history remains best effort and cascading.
 
+Supported deployment must run on the exact reference-host class recorded in
+`scripts/performance_budgets.json`: Python 3.14.8, x86_64 Linux with the
+recorded kernel prefix, four visible CPUs, and the recorded CPU model. A host
+mismatch fails the performance preflight; there is no automatic retry or
+portable budget fallback. The isolated test PostgreSQL instance must be
+available on loopback port `9876` for this preflight.
+
 Reconciliation has no runtime bypass. Deployment always sets
 `ENGINE_START_PAUSED=true`. Setup must have generated
 `.local/operator-access.env` through `scripts/configure_operator_access.sh`.
@@ -99,25 +106,30 @@ The launcher:
    Tailscale Serve-to-loopback route, rejects Funnel, and creates an ephemeral
    status-only health credential;
 3. runs `scripts/validate_release.sh`;
-4. verifies the existing production console build again through the canonical
+4. runs `scripts/run_performance_gate.sh`, which removes API/runtime-database
+   variables from its children, runs each exact exchange-free baseline once
+   against the isolated test-database contract, retains one bounded latest
+   evidence set, and fails without retry on host, workload, correctness,
+   resource, or fixed p95 budget drift;
+5. verifies the existing production console build again through the canonical
    frontend entry point, without resolving a second dependency graph;
-5. runs `scripts/bootstrap_runtime_database.sh`, which requires every
+6. runs `scripts/bootstrap_runtime_database.sh`, which requires every
    `COINBASE_DB_*` value, verifies connected database/user identity, enforces
    fresh trading state, applies `database.schema`, and verifies all required
    tables;
-6. starts the single canonical runtime entry point, `python -m main`, with
+7. starts the single canonical runtime entry point, `python -m main`, with
    startup admission paused;
-7. requires unresolved stealth placement attempts to reconcile against fully
+8. requires unresolved stealth placement attempts to reconcile against fully
    paginated Coinbase order history before stealth hydration; incomplete or
    contradictory evidence fails startup closed;
-8. polls credentialed `v1.runtime.status` until it proves `PAUSED`, admission
+9. polls credentialed `v1.runtime.status` until it proves `PAUSED`, admission
    closed, no stop in
    progress, no pending startup-pause transition, zero in-flight work, the
    lifecycle delivery worker running with available storage, and zero
    quarantined lifecycle rows; and
-9. requires `/healthz` on the same operator listener to prove the expected
+10. requires `/healthz` on the same operator listener to prove the expected
    production manifest digest and asset count; and
-10. remains attached to the engine process and forwards launcher termination to
+11. remains attached to the engine process and forwards launcher termination to
    the engine's graceful signal path.
 
 The default local health endpoints are `ws://127.0.0.1:8765` and

@@ -250,13 +250,19 @@ fails startup closed; the runtime never blindly resubmits a prepared attempt.
 worktree, installs from the npm lockfile, checks generated protocol types,
 lints, typechecks, unit-tests and builds the console, runs the complete local
 non-external suite, checks the repository graph and final diff, and proves the
-worktree stayed clean. The deployment verifies the production asset manifest,
-then performs the guarded database bootstrap, forces paused startup, launches
-the canonical `python -m main` path, and verifies both correlated
-`v1.runtime.status` health and the built console's HTTP health before
-remaining attached to the engine. Run the launcher under a foreground process
-supervisor for durability. It never resets data, resumes trading, places orders,
-pushes Git state, or daemonizes itself.
+worktree stayed clean. It then runs the exchange-free reference-host
+performance gate once. Deployment fails on a host/runtime mismatch, workload
+or configuration drift, correctness/resource failure, or fixed p95 budget
+breach; there is no automatic retry. The gate forces the isolated loopback
+test database at port `9876`, removes API credentials from its child processes,
+and retains only the latest report pair plus evaluation under
+`.local/performance-evidence/gate/`. After that gate, deployment verifies the
+production asset manifest, performs the guarded runtime-database bootstrap,
+forces paused startup, launches the canonical `python -m main` path, and
+verifies both correlated `v1.runtime.status` health and the built console's
+HTTP health before remaining attached to the engine. Run the launcher under a
+foreground process supervisor for durability. It never resets data, resumes
+trading, places orders, pushes Git state, or daemonizes itself.
 
 Deployment requires the setup-generated `.local/operator-access.env`, verifies
 the retained Tailscale Serve route and forbidden-Funnel invariant, and exports
@@ -606,6 +612,18 @@ isolated test endpoint.
 External Coinbase tests are credential-gated and opt-in; they are not part of
 the default validation command.
 
+The recurring performance gate is deliberately deployment-only:
+
+```bash
+./scripts/run_performance_gate.sh
+```
+
+It requires a clean current commit and the recorded four-CPU Python 3.14.8
+reference host, runs both exact five-repetition baselines once without
+Coinbase access, and fails without retry. It is not part of ordinary pytest or
+`validate_release.sh`; the supported deployment launcher invokes it after
+release validation and before any runtime-database bootstrap or engine start.
+
 Use the Linux [deployment checklist](tests/DEPLOYMENT_CHECKLIST.md) for the
 complete pre-start ordering. Deployment and live/external validation remain
 separate operator-authorized actions.
@@ -664,6 +682,9 @@ and verifies terminal cleanup without retained per-order state.
 | `database/execution_persistence.py` | Concrete adapter from execution persistence ports to canonical database helpers |
 | `database/schema.py` | Canonical ordered additive schema, fresh-state, and required-table verification |
 | `scripts/validate_release.sh` | Clean-worktree full-suite, graph, and diff release gate |
+| `scripts/performance_budgets.json` | Versioned reference-host workload, evidence, resource, and fixed p95 contracts |
+| `scripts/performance_gate.py` | Single data-driven evaluator for the two `performance-baseline/v1` reports |
+| `scripts/run_performance_gate.sh` | Clean-checkout, exchange-free deployment performance gate with bounded latest evidence |
 | `scripts/bootstrap_node_toolchain.sh` | Checksum-pinned, user-owned Linux Node/npm bootstrap used by `setup.sh` |
 | `scripts/operator_console.sh` | Canonical pinned npm bootstrap, frontend validation/build, project-local toolchain discovery, and production-asset verification |
 | `scripts/bootstrap_runtime_database.sh` | Guarded runtime identity/fresh-state check and schema deployment entry point |

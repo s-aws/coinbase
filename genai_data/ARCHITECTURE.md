@@ -1,6 +1,6 @@
 # System Architecture
 
-Reconciled with the `prod` checkout on 2026-12-01. Current source and tests
+Reconciled with the `prod` checkout on 2026-12-03. Current source and tests
 remain the evidence for runtime behavior.
 
 ## Overview
@@ -133,10 +133,13 @@ durable projection, retry, quarantine, and exact-requeue owner for those rows.
 - `scripts/bootstrap_runtime_database.sh` is the database-only deployment
   boundary: mandatory explicit variables, read-only database/user/fresh-state
   validation, bootstrap, and required-table verification.
-- `scripts/deploy_runtime.sh` composes the clean release gate, database
-  bootstrap, canonical paused runtime, operator WebSocket health proof, and
-  built-console health proof while remaining foreground-owned for an external
-  supervisor.
+- `scripts/deploy_runtime.sh` composes the clean release gate, exact
+  reference-host performance gate, database bootstrap, canonical paused
+  runtime, operator WebSocket health proof, and built-console health proof
+  while remaining foreground-owned for an external supervisor. The
+  performance step runs the two existing exchange-free baselines once against
+  fixed versioned budgets and isolated port-9876 state before the runtime
+  database is touched.
 - `scripts/operator_console.sh` is the one pinned frontend bootstrap,
   validation/build, and production-asset verification path reused by setup,
   release validation, and deployment.
@@ -942,8 +945,10 @@ in dependency order, `verify_database_schema()` checks the required set,
 `verify_fresh_runtime_database()` rejects unknown public tables or existing
 trading rows, and `REQUIRED_TABLES` exposes canonical names. Fresh deployment
 enters through foreground `scripts/deploy_runtime.sh`: clean release validation,
-database-only bootstrap, canonical paused `main` launch, and live dashboard
-health proof. `scripts/bootstrap_runtime_database.sh` remains the database-only
+the clean-commit reference-host performance gate, database-only bootstrap,
+canonical paused `main` launch, and live dashboard health proof. The timing
+gate uses only the isolated test database and executes before runtime-database
+bootstrap. `scripts/bootstrap_runtime_database.sh` remains the database-only
 entry point. The destructive reset uses the same initialization and required
 table verification after dropping public tables, but is never called by
 deployment automation. Direct reset-script execution then preserves its
@@ -1119,6 +1124,10 @@ if serialized cursor contention is the first demonstrated problem. Stage 10.4
 confirmed that the measured idle-delivery delay was removable with one shared
 in-process post-commit wake hint while retaining the durable outbox poll; this
 strengthens the no-split decision rather than creating an extraction trigger.
+Stage 10.5 promotes the stable exact-workload measurements into a deploy-only
+reference-host regression gate. That gate protects the current in-process
+budgets but remains harness-owned and adds no production telemetry, SLI, or
+process-extraction trigger.
 
 Public market data is not process-ready despite its component boundary: its
 ordered ticker worker synchronously calls strategy, continuity, anchor,

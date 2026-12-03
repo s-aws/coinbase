@@ -1,6 +1,6 @@
 # Modules Reference
 
-Reconciled with the `prod` checkout on 2026-12-01. Current source and tests
+Reconciled with the `prod` checkout on 2026-12-03. Current source and tests
 remain the evidence for runtime behavior.
 
 This file maps current code ownership by module.
@@ -16,6 +16,9 @@ Use it to find the single canonical behavior path before editing.
 - Parent/child and stealth DB definitions/persistence: `database/order.py`
 - Automated release/runtime deployment entry points:
   `scripts/validate_release.sh`, `scripts/deploy_runtime.sh`
+- Reference-host performance budget/evaluator/deployment gate:
+  `scripts/performance_budgets.json`, `scripts/performance_gate.py`,
+  `scripts/run_performance_gate.sh`
 - Operator-console bootstrap, validation/build, and asset verification:
   `scripts/operator_console.sh`
 - Guarded database-only deployment entry point:
@@ -94,9 +97,9 @@ Bootstraps:
 
 It deliberately does not create or migrate the full database schema. Normal
 deployment enters through `scripts/deploy_runtime.sh`, which validates the
-release, bootstraps a fresh trading database, launches this module paused, and
-verifies both operator WebSocket and built-console health while remaining
-attached to the process.
+release, runs the fixed reference-host performance gate, bootstraps a fresh
+trading database, launches this module paused, and verifies both operator
+WebSocket and built-console health while remaining attached to the process.
 
 ### `order.py`
 Retained Python compatibility adapter for declarative spans and the legacy
@@ -665,6 +668,21 @@ operator-console validation/build, complete local non-external Python suite,
 graph check, and final Git/diff checks without contacting Coinbase or the
 runtime database.
 
+### `scripts/performance_budgets.json` and `scripts/performance_gate.py`
+The versioned manifest owns the exact reference-host identity, three paired
+promotion-evidence sessions, report/configuration/workload contracts, hard
+offline/resource assertions, and fixed p95 budgets. The single data-driven
+evaluator requires both existing `performance-baseline/v1` reports to match the
+clean current commit and every manifest contract. It emits one bounded
+`performance-gate/v1` decision and never retries a failed metric.
+
+### `scripts/run_performance_gate.sh`
+Deployment-only performance entry point. Requires a clean worktree, runs each
+existing baseline launcher once, forces the isolated loopback database at port
+`9876`, removes Coinbase and runtime-database variables from the child
+environment, invokes the single evaluator, and retains only the three fixed
+latest artifacts under `.local/performance-evidence/gate/`.
+
 ### `scripts/operator_console.sh`
 Single frontend lifecycle entry point. `preflight` enforces exact Node/npm
 versions; `bootstrap` installs the committed lockfile with ignored package
@@ -677,10 +695,11 @@ sequences.
 
 ### `scripts/deploy_runtime.sh`
 Foreground runtime deployment owner. Rejects disabled reconciliation and an
-existing dashboard, runs release validation, repeats production-asset
-verification, and performs database bootstrap. It forces paused startup through
-`python -m main`, verifies stable `PAUSED` admin status and built-console HTTP
-health, then waits on the engine for an external supervisor.
+existing dashboard, runs release validation, runs the reference-host
+performance gate, repeats production-asset verification, and only then performs
+runtime-database bootstrap. It forces paused startup through `python -m main`,
+verifies stable `PAUSED` admin status and built-console HTTP health, then waits
+on the engine for an external supervisor.
 
 ### `scripts/bootstrap_runtime_database.sh`
 Operator-facing runtime schema deployment entry point. Requires explicit

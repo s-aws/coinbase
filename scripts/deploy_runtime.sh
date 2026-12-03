@@ -11,10 +11,11 @@ usage() {
 Usage:
   ./scripts/deploy_runtime.sh
 
-Validates a clean release, verifies and bootstraps a fresh runtime database,
-starts the canonical `python -m main` entry point with admission paused, and
-waits for both the dashboard authority and built operator-console assets to
-report health. Remote browser access must first be configured by setup.sh or
+Validates a clean release, runs the exact reference-host performance gate,
+verifies and bootstraps a fresh runtime database, starts the canonical
+`python -m main` entry point with admission paused, and waits for both the
+dashboard authority and built operator-console assets to report health. Remote
+browser access must first be configured by setup.sh or
 scripts/configure_operator_access.sh; deployment verifies the persistent
 Tailscale Serve proxy and sources its generated loopback/identity contract.
 
@@ -135,6 +136,7 @@ assert_no_running_dashboard() {
 
 assert_no_running_dashboard
 "${project_root}/scripts/validate_release.sh"
+"${project_root}/scripts/run_performance_gate.sh"
 "${project_root}/scripts/operator_console.sh" verify
 assert_no_running_dashboard
 "${project_root}/scripts/bootstrap_runtime_database.sh"
