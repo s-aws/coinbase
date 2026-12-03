@@ -1,6 +1,6 @@
 # Test Files Index
 
-Generated from the current checkout on 2026-12-02. Module summaries
+Generated from the current checkout on 2026-12-03. Module summaries
 describe test intent, not measured coverage. Case counts vary with parametrization.
 Run the complete gate from [README.md](README.md); focused selections require
 an explicit user request.
@@ -12,7 +12,7 @@ an explicit user request.
 | [test_exceptions.py](test_exceptions.py) | 33 | Comprehensive tests for custom exception system. |
 | [test_lot_tracking_integration.py](test_lot_tracking_integration.py) | 5 | Integration tests for exact-ledger lot-based profit-aware execution. |
 
-## tests/unit (45 files)
+## tests/unit (46 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -51,6 +51,7 @@ an explicit user request.
 | [test_public_feed_health.py](unit/test_public_feed_health.py) | 5 | Bounded passive public-replica generation, sequence, heartbeat, and staleness observations. |
 | [test_span_parent_order_persistence_adapter.py](unit/test_span_parent_order_persistence_adapter.py) | 5 | Contracts for deterministic span parent-row persistence access. |
 | [test_stealth_condition_deadline_helpers.py](unit/test_stealth_condition_deadline_helpers.py) | 17 | Deterministic tests for production stealth-condition schedule helpers. |
+| [test_stealth_creation_policy.py](unit/test_stealth_creation_policy.py) | 7 | Creation-time strategy, condition, price-policy, and persistence normalization contracts. |
 | [test_stealth_condition_transition_persistence.py](unit/test_stealth_condition_transition_persistence.py) | 3 | Fail-closed persistence contracts for stealth condition transitions. |
 | [test_stealth_continuous_hold_semantics.py](unit/test_stealth_continuous_hold_semantics.py) | 18 | Behavioral contracts for continuous price/spread reveal holds. |
 | [test_stealth_event_deadline_scheduler.py](unit/test_stealth_event_deadline_scheduler.py) | 21 | Focused tests for the manager/DB/REST-independent scheduler primitive. |
@@ -74,7 +75,7 @@ an explicit user request.
 | [test_order_processing.py](integration/test_order_processing.py) | 13 | Integration tests for complete order processing workflows. |
 | [test_stealth_order_workflow.py](integration/test_stealth_order_workflow.py) | 6 | Integration tests for stealth order workflows. |
 
-## tests/regression (89 files)
+## tests/regression (90 files)
 
 | File | Defined test functions | Module intent |
 | --- | ---: | --- |
@@ -132,6 +133,7 @@ an explicit user request.
 | [test_parent_row_before_ws_delta.py](regression/test_parent_row_before_ws_delta.py) | 6 | Regression: order_parent row must exist BEFORE _process_ws_order_delta. |
 | [test_performance_baseline.py](regression/test_performance_baseline.py) | 7 | Versioned exchange-free performance reporting, attributable workload correctness, measurement-window isolation, and baseline repetition-floor contracts. |
 | [test_performance_database_baseline.py](regression/test_performance_database_baseline.py) | 4 | Isolated-database shared-cursor, lifecycle-delivery, private durable-quiescence, restart-recovery, cleanup, and safety contracts. |
+| [test_performance_gate.py](regression/test_performance_gate.py) | 5 | Fixed reference-host budgets, fail-closed report evaluation, bounded evidence parsing, and single-attempt deploy-gate contracts. |
 | [test_per_side_mandatory_fee.py](regression/test_per_side_mandatory_fee.py) | 7 | Regression: Coinbase Derivatives per-side mandatory fee schedule. |
 | [test_place_limit_order_returns_dict.py](regression/test_place_limit_order_returns_dict.py) | 7 | Regression: CoinbaseClient.place_limit_order must return the SDK's |
 | [test_placement_response_truth.py](regression/test_placement_response_truth.py) | 2 | Regression guards for false-positive REST placement success. |

@@ -2,26 +2,46 @@
 
 ## Status
 
-- Workflow stage: `IMPLEMENTING` for the explicitly approved Stage 10.5B
-  reference-host performance regression gate. The operator approved this
-  boundary on 2026-12-03 after three clean, configuration-identical evidence
-  sessions passed the provisional budgets.
-- Active objective: add one versioned, data-driven evaluator over the existing
-  no-database and isolated-database `performance-baseline/v1` reports, retain
-  one bounded latest evidence set under ignored `.local/` state, and invoke
-  that gate only from stopped-runtime deployment preflight.
-- Approved implementation scope: a reviewed budget/evidence manifest; one
-  evaluator and one shell entry point that run each existing baseline exactly
-  once; clean-HEAD, reference-host, exact configuration/workload, isolated-
-  database, correctness, zero-exchange, zero thread/file-descriptor growth,
-  and fixed p95 budget validation; deployment-preflight composition;
-  regression coverage; living documentation and repository-graph
-  reconciliation; complete local validation; and task commits.
-- Approved failure contract: host or workload-contract drift and any budget or
-  correctness breach fail closed without automatic retry. Ordinary pytest and
-  `scripts/validate_release.sh` remain free of timing gates. The deployment
-  script must run the performance gate before production database bootstrap or
-  runtime launch.
+- Workflow stage: `COMPLETE` for the explicitly approved Stage 10.5B
+  reference-host performance regression gate and the post-modularization
+  performance project.
+- Implementation approval: after three clean, configuration-identical paired
+  evidence sessions passed the reviewed Stage 10.5A budgets, the operator
+  explicitly approved Stage 10.5B on 2026-12-03. The approved boundary covered
+  one versioned budget/evidence manifest, one evaluator, one shell owner over
+  the two existing baseline runners, stopped-runtime deployment composition,
+  regression coverage, living documentation, graph reconciliation, complete
+  local validation, and task commits.
+- Implementation: `scripts/run_performance_gate.sh` requires a clean current
+  commit, forces the loopback test database at port 9876, removes Coinbase and
+  runtime-database settings from its child environment, executes each existing
+  baseline exactly once, and passes both reports to the single data-driven
+  evaluator. The evaluator fails closed on reference-host, commit,
+  configuration, workload, correctness, exchange-call, thread/file-descriptor,
+  or fixed-p95 drift. It retains only fixed ignored latest evidence. The
+  foreground deployment script owns the gate after release validation and
+  before runtime-database bootstrap; ordinary pytest and
+  `scripts/validate_release.sh` remain free of timing gates.
+- Evidence: the one authorized clean gate attempt at
+  `4a14e88f7bb1c30cbc2b703c2b3b61f4c3e1f121` passed all 14 timing contracts
+  with zero violations. The no-database, isolated-database, and evaluation
+  SHA-256 values are respectively
+  `e70cbdee8b9817db808fbf837cfaf8998595d61593497b7818bd2dea8c1d0cc4`,
+  `d47d52ca51678c3e5574d7af46b6e9e1aedacb6a0fe10fc7e21a9bbf476afcce`,
+  and `97cafee39e46631aea22c85e53e91b5401f2b06f3477b12518e28a81bfd18efc`.
+  Both reports prove the exact clean commit, exact host/configuration/workloads,
+  all correctness assertions, zero exchange calls, and zero maximum net
+  thread/file-descriptor growth.
+- Closeout validation: `./scripts/run_tests.sh` passed 2,242 tests with 11
+  intentionally deselected; shell, Python, JSON, diff, and staged-inventory
+  checks passed; and the clean-product repository graph was rebuilt and
+  checked with zero mismatches or findings. No runtime deployment or restart
+  was performed.
+- Architecture result: the only attributable optimization candidate was fixed
+  with the smaller in-process post-commit lifecycle wake hint, and every
+  promoted workload remains inside its reference-host ceiling. No Stage 9.4
+  process-split trigger exists, so the supported architecture remains one
+  modular-monolith process.
 - Explicit non-goals: no production instrumentation, production-database
   mutation, Coinbase access, runtime deployment/restart, schema, JSON-RPC/UI,
   trading behavior, polling interval, process extraction, adaptive budget,

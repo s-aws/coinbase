@@ -105,7 +105,7 @@ rows. The resulting host snapshot is not an SLO or optimization decision.
 | --- | ---: | --- |
 | `unit/` | 46 | Component logic, concurrency primitives, graph contracts |
 | `integration/` | 7 | Cross-module workflows and bridge wiring |
-| `regression/` | 89 | Lifecycle, persistence, deployment, architecture, UI, ID, performance, and race boundaries |
+| `regression/` | 90 | Lifecycle, persistence, deployment, architecture, UI, ID, performance, and race boundaries |
 | `e2e/` | 2 | In-process trading/user-message workflows |
 | `external/` | 1 | Opt-in Coinbase contracts and network smoke |
 | `tests/` root | 2 | Exception and lot-tracking integration checks |

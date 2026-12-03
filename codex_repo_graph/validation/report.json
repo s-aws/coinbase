@@ -53,6 +53,10 @@
       "reason": "unknown_or_binary_type"
     },
     {
+      "path": "scripts/run_performance_gate.sh",
+      "reason": "unknown_or_binary_type"
+    },
+    {
       "path": "scripts/run_tests.sh",
       "reason": "unknown_or_binary_type"
     },
@@ -82,14 +86,14 @@
     }
   ],
   "counts": {
-    "commits": 2210,
-    "edges": 46268,
-    "files": 441,
+    "commits": 2212,
+    "edges": 46848,
+    "files": 445,
     "git_refs": 12,
-    "path_history": 1652,
+    "path_history": 1656,
     "semantic_records": 223,
-    "symbols": 12434,
-    "tests": 1777
+    "symbols": 12576,
+    "tests": 1782
   },
   "dangling_edge_ids": [],
   "duplicate_conflicts": {
@@ -104,27 +108,27 @@
   "explicit_exclusions": [],
   "fatal_errors": [],
   "index_hashes": {
-    "edges.jsonl": "605ef13ff77d7b544a81d671b7e3bec774f5fcfe828fb7f4ff95b55a04b45f10",
-    "files.jsonl": "bcb4a369712b08347469b743510ad0c2ee2dff5502d60c0abead9bfa1ef28b21",
-    "git_commits.jsonl": "f095b4d5b6315ce2393baaea2e511fbddcc55e4b8b68a5b6c7ad669a0a0b7fed",
-    "git_refs.jsonl": "8af514fee3a4496c650204a4452fba44991a7308319221bba2372feed0dd5abd",
-    "path_history.jsonl": "3dfd3da54bdeb5c9790130e516a10bcbb6e417adecd261e691073fba2ab80922",
-    "symbols.jsonl": "5585859022db0ec0c0087f7a0d2205729dd17537f85c1614f6828d5610666f1f",
-    "tests.jsonl": "60b6dca1c5aa19f1196f17da267069c02fd733ed833111d85630eacaa1b10a40"
+    "edges.jsonl": "2968388b62890bb1a5d659a64a813e65d1e8352858455862cf6bd3c98d65bb66",
+    "files.jsonl": "5aa65d155ff197e78c69537ada12b85e317fea906acedbf0f9febfac795f0466",
+    "git_commits.jsonl": "f97766849bd48667cce169a3286ecc42b4cf11a2be593413200c504bf21e4c71",
+    "git_refs.jsonl": "d6c03225f27133630d51ceb3d62e3ace8cbf76c3f0beeb932eb78dc43181039e",
+    "path_history.jsonl": "08e8686da81e645f506234242f1523f768c793a16349e96add72ff5bf8e6ebfd",
+    "symbols.jsonl": "02c6aba5556ad15652c67cf77233084b2067560fa1a34cb30b6f42b15107e239",
+    "tests.jsonl": "2b0c50214c8ae040606fdf864806e49499d54aa49f00378e56134cb2fd373b98"
   },
   "index_invariant_errors": [],
   "parse_findings": [],
   "redaction_errors": [],
-  "represented_path_count": 441,
+  "represented_path_count": 445,
   "schema_validation": {
     "error_count": 0,
-    "record_count": 65017,
+    "record_count": 65754,
     "validator": "built_in_json_schema_subset"
   },
   "semantic_reference_errors": [],
   "sensitive_output_findings": [],
   "source_edge_ids_missing": [],
-  "source_tree_digest": "8fd79bce6cffb17417199b4bf96f18f7fa03eb47edde52acae9f1aa56c8c4a9a",
+  "source_tree_digest": "3c0277eedc7823b01727d5a184d31482fba2683c96fe964c5e9edb7c468adf28",
   "status": "pass",
-  "unresolved_call_edge_count": 20678
+  "unresolved_call_edge_count": 20984
 }

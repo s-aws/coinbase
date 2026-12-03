@@ -10,11 +10,11 @@ non-external validation gate. The suite is designed to protect
 concurrency safety, ID discipline, and stealth/follow-up lifecycle behavior
 with a simple, repeatable execution policy.
 
-## Current Inventory (2026-12-02)
+## Current Inventory (2026-12-03)
 
 - `tests/unit/`: 46 test files
 - `tests/integration/`: 7 test files
-- `tests/regression/`: 89 test files
+- `tests/regression/`: 90 test files
 - `tests/e2e/`: 2 test files
 - `tests/external/`: 1 test file
 - `tests/` root: 2 test files

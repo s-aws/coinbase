@@ -2,21 +2,21 @@
 
 | Field | Value |
 |---|---|
-| Status | `ACCEPTED` |
-| Operator approval | Stage 10.1 plan, Stage 10.2A no-database harness, Stage 10.2B isolated-database harness, Stage 10.3 evidence analysis and lifecycle confirmation, and the first Stage 10.4 lifecycle wake-hint optimization explicitly approved on 2026-12-02 |
+| Status | `IMPLEMENTED` |
+| Operator approval | Stages 10.1 through 10.4 explicitly approved on 2026-12-02; Stage 10.5A evidence promotion and Stage 10.5B deploy-only gate explicitly approved on 2026-12-03 |
 | Checklist or objective | Post-modular-monolith Stage 10 |
-| Last evidence review | 2026-12-02 clean five-repetition lifecycle wake-hint comparison at `3a570745` |
-| Implementation | Stages 10.2A, 10.2B, and 10.3 plus the first Stage 10.4 optimization iteration are complete; Stage 10.5 remains separately gated |
+| Last evidence review | 2026-12-03 clean deploy-only gate at `4a14e88f` |
+| Implementation | Stage 10 is complete through the Stage 10.5 reference-host regression gate and architecture reassessment; one modular-monolith process is retained |
 
 > This accepted design records the objective that follows the completed
 > modular-monolith boundary checklist. Separate approval activated and
 > completed the Stage 10.2A no-database and Stage 10.2B isolated-test-database
 > harness boundaries plus the Stage 10.3 evidence analysis and confirmation
 > gate. Separate approval also activated and completed the first Stage 10.4
-> optimization: a bounded post-commit lifecycle wake hint with the unchanged
-> durable poll retained as fallback. Production instrumentation, production-
-> database mutation, live exchange work, recurring performance gates,
-> deployment, and process extraction remain separately gated.
+> optimization and the Stage 10.5 evidence promotion, deploy-only regression
+> gate, and architecture reassessment. Production instrumentation, production-
+> database mutation, live exchange work, runtime deployment, and process
+> extraction remain separately gated.
 
 ## Problem
 
@@ -547,6 +547,19 @@ smaller in-process post-commit wake hint, and all promoted workloads remain
 inside their ceilings. There is no measured Stage 9.4 trigger that justifies
 the replay, supervision, availability, security, and deployment complexity of
 a process split.
+
+The one authorized clean gate attempt at
+`4a14e88f7bb1c30cbc2b703c2b3b61f4c3e1f121` passed all 14 timing contracts
+with zero violations. Its no-database, isolated-database, and evaluation
+SHA-256 values are
+`e70cbdee8b9817db808fbf837cfaf8998595d61593497b7818bd2dea8c1d0cc4`,
+`d47d52ca51678c3e5574d7af46b6e9e1aedacb6a0fe10fc7e21a9bbf476afcce`,
+and `97cafee39e46631aea22c85e53e91b5401f2b06f3477b12518e28a81bfd18efc`.
+Both baseline reports proved the exact clean commit and host/configuration/
+workload contracts, all correctness assertions, zero exchange calls, and zero
+maximum net thread/file-descriptor growth. The complete local suite then
+passed 2,242 tests with 11 intentionally deselected. No deployment or restart
+was performed.
 
 ## Acceptance Criteria
 
