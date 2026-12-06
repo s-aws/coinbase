@@ -2,6 +2,40 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the explicitly approved deployment-lock
+  inheritance correction.
+- Completed objective: one nonblocking deployment launcher lock covers the
+  complete foreground deployment while validation tools, the isolated test
+  PostgreSQL daemon, and the canonical runtime never inherit the lock file
+  descriptor.
+- Implementation approval: after a failed deployment proved that the managed
+  test PostgreSQL process retained FD 9 and blocked every later launcher, the
+  operator explicitly approved the launcher correction, behavioral regression,
+  living-documentation and graph reconciliation, complete local validation,
+  task commit, and stopping the isolated test database on 2026-12-06.
+- Implemented contract: the same per-user lock file is now owned by one
+  external `flock --close` supervisor around a re-executed deployment. A
+  mismatched internal marker fails closed, a concurrent launcher retains the
+  existing immediate conflict diagnostic, child exit status propagates, and
+  deployment descendants receive no lock descriptor. The behavioral
+  regression holds the first launcher open, proves a second is rejected,
+  daemonizes a preflight child, exits the first launcher, and proves a later
+  launcher proceeds while that child remains alive.
+- Operational recovery: the operator-approved stop affected only the managed
+  loopback test PostgreSQL cluster on port 9876 and released the inherited
+  lock. Complete validation later restarted that isolated cluster normally;
+  it holds no deployment lock. No production database or runtime was touched.
+- Completion evidence: shell syntax, Python compilation, and `git diff
+  --check` pass; `./scripts/run_tests.sh` passes 2,244 tests with 11 external
+  tests intentionally deselected; and the repository graph rebuild/check
+  records 445 files, 12,583 symbols, 1,784 indexed tests, and 223 semantic
+  records with zero mismatches, parse findings, fatal errors, or history-
+  snapshot errors.
+- Explicit non-goals: no production-database, schema, trading, Coinbase,
+  operator protocol/UI, access-policy, Tailscale, performance-budget,
+  runtime-state, automatic deployment/restart, Git-push, or product-catalog
+  change.
+
 - Workflow stage: `COMPLETE` for the explicitly approved deterministic
   `products.json` persistence correction.
 - Completed objective: tracked product metadata serialization is independent

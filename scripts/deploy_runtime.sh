@@ -46,6 +46,37 @@ cd "${project_root}"
     fail "Python 3.14 environment not found; run ./setup.sh first"
 }
 
+command -v flock >/dev/null 2>&1 || {
+    fail "flock is required to prevent overlapping deployment launchers"
+}
+runtime_directory="${XDG_RUNTIME_DIR:-/tmp}"
+[[ -d "${runtime_directory}" && -w "${runtime_directory}" ]] || {
+    fail "runtime lock directory is unavailable: ${runtime_directory}"
+}
+lock_file="${runtime_directory}/coinbase-engine-deployment-${UID}.lock"
+lock_supervisor_marker="${COINBASE_DEPLOYMENT_LOCK_SUPERVISED:-}"
+unset COINBASE_DEPLOYMENT_LOCK_SUPERVISED
+if [[ -n "${lock_supervisor_marker}" && "${lock_supervisor_marker}" != "${lock_file}" ]]; then
+    fail "deployment lock supervisor marker does not match ${lock_file}"
+fi
+if [[ -z "${lock_supervisor_marker}" ]]; then
+    lock_conflict_status=75
+    set +e
+    COINBASE_DEPLOYMENT_LOCK_SUPERVISED="${lock_file}" flock \
+        --exclusive \
+        --nonblock \
+        --close \
+        --conflict-exit-code "${lock_conflict_status}" \
+        "${lock_file}" \
+        "${project_root}/scripts/deploy_runtime.sh"
+    deployment_status=$?
+    set -e
+    if [[ "${deployment_status}" -eq "${lock_conflict_status}" ]]; then
+        fail "another runtime deployment launcher holds ${lock_file}"
+    fi
+    exit "${deployment_status}"
+fi
+
 operator_access_file="${project_root}/.local/operator-access.env"
 [[ -r "${operator_access_file}" ]] || {
     fail "operator access is not configured; run ./scripts/configure_operator_access.sh"
@@ -111,19 +142,6 @@ esac
     'import math, sys; value = float(sys.argv[1]); raise SystemExit(not math.isfinite(value) or value <= 0)' \
     "${health_timeout}" || {
     fail "DEPLOYMENT_HEALTH_TIMEOUT_SECONDS must be finite and greater than zero"
-}
-
-command -v flock >/dev/null 2>&1 || {
-    fail "flock is required to prevent overlapping deployment launchers"
-}
-runtime_directory="${XDG_RUNTIME_DIR:-/tmp}"
-[[ -d "${runtime_directory}" && -w "${runtime_directory}" ]] || {
-    fail "runtime lock directory is unavailable: ${runtime_directory}"
-}
-lock_file="${runtime_directory}/coinbase-engine-deployment-${UID}.lock"
-exec 9>"${lock_file}"
-flock -n 9 || {
-    fail "another runtime deployment launcher holds ${lock_file}"
 }
 
 assert_no_running_dashboard() {

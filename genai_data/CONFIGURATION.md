@@ -408,6 +408,10 @@ Do not introduce duplicate global settings when a per-order canonical field alre
 # Complete foreground deployment after setting DB/API variables
 ./scripts/deploy_runtime.sh
 
+# The launcher is single-instance per OS user. Its external flock supervisor
+# retains the deployment lock while closing the descriptor in all deployment
+# descendants, including the isolated test PostgreSQL daemon and runtime.
+
 # Configure or verify the retained private HTTPS/WSS route
 OPERATOR_TAILSCALE_LOGIN=operator@example.com \
     ./scripts/configure_operator_access.sh

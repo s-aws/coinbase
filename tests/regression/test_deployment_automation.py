@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -152,6 +154,10 @@ def test_runtime_deployment_reuses_canonical_paths_and_stays_foreground():
     assert "git push" not in source
     assert "nohup" not in source
     assert "--confirm-target" not in source
+    assert "--close" in source
+    assert "--conflict-exit-code" in source
+    assert "COINBASE_DEPLOYMENT_LOCK_SUPERVISED" in source
+    assert 'exec 9>"${lock_file}"' not in source
 
     release_position = source.index(
         '"${project_root}/scripts/validate_release.sh"'
@@ -172,6 +178,160 @@ def test_runtime_deployment_reuses_canonical_paths_and_stays_foreground():
 
     bootstrap_source = BOOTSTRAP_SCRIPT.read_text(encoding="utf-8")
     assert 'cd "${project_root}"' in bootstrap_source
+
+
+def test_runtime_deployment_lock_is_not_inherited_by_preflight_daemon(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    scripts = project / "scripts"
+    python_bin = project / ".venv" / "bin" / "python3.14"
+    local_dir = project / ".local"
+    runtime_dir = tmp_path / "runtime"
+    scripts.mkdir(parents=True)
+    python_bin.parent.mkdir(parents=True)
+    local_dir.mkdir()
+    runtime_dir.mkdir()
+
+    deployment = scripts / DEPLOY_SCRIPT.name
+    shutil.copy2(DEPLOY_SCRIPT, deployment)
+    python_bin.write_text(
+        """#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "-c" ]]; then
+    exit 0
+fi
+exit 1
+""",
+        encoding="utf-8",
+    )
+    python_bin.chmod(0o755)
+
+    daemon_pids = tmp_path / "daemon-pids"
+    verify_started = tmp_path / "verify-started"
+    verify_release = tmp_path / "verify-release"
+    helper_sources = {
+        "configure_operator_access.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "validate_release.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "run_performance_gate.sh": f"""#!/usr/bin/env bash
+set -euo pipefail
+sleep 60 </dev/null >/dev/null 2>&1 &
+printf '%s\\n' "$!" >>{daemon_pids!s}
+""",
+        "operator_console.sh": f"""#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${{FAKE_BLOCK_VERIFY:-}}" == "1" ]]; then
+    : >{verify_started!s}
+    while [[ ! -e {verify_release!s} ]]; do
+        sleep 0.01
+    done
+fi
+exit 42
+""",
+        "bootstrap_runtime_database.sh": "#!/usr/bin/env bash\nexit 0\n",
+    }
+    for name, source in helper_sources.items():
+        helper = scripts / name
+        helper.write_text(source, encoding="utf-8")
+        helper.chmod(0o755)
+
+    (local_dir / "operator-access.env").write_text(
+        "\n".join(
+            (
+                "DASHBOARD_SERVER_HOST=127.0.0.1",
+                "DASHBOARD_SERVER_PORT=8765",
+                "OPERATOR_ALLOWED_TAILSCALE_LOGINS=operator@example.test",
+                "OPERATOR_ALLOWED_ORIGINS=https://operator.example.test",
+                "",
+            )
+        ),
+        encoding="utf-8",
+    )
+    environment = {
+        **os.environ,
+        "COINBASE_API_KEY": "test-api-key",
+        "COINBASE_API_SECRET": "test-api-secret",
+        "DEPLOYMENT_HEALTH_TIMEOUT_SECONDS": "1",
+        "FAKE_BLOCK_VERIFY": "1",
+        "OPERATOR_INTERNAL_HEALTH_TOKEN": "x" * 32,
+        "XDG_RUNTIME_DIR": str(runtime_dir),
+    }
+    lock_file = runtime_dir / f"coinbase-engine-deployment-{os.getuid()}.lock"
+    daemon_process_ids: list[int] = []
+    first = subprocess.Popen(
+        [str(deployment)],
+        cwd=project,
+        env=environment,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not verify_started.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert verify_started.exists(), "first deployment never reached verify"
+
+        conflict_environment = {**environment, "FAKE_BLOCK_VERIFY": "0"}
+        conflict = subprocess.run(
+            [str(deployment)],
+            cwd=project,
+            env=conflict_environment,
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        assert conflict.returncode != 0
+        assert "another runtime deployment launcher holds" in conflict.stderr
+
+        verify_release.touch()
+        _, first_stderr = first.communicate(timeout=5)
+        assert first.returncode == 42, first_stderr
+        daemon_process_ids = [
+            int(value)
+            for value in daemon_pids.read_text(encoding="utf-8").splitlines()
+        ]
+        assert len(daemon_process_ids) == 1
+        inherited_targets = {
+            os.readlink(file_descriptor)
+            for file_descriptor in Path(
+                f"/proc/{daemon_process_ids[0]}/fd"
+            ).iterdir()
+        }
+        assert str(lock_file) not in inherited_targets
+
+        later = subprocess.run(
+            [str(deployment)],
+            cwd=project,
+            env=conflict_environment,
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        assert later.returncode == 42, later.stderr
+        assert "another runtime deployment launcher holds" not in later.stderr
+        daemon_process_ids = [
+            int(value)
+            for value in daemon_pids.read_text(encoding="utf-8").splitlines()
+        ]
+        assert len(daemon_process_ids) == 2
+    finally:
+        if first.poll() is None:
+            verify_release.touch()
+            first.terminate()
+            first.communicate(timeout=5)
+        if daemon_pids.exists():
+            daemon_process_ids = [
+                int(value)
+                for value in daemon_pids.read_text(encoding="utf-8").splitlines()
+            ]
+        for process_id in daemon_process_ids:
+            try:
+                os.kill(process_id, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
 
 
 def test_setup_release_and_deployment_share_one_frontend_entrypoint() -> None:

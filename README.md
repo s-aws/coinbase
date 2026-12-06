@@ -262,8 +262,12 @@ production asset manifest, performs the guarded runtime-database bootstrap,
 forces paused startup, launches the canonical `python -m main` path, and
 verifies both correlated `v1.runtime.status` health and the built console's
 HTTP health before remaining attached to the engine. Run the launcher under a
-foreground process supervisor for durability. It never resets data, resumes
-trading, places orders, pushes Git state, or daemonizes itself.
+foreground process supervisor for durability. One nonblocking per-user
+deployment lock covers that complete foreground lifetime. Its `flock`
+supervisor closes the lock descriptor before starting deployment work, so the
+isolated test database, validation tools, and engine cannot retain the lock
+after the launcher exits. It never resets data, resumes trading, places
+orders, pushes Git state, or daemonizes itself.
 
 Deployment requires the setup-generated `.local/operator-access.env`, verifies
 the retained Tailscale Serve route and forbidden-Funnel invariant, and exports
