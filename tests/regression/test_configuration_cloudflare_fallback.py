@@ -6,7 +6,11 @@ import json
 import pytest
 
 import main
-from configuration import ProductConfiguration, Subscription
+from configuration import (
+    ProductConfiguration,
+    Subscription,
+    persist_product_configuration,
+)
 from core.exceptions import CoinbaseAPIError
 from core.orderbook import OrderBook
 from external.coinbase_client import CoinbaseRestClient
@@ -115,6 +119,54 @@ def test_composition_installs_live_catalog_for_canonical_price_reads(tmp_path):
     persisted = json.loads(settings.path.read_text(encoding="utf-8"))
     assert persisted["spot"] == ["BTC-USDC"]
     assert persisted["default_spot_product_id"] == "BTC-USDC"
+
+
+def test_product_persistence_is_stable_across_input_mapping_order(tmp_path) -> None:
+    products = {
+        "BTC-USD": {
+            "product_type": "SPOT",
+            "display_name": "BTC-USD",
+            "trading_disabled": False,
+        },
+        "BTC-USDC": {
+            "product_type": "SPOT",
+            "display_name": "BTC-USDC",
+            "trading_disabled": False,
+        },
+        "BIP-20DEC30-CDE": {
+            "product_type": "FUTURE",
+            "display_name": "BIP-20DEC30-CDE",
+            "trading_disabled": False,
+        },
+    }
+    reversed_products = dict(reversed(tuple(products.items())))
+    first_path = tmp_path / "first-products.json"
+    second_path = tmp_path / "second-products.json"
+    persistence_arguments = {
+        "spot_product_ids": ("BTC-USDC",),
+        "derivatives_product_ids": ("BIP-20DEC30-CDE",),
+        "ticker_to_trading": {"BTC-USD": "BTC-USDC"},
+        "default_spot_product_id": "BTC-USDC",
+    }
+
+    persist_product_configuration(
+        products,
+        path=first_path,
+        **persistence_arguments,
+    )
+    persist_product_configuration(
+        reversed_products,
+        path=second_path,
+        **persistence_arguments,
+    )
+
+    assert first_path.read_bytes() == second_path.read_bytes()
+    persisted = json.loads(first_path.read_text(encoding="utf-8"))
+    assert tuple(persisted["metadata"]) == (
+        "BIP-20DEC30-CDE",
+        "BTC-USDC",
+        "BTC-USD",
+    )
 
 
 def test_product_configuration_splits_public_source_and_execution_product() -> None:

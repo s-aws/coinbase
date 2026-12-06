@@ -32,6 +32,35 @@ ORDER_POST_ONLY: Mapping[str, bool] = {
 }
 
 
+def _ordered_public_product_ids(
+    execution_product_ids: Sequence[str],
+    ticker_to_trading: Mapping[str, str],
+) -> tuple[str, ...]:
+    """Return public sources in their configured execution-product order."""
+
+    source_by_target = {
+        target: source
+        for source, target in ticker_to_trading.items()
+    }
+    return tuple(
+        dict.fromkeys(
+            source_by_target.get(product_id, product_id)
+            for product_id in execution_product_ids
+        )
+    )
+
+
+def _ordered_catalog_product_ids(
+    execution_product_ids: Sequence[str],
+    ticker_to_trading: Mapping[str, str],
+) -> tuple[str, ...]:
+    """Return the canonical execution-then-public catalog order."""
+
+    execution = tuple(execution_product_ids)
+    public = _ordered_public_product_ids(execution, ticker_to_trading)
+    return tuple(dict.fromkeys(execution + public))
+
+
 @dataclass(frozen=True)
 class ProductConfiguration:
     """Immutable process-start snapshot of product configuration."""
@@ -145,22 +174,19 @@ class ProductConfiguration:
     def public_product_ids(self) -> tuple[str, ...]:
         """Return the one public market source for each execution product."""
 
-        source_by_target = {
-            target: source
-            for source, target in self.ticker_to_trading.items()
-        }
-        return tuple(
-            dict.fromkeys(
-                source_by_target.get(product_id, product_id)
-                for product_id in self.product_ids
-            )
+        return _ordered_public_product_ids(
+            self.product_ids,
+            self.ticker_to_trading,
         )
 
     @property
     def catalog_product_ids(self) -> tuple[str, ...]:
         """Return every execution and public-source product needing metadata."""
 
-        return tuple(dict.fromkeys(self.product_ids + self.public_product_ids))
+        return _ordered_catalog_product_ids(
+            self.product_ids,
+            self.ticker_to_trading,
+        )
 
     def resolve_trading_product_id(self, product_id: str) -> str:
         return self.ticker_to_trading.get(product_id, product_id)
@@ -341,8 +367,16 @@ def build_persisted_product_document(
     """Build a catalog cache without rewriting configured execution intent."""
 
     metadata: dict[str, dict[str, Any]] = {}
+    execution_product_ids = (
+        tuple(derivatives_product_ids) + tuple(spot_product_ids)
+    )
+    catalog_product_ids = _ordered_catalog_product_ids(
+        execution_product_ids,
+        ticker_to_trading,
+    )
 
-    for product_id, product_data in products.items():
+    for product_id in catalog_product_ids:
+        product_data = products[product_id]
         product_type = str(product_data.get("product_type") or "").upper()
         metadata[product_id] = {
             "type": (

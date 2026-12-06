@@ -263,8 +263,10 @@ cached snapshot, and installs one union snapshot in the shared
 `core.orderbook.OrderBook`. A live missing/disabled required product aborts
 startup; the runtime never silently substitutes USD and USDC instruments.
 Successful startup refresh atomically updates metadata while preserving the
-configured execution lists, route map, and default. Operator catalog entries
-contain execution products only.
+configured execution lists, route map, and default. Persisted metadata always
+uses the canonical execution-then-public catalog order, independent of the
+input mapping's insertion order. Operator catalog entries contain execution
+products only.
 
 ### `pyproject.toml`
 Project/package metadata and package inclusion list.

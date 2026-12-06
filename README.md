@@ -215,10 +215,11 @@ those separate identities. Coinbase reporting any required product missing or
 disabled aborts startup, and the runtime never substitutes USD and USDC
 instruments. `default_spot_product_id` controls only the initial operator
 selection (`BTC-USDC` in the tracked configuration). A successful startup
-refresh rewrites tracked metadata in `products.json` while preserving this
-routing intent and may leave the working tree dirty. Operator bootstrap uses
-that already-selected in-memory execution catalog, so a cache-write failure
-cannot make the UI disagree with the live runtime.
+refresh rewrites tracked metadata in `products.json` in canonical configured
+catalog order while preserving this routing intent. Input mapping order alone
+cannot dirty the file; substantive live metadata changes still may. Operator
+bootstrap uses that already-selected in-memory execution catalog, so a
+cache-write failure cannot make the UI disagree with the live runtime.
 
 The database defaults are `127.0.0.1:5432/postgres` with user/password
 `postgres`/`postgres`, so deployment requires every database variable

@@ -2,6 +2,33 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the explicitly approved deterministic
+  `products.json` persistence correction.
+- Completed objective: tracked product metadata serialization is independent
+  of the caller's mapping insertion order while preserving the canonical
+  derivatives-then-spot execution order followed by distinct public sources.
+- Implementation approval: after a runtime refresh produced a semantic no-op
+  key-order diff that blocked the clean release gate, the operator approved the
+  focused code, regression, documentation, graph, validation, and task-commit
+  scope on 2026-12-06.
+- Implemented contract: one shared catalog-order helper owns runtime and
+  persistence ordering; persistence iterates that canonical catalog rather
+  than `products.items()`; regression coverage requires byte-identical files
+  from opposite input insertion orders; living configuration documentation is
+  reconciled.
+- Explicit non-goals: no product selection, routing, metadata-value, Coinbase,
+  database, schema, operator protocol/UI, release-cleanliness, deployment,
+  runtime restart, exchange, or Git-push change.
+- Completion evidence: 27 focused configuration/size regressions pass;
+  `./scripts/run_tests.sh` passes 2,243 tests with 11 external tests
+  intentionally deselected; `git diff --check` passes; and the repository
+  graph rebuild/check records 445 files, 12,579 symbols, 1,783 indexed tests,
+  and 223 semantic records with no parse findings, fatal errors, history-
+  snapshot errors, or mismatches.
+- Baseline and operational state: implementation began from clean `prod` at
+  `0b96a9d0`; `products.json` remains unchanged by this task, and no runtime
+  deployment or restart was performed.
+
 - Workflow stage: `COMPLETE` for the explicitly approved Stage 10.5B
   reference-host performance regression gate and the post-modularization
   performance project.
