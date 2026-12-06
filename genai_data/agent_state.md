@@ -2,6 +2,34 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved operator-composer action
+  stability correction.
+- Completed objective: keep reviewed Submit and Edit controls attached while
+  unrelated live WebSocket projections update the global console store.
+- Evidence: every observed WebSocket message updates the global store;
+  `renderConsole` then calls the composer view with the unchanged controller
+  state, and the view recreates the complete review subtree. A replacement
+  between pointer-down and pointer-up prevents the browser click event and
+  repeatedly restarts the hover transform.
+- Implementation approval: the operator explicitly approved the two-file
+  frontend correction, regression coverage, complete validation, graph/state
+  reconciliation, and task-ending commit on 2026-12-06.
+- Approved boundary: the composer view will ignore an exact same-state render,
+  and its DOM regression will prove reviewed action nodes survive that render
+  and remain actionable.
+- Implemented change: one render-identity guard plus one focused DOM regression;
+  no production file outside the composer view changed.
+- Validation evidence: deterministic protocol generation, lint, TypeScript
+  checking, 116 frontend tests, production build, and asset verification pass.
+  The complete non-external Python gate passed 2,248 tests with 11 opt-in
+  external tests deselected. Repository graph rebuild and check pass with 445
+  files, 12,598 symbols, 1,788 indexed tests, 223 semantic records, and zero
+  parse, fatal, history, or mismatch findings.
+- Operational boundary: no live runtime, production database, Coinbase API,
+  deployment, restart, or Git push was touched.
+- Explicit non-goals: no CSS, global-store, WebSocket, protocol, backend,
+  database, order-lifecycle, deployment, runtime restart, or Git-push change.
+
 - Workflow stage: `COMPLETE` for the approved runtime-bootstrap test
   environment isolation correction.
 - Completed objective: runtime-bootstrap subprocess regressions are independent

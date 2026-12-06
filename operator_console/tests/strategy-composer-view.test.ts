@@ -231,6 +231,7 @@ function mount(
 ): {
   readonly root: HTMLElement;
   readonly controller: StrategyComposerController;
+  readonly view: StrategyComposerView;
 } {
   const root = document.createElement("div");
   document.body.append(root);
@@ -266,7 +267,7 @@ function mount(
     view.render(state);
   });
   view.render(controller.getState());
-  return { root, controller };
+  return { root, controller, view };
 }
 
 beforeEach(() => {
@@ -274,6 +275,28 @@ beforeEach(() => {
 });
 
 describe("strategy composer view", () => {
+  it("preserves reviewed actions across redundant same-state renders", async () => {
+    const gateway = new ViewGateway();
+    const { root, controller, view } = mount(gateway);
+    updateControl(root, "totalSize", "0.01");
+    updateControl(root, "singleLimitPrice", "90000");
+    updateControl(root, "priceThreshold", "89500");
+    requiredForm(root, "#strategy-composer-form").dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    );
+    await flushPromises();
+
+    const submit = requiredButton(root, '[data-composer-action="submit"]');
+    const edit = requiredButton(root, '[data-composer-action="edit"]');
+    view.render(controller.getState());
+
+    expect(requiredButton(root, '[data-composer-action="submit"]')).toBe(submit);
+    expect(requiredButton(root, '[data-composer-action="edit"]')).toBe(edit);
+    submit.click();
+    await flushPromises();
+    expect(gateway.singles).toHaveLength(1);
+  });
+
   it("makes fractional units and supported-origin policy limits explicit", async () => {
     const gateway = new ViewGateway();
     const { root } = mount(gateway);

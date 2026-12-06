@@ -158,6 +158,7 @@ function outcomeGuidance(outcome: ComposerOutcome): string {
 export class StrategyComposerView {
   readonly #root: HTMLElement;
   readonly #callbacks: StrategyComposerViewCallbacks;
+  #renderedState: StrategyComposerState | null = null;
 
   public constructor(
     root: HTMLElement,
@@ -170,11 +171,15 @@ export class StrategyComposerView {
   }
 
   public render(state: StrategyComposerState): void {
+    if (state === this.#renderedState) {
+      return;
+    }
     this.#renderProducts(state);
     this.#renderControls(state);
     this.#renderVisibility(state);
     this.#renderValidation(state);
     this.#renderReview(state);
+    this.#renderedState = state;
   }
 
   #mount(): void {
