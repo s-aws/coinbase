@@ -43,6 +43,29 @@ export interface StrategyNavigationItem {
 
 export type EvidenceTone = "neutral" | "positive" | "warning" | "critical";
 
+export type AnchorActivityStatus =
+  | "SCHEDULED"
+  | "REARMING"
+  | "BLOCKED"
+  | "NOT SCHEDULED"
+  | "DISABLED";
+
+export interface AnchorActivityViewModel {
+  readonly status: AnchorActivityStatus;
+  readonly tone: EvidenceTone;
+  readonly successfulReprices: number;
+  readonly lastRepriceAt: string | null;
+  readonly nextRepriceAt: string | null;
+  readonly currentLogicalLimitPrice: number | null;
+  readonly activeExchangePrice: number | null;
+  readonly lastReferenceSource: string | null;
+  readonly lastReferencePrice: number | null;
+  readonly latestReason: string | null;
+  readonly profitabilityBlockReason: string | null;
+  readonly pendingRearmRequestedAt: string | null;
+  readonly pendingRearmDesiredLimitPrice: number | null;
+}
+
 export interface EvidenceItem {
   readonly key: string;
   readonly timestamp: string | null;
@@ -60,6 +83,7 @@ export interface SelectedStrategyViewModel {
   readonly conditionSummary: string;
   readonly sizingSummary: string;
   readonly anchorSummary: string;
+  readonly anchorActivity: AnchorActivityViewModel;
   readonly exposureSummary: string;
   readonly activePlacementClientOrderId: string | null;
   readonly activeExchangeOrderId: string | null;
@@ -428,6 +452,21 @@ function strategyLifecycleEvidence(
       tone: "critical",
     });
   }
+  const anchor = anchorActivity(order);
+  if (anchor.lastRepriceAt !== null) {
+    evidence.push({
+      key: `${order.client_order_id}:anchor-reprice-latest`,
+      timestamp: anchor.lastRepriceAt,
+      title: "Latest successful anchor reprice",
+      detail: joinEvidenceFacts([
+        anchor.successfulReprices === 0
+          ? null
+          : `${anchor.successfulReprices} successful reprice${anchor.successfulReprices === 1 ? "" : "s"} recorded`,
+        `client ${order.client_order_id}`,
+      ]),
+      tone: "positive",
+    });
+  }
 }
 
 function directOrderEvidence(
@@ -705,9 +744,6 @@ export function anchorSummary(order: OperatorStealthOrder): string {
     return "Anchor repricing disabled";
   }
   const policy = order.anchor_repricing_policy_json;
-  const state = isRecord(order.anchor_repricing_state_json)
-    ? order.anchor_repricing_state_json
-    : {};
   const distanceType = stringField(policy, "distance_type");
   const updateMode = stringField(policy, "update_mode");
   const targetDistance = percentageOrAmount(
@@ -721,7 +757,6 @@ export function anchorSummary(order: OperatorStealthOrder): string {
   const interval = summaryDuration(
     numberField(policy, "fixed_interval_seconds"),
   );
-  const nextRepriceAt = stringField(state, "next_reprice_at");
   return joinEvidenceFacts([
     `Anchor ${stringField(policy, "reference_price_source") ?? "last_trade"}`,
     targetDistance === null ? null : `target ${targetDistance}`,
@@ -730,8 +765,81 @@ export function anchorSummary(order: OperatorStealthOrder): string {
     updateMode === "fixed" && interval !== null
       ? `every ${interval}`
       : null,
-    nextRepriceAt === null ? null : `next ${nextRepriceAt}`,
   ]);
+}
+
+function anchorActivity(order: OperatorStealthOrder): AnchorActivityViewModel {
+  const policy = isRecord(order.anchor_repricing_policy_json)
+    ? order.anchor_repricing_policy_json
+    : {};
+  const state = isRecord(order.anchor_repricing_state_json)
+    ? order.anchor_repricing_state_json
+    : {};
+  const history = Array.isArray(state.reprice_history)
+    ? state.reprice_history.filter(
+        (timestamp): timestamp is string =>
+          typeof timestamp === "string" && timestamp !== "",
+      )
+    : [];
+  const pendingRearm = isRecord(state.pending_rearm)
+    ? state.pending_rearm
+    : null;
+  const repricingActive =
+    order.status === "HIDDEN" ||
+    order.status === "PENDING" ||
+    order.status === "TRIGGERED" ||
+    order.status === "REVEALED";
+  const returnsToHidden =
+    pendingRearm !== null && pendingRearm.return_to_hidden !== false;
+  const nextRepriceAt = stringField(state, "next_reprice_at");
+  const profitabilityBlockReason = stringField(
+    state,
+    "last_profitability_block_reason",
+  );
+  const latestReason = stringField(state, "reprice_reason");
+  let status: AnchorActivityStatus;
+  let tone: EvidenceTone;
+  if (policy.enabled !== true) {
+    status = "DISABLED";
+    tone = "neutral";
+  } else if (returnsToHidden) {
+    status = "REARMING";
+    tone = "warning";
+  } else if (pendingRearm !== null || !repricingActive) {
+    status = "NOT SCHEDULED";
+    tone = "neutral";
+  } else if (latestReason === "blocked_unprofitable") {
+    status = "BLOCKED";
+    tone = "warning";
+  } else if (nextRepriceAt !== null) {
+    status = "SCHEDULED";
+    tone = "positive";
+  } else {
+    status = "NOT SCHEDULED";
+    tone = "neutral";
+  }
+  return {
+    status,
+    tone,
+    successfulReprices: history.length,
+    lastRepriceAt: history.at(-1) ?? null,
+    nextRepriceAt,
+    currentLogicalLimitPrice: numberField(
+      state,
+      "current_logical_limit_price",
+    ),
+    activeExchangePrice: numberField(state, "active_exchange_price"),
+    lastReferenceSource: stringField(state, "last_reference_source"),
+    lastReferencePrice: numberField(state, "last_reference_price"),
+    latestReason,
+    profitabilityBlockReason,
+    pendingRearmRequestedAt:
+      pendingRearm === null ? null : stringField(pendingRearm, "requested_at"),
+    pendingRearmDesiredLimitPrice:
+      pendingRearm === null
+        ? null
+        : numberField(pendingRearm, "desired_limit_price"),
+  };
 }
 
 export function exposureSummary(order: OperatorStealthOrder): string {
@@ -780,6 +888,7 @@ function selectedStrategy(
       conditionSummary: conditionSummary(selected),
       sizingSummary: sizingSummary(selected),
       anchorSummary: anchorSummary(selected),
+      anchorActivity: anchorActivity(selected),
       exposureSummary: exposureSummary(selected),
       activePlacementClientOrderId: stringField(
         anchorState,

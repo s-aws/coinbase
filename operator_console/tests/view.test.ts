@@ -53,6 +53,74 @@ describe("operator console monitoring view", () => {
     expect(selectedOrderIds).toEqual([order.client_order_id]);
   });
 
+  it("keeps anchor details open across equivalent live renders", () => {
+    const order = makeRootOrder({
+      anchor_repricing_policy_json: {
+        enabled: true,
+        reference_price_source: "midpoint",
+        distance_type: "P",
+        target_distance: 0.01,
+        max_distance: 0.1,
+        update_mode: "fixed",
+        fixed_interval_seconds: 300,
+      },
+      anchor_repricing_state_json: {
+        current_logical_limit_price: 90_000,
+        active_exchange_price: 90_005,
+        last_reprice_at: "2026-12-01T10:00:00Z",
+        next_reprice_at: "2026-12-01T10:05:00Z",
+        reprice_reason: "reference_price_updated",
+        reprice_history: [
+          "2026-12-01T09:55:00Z",
+          "2026-12-01T10:00:00Z",
+        ],
+        last_reference_source: "midpoint",
+        last_reference_price: 90_900,
+      },
+    });
+    const bootstrap = makeBootstrap();
+    bootstrap.stealth_orders = makeStealthProjection([order]);
+    bootstrap.dashboard_state.stealth_orders = bootstrap.stealth_orders.orders;
+    const state = reduceConsoleState(createInitialConsoleState(), {
+      type: "bootstrap",
+      result: bootstrap,
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const view = new OperatorConsoleView(root, {
+      onSelectOrder: () => undefined,
+      onViewChange: () => undefined,
+      onStrategyScopeChange: () => undefined,
+      onStrategyQueryChange: () => undefined,
+    });
+
+    view.renderImmediately(buildOperatorConsoleViewModel(state));
+    const details = requiredElement(
+      root,
+      "#anchor-activity-details",
+    ) as HTMLDetailsElement;
+    details.open = true;
+
+    expect(requiredElement(root, "#strategy-facts").textContent).toContain(
+      "SCHEDULED",
+    );
+    expect(requiredElement(root, "#strategy-facts").textContent).toContain(
+      "2 recent successes",
+    );
+    expect(details.textContent).toContain("Current logical limit");
+    expect(details.textContent).toContain("Active venue limit");
+    expect(details.textContent).toContain("midpoint");
+    expect(details.textContent).toContain("reference price updated");
+    expect(requiredElement(root, "#evidence-list").textContent).toContain(
+      "Latest successful anchor reprice",
+    );
+
+    view.renderImmediately(buildOperatorConsoleViewModel(state));
+
+    expect(requiredElement(root, "#anchor-activity-details")).toBe(details);
+    expect(details.open).toBe(true);
+  });
+
   it("renders authoritative strategy, repricing, fee, and exposure details", () => {
     const order = makeRootOrder({
       status: "CANCELLED",

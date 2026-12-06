@@ -126,6 +126,120 @@ describe("operator console view model", () => {
     );
   });
 
+  it("projects bounded per-order anchor repricing activity", () => {
+    const root = makeRootOrder({
+      anchor_repricing_policy_json: {
+        enabled: true,
+        reference_price_source: "midpoint",
+      },
+      anchor_repricing_state_json: {
+        current_logical_limit_price: 90_000,
+        active_exchange_price: 90_005,
+        last_reprice_at: "2026-12-01T10:00:00Z",
+        next_reprice_at: "2026-12-01T10:05:00Z",
+        reprice_reason: "reference_price_updated",
+        reprice_history: [
+          "2026-12-01T09:55:00Z",
+          "2026-12-01T10:00:00Z",
+        ],
+        last_reference_source: "midpoint",
+        last_reference_price: 90_900,
+      },
+    });
+    const bootstrap = makeBootstrap();
+    bootstrap.stealth_orders = makeStealthProjection([root]);
+    bootstrap.dashboard_state.stealth_orders = bootstrap.stealth_orders.orders;
+    const state = reduceConsoleState(createInitialConsoleState(), {
+      type: "bootstrap",
+      result: bootstrap,
+    });
+
+    const selected = buildOperatorConsoleViewModel(state).selectedStrategy;
+
+    expect(selected?.anchorActivity).toEqual({
+      status: "SCHEDULED",
+      tone: "positive",
+      successfulReprices: 2,
+      lastRepriceAt: "2026-12-01T10:00:00Z",
+      nextRepriceAt: "2026-12-01T10:05:00Z",
+      currentLogicalLimitPrice: 90_000,
+      activeExchangePrice: 90_005,
+      lastReferenceSource: "midpoint",
+      lastReferencePrice: 90_900,
+      latestReason: "reference_price_updated",
+      profitabilityBlockReason: null,
+      pendingRearmRequestedAt: null,
+      pendingRearmDesiredLimitPrice: null,
+    });
+    expect(selected?.evidence).toContainEqual(
+      expect.objectContaining({
+        timestamp: "2026-12-01T10:00:00Z",
+        title: "Latest successful anchor reprice",
+      }),
+    );
+  });
+
+  it("classifies current anchor decisions without stale-block false positives", () => {
+    const activityStatus = (
+      policy: Readonly<Record<string, unknown>> | null,
+      anchorState: Readonly<Record<string, unknown>>,
+    ): string | undefined => {
+      const root = makeRootOrder({
+        anchor_repricing_policy_json: policy,
+        anchor_repricing_state_json: anchorState,
+      });
+      const bootstrap = makeBootstrap();
+      bootstrap.stealth_orders = makeStealthProjection([root]);
+      bootstrap.dashboard_state.stealth_orders = bootstrap.stealth_orders.orders;
+      const state = reduceConsoleState(createInitialConsoleState(), {
+        type: "bootstrap",
+        result: bootstrap,
+      });
+      return buildOperatorConsoleViewModel(state).selectedStrategy
+        ?.anchorActivity.status;
+    };
+
+    expect(
+      activityStatus(
+        { enabled: true },
+        {
+          next_reprice_at: "2026-12-01T10:05:00Z",
+          reprice_reason: "reference_price_updated",
+          last_profitability_block_reason: "stale prior block",
+        },
+      ),
+    ).toBe("SCHEDULED");
+    expect(
+      activityStatus(
+        { enabled: true },
+        {
+          next_reprice_at: "2026-12-01T10:05:00Z",
+          reprice_reason: "blocked_unprofitable",
+        },
+      ),
+    ).toBe("BLOCKED");
+    expect(
+      activityStatus(
+        { enabled: true },
+        {
+          reprice_reason: "blocked_unprofitable",
+          pending_rearm: { requested_at: "2026-12-01T10:02:00Z" },
+        },
+      ),
+    ).toBe("REARMING");
+    expect(
+      activityStatus(
+        { enabled: true },
+        {
+          next_reprice_at: "2026-12-01T10:05:00Z",
+          pending_rearm: { return_to_hidden: false },
+        },
+      ),
+    ).toBe("NOT SCHEDULED");
+    expect(activityStatus({ enabled: true }, {})).toBe("NOT SCHEDULED");
+    expect(activityStatus(null, {})).toBe("DISABLED");
+  });
+
   it("projects strategy, repricing, and fee-regime monitoring", () => {
     const root = makeRootOrder({
       status: "CANCELLED",

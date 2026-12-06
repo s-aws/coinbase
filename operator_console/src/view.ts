@@ -7,6 +7,7 @@ import type {
   StrategyScope,
 } from "./console-state";
 import type {
+  AnchorActivityViewModel,
   EvidenceItem,
   OperatorConsoleViewModel,
   SelectedStrategyViewModel,
@@ -169,6 +170,40 @@ function factCard(label: string, value: string, detail?: string): HTMLElement {
   if (detail !== undefined) {
     card.append(element("span", "fact-detail", detail));
   }
+  return card;
+}
+
+function readableStateValue(value: string | null): string {
+  return value === null ? "—" : value.replaceAll("_", " ");
+}
+
+function anchorFactCard(
+  policySummary: string,
+  activity: AnchorActivityViewModel,
+): HTMLElement {
+  const card = element("div", "fact-card");
+  const heading = element("span", "anchor-fact-heading");
+  heading.append(
+    element("span", "fact-label", "Anchor"),
+    badge(activity.status, activity.tone),
+  );
+  const activitySummary =
+    activity.status === "DISABLED"
+      ? "No repricing schedule"
+      : [
+          activity.lastRepriceAt === null
+            ? "No recent successful reprice"
+            : `Last ${formatTimestamp(activity.lastRepriceAt)}`,
+          activity.nextRepriceAt === null
+            ? "No next evaluation"
+            : `Next ${formatTimestamp(activity.nextRepriceAt)}`,
+          `${activity.successfulReprices} recent success${activity.successfulReprices === 1 ? "" : "es"}`,
+        ].join(" · ");
+  card.append(
+    heading,
+    element("strong", "fact-value", policySummary),
+    element("span", "fact-detail", activitySummary),
+  );
   return card;
 }
 
@@ -435,6 +470,11 @@ export class OperatorConsoleView {
                   </div>
 
                   <div class="fact-grid" id="strategy-facts"></div>
+
+                  <details class="anchor-activity" id="anchor-activity-details">
+                    <summary>View anchor repricing details</summary>
+                    <div class="anchor-activity-grid" id="anchor-activity-grid"></div>
+                  </details>
 
                   <section class="detail-section" aria-labelledby="progress-heading">
                     <div class="section-heading-row">
@@ -974,11 +1014,12 @@ export class OperatorConsoleView {
       factCard("Visibility", formatNumber(order.visibility_score)),
       factCard("Reveal condition", model.conditionSummary),
       factCard("Sizing", model.sizingSummary),
-      factCard("Anchor", model.anchorSummary),
+      anchorFactCard(model.anchorSummary, model.anchorActivity),
       factCard("Exchange exposure", model.exposureSummary),
       factCard("Created", formatTimestamp(order.created_at ?? null)),
       factCard("Last placement", formatTimestamp(order.last_placement_at ?? null)),
     );
+    this.#renderAnchorActivity(model.anchorActivity);
 
     const totalSize = order.total_size ?? 0;
     const executedSize = order.executed_size ?? 0;
@@ -1009,6 +1050,55 @@ export class OperatorConsoleView {
 
     this.#renderFamily(model.familyOrders, order.client_order_id);
     this.#renderEvidence(model.evidence);
+  }
+
+  #renderAnchorActivity(activity: AnchorActivityViewModel): void {
+    const details = requiredElement(this.#root, "#anchor-activity-details");
+    details.hidden = activity.status === "DISABLED";
+    const grid = requiredElement(this.#root, "#anchor-activity-grid");
+    const reference = [
+      activity.lastReferenceSource?.replaceAll("_", " ") ?? null,
+      activity.lastReferencePrice === null
+        ? null
+        : formatPrice(activity.lastReferencePrice),
+    ]
+      .filter((value): value is string => value !== null)
+      .join(" · ");
+    const cards = [
+      factCard(
+        "Current logical limit",
+        formatPrice(activity.currentLogicalLimitPrice),
+      ),
+      factCard("Active venue limit", formatPrice(activity.activeExchangePrice)),
+      factCard("Latest reference", reference === "" ? "—" : reference),
+      factCard("Latest decision", readableStateValue(activity.latestReason)),
+      factCard(
+        "Last successful reprice",
+        formatTimestamp(activity.lastRepriceAt),
+      ),
+      factCard("Next evaluation", formatTimestamp(activity.nextRepriceAt)),
+    ];
+    if (
+      activity.status === "BLOCKED" &&
+      activity.profitabilityBlockReason !== null
+    ) {
+      cards.push(
+        factCard(
+          "Profitability block",
+          readableStateValue(activity.profitabilityBlockReason),
+        ),
+      );
+    }
+    if (activity.status === "REARMING") {
+      cards.push(
+        factCard(
+          "Pending rearm",
+          `Desired ${formatPrice(activity.pendingRearmDesiredLimitPrice)}`,
+          `Requested ${formatTimestamp(activity.pendingRearmRequestedAt)}`,
+        ),
+      );
+    }
+    grid.replaceChildren(...cards);
   }
 
   #renderFamily(

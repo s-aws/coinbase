@@ -1017,6 +1017,43 @@ code {
   margin-top: 1rem;
 }
 
+.anchor-fact-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.anchor-fact-heading .badge {
+  flex: none;
+}
+
+.anchor-activity {
+  margin-top: 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.012);
+}
+
+.anchor-activity > summary {
+  padding: 0.72rem 0.85rem;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.7rem;
+  font-weight: 650;
+}
+
+.anchor-activity[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+.anchor-activity-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.65rem;
+  padding: 0.75rem;
+}
+
 .detail-section {
   margin-top: 1.1rem;
   padding: 1.1rem;

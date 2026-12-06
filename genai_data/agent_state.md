@@ -2,6 +2,41 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved compact per-order anchor
+  repricing observability correction.
+- Completed objective: keep the selected strategy view glanceable while exposing
+  whether anchor repricing is scheduled, rearming, blocked, unscheduled, or
+  disabled plus its latest current-state evidence.
+- Implementation approval: the operator explicitly approved the compact
+  progressive-disclosure recommendation, existing-state-only implementation,
+  regression coverage, complete validation, graph/state reconciliation, and
+  task-ending commit on 2026-12-06. Historical price transitions are explicitly
+  deferred.
+- Implemented boundary: one bounded anchor-activity view model derives current
+  status, schedule, recent successful count, logical/venue limits, reference,
+  decision, profitability block, and rearm evidence from the existing
+  projection. A compact status card and native collapsed detail disclosure
+  render that state, and one latest-success entry joins the existing bounded
+  evidence list.
+- Accuracy boundary: successful anchor evidence comes from `reprice_history`,
+  because `last_reprice_at` is also used by manual moves. Exact terminal-cancel
+  intents are not labeled rearming or scheduled, and a stale profitability
+  reason cannot override a newer successful decision.
+- Interaction contract: the disclosure node is mounted once and remains
+  attached and open across equivalent live projection renders; only its
+  noninteractive values are refreshed.
+- Validation evidence: deterministic protocol generation, lint, TypeScript
+  checking, 120 frontend tests, production build, and asset verification pass.
+  The complete non-external Python gate passes 2,248 tests with 11 opt-in
+  external tests deselected. Repository graph evidence was reviewed and
+  rebuilt with 445 files, 12,602 symbols, 1,788 indexed tests, and zero parse,
+  fatal, history, or mismatch findings.
+- Operational boundary: no runtime, production database, Coinbase API,
+  deployment, restart, or Git push was touched.
+- Explicit non-goals: no historical old-price/new-price ledger, chart, new tab,
+  modal, raw JSON, protocol/schema/backend/database/order-lifecycle behavior,
+  deployment, runtime restart, or Git-push change.
+
 - Workflow stage: `COMPLETE` for the approved strategy-navigation action
   stability correction.
 - Completed objective: preserve an unchanged strategy-row DOM node across
