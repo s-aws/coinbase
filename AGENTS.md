@@ -13,6 +13,8 @@ This project runs on **Linux**. Repository setup and validation commands use Bas
 
 ## Hard Constraints (non-negotiable)
 
+- Make the smallest code change that fully satisfies the approved scope. If
+  that is not possible, stop and tell the user why before changing code.
 - Use `client_order_id` for all internal tracking; use `order_id` only for exchange APIs.
   Full rules: `genai_data/ORDER_ID_HANDLING.md`.
 - Single code path per behavior; do not introduce parallel implementations.

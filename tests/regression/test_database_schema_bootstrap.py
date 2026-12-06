@@ -74,6 +74,7 @@ def fresh_runtime_schema(monkeypatch):
                 sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name))
             )
         monkeypatch.setenv("PGOPTIONS", f"-c search_path={schema_name}")
+        monkeypatch.setenv("DEPLOYMENT_DATABASE_MODE", "fresh")
         yield schema_name
     finally:
         with admin_db.get_cursor() as cursor:

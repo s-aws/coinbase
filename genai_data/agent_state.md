@@ -2,6 +2,32 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved runtime-bootstrap test
+  environment isolation correction.
+- Completed objective: runtime-bootstrap subprocess regressions are independent
+  of an operator's ambient `DEPLOYMENT_DATABASE_MODE` while preserving explicit
+  coverage of both `fresh` and `existing` modes.
+- Evidence: with `DEPLOYMENT_DATABASE_MODE=existing` exported by the operator,
+  three fresh-schema tests copied that value through `os.environ.copy()` and
+  correctly caused the production bootstrap to reject their empty isolated
+  schemas. Production mode selection behaved as designed; the tests did not
+  own their mode input.
+- Implementation approval: the operator explicitly approved the narrow test
+  hardening plan, complete validation under ambient `existing`, graph/state
+  reconciliation, and task-ending commit on 2026-12-06.
+- Approved boundary: the existing fresh-schema fixture will set exact `fresh`,
+  so its subprocesses cannot inherit an operator's ambient mode; tests that
+  exercise invalid or existing modes retain their explicit overrides. The
+  complete suite will run with ambient exact `existing`.
+- Implemented change: one fixture environment assignment; production source,
+  scripts, and documentation are unchanged.
+- Validation evidence: Python compilation and `git diff --check` pass. The
+  complete suite passed under ambient `DEPLOYMENT_DATABASE_MODE=existing` with
+  2,248 tests passed and 11 opt-in external tests deselected.
+- Explicit non-goals: no production bootstrap/schema/deployment behavior,
+  runtime database, Coinbase, runtime process, Tailscale, operator UI/API,
+  product catalog, performance budget, Git push, or deployment change.
+
 - Workflow stage: `COMPLETE` for the explicitly approved populated-runtime
   database deployment mode.
 - Completed objective: the canonical foreground launcher can restart against
