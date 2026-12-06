@@ -113,6 +113,8 @@ Automatic revealed anchor repricing and manual Rehide share
 and `consume_anchor_rearm_cancellation`. They request cancellation and create
 no replacement inline. Only exact zero-fill terminal confirmation returns the
 same logical order to HIDDEN; its normal condition policy owns later reveals.
+An anchor price that quantizes to the current venue price is a no-op and must
+not create cancellation or rearm intent.
 
 Manual Rehide preserves price, conditions, sizing, linkage, and repricing
 metrics. It requires one fully accounted zero-fill placement, bridge readiness,

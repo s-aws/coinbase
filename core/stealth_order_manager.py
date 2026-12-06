@@ -1897,7 +1897,9 @@ class StealthOrderManager:
         policy = RepricingPolicy.coerce(policy)
         price_delta = abs(float(desired_price) - float(current_price))
         hysteresis_abs = abs(float(current_price)) * (policy.hysteresis_bps / 10000.0)
-        if price_delta < max(policy.min_price_change, hysteresis_abs):
+        if price_delta == 0 or price_delta < max(
+            policy.min_price_change, hysteresis_abs
+        ):
             return True
 
         last_reprice_at = self._parse_runtime_datetime(state.get("last_reprice_at"))

@@ -153,6 +153,35 @@ def test_fully_revealed_reprice_persists_cancel_intent_without_replacement(
 
 
 @pytest.mark.regression
+def test_revealed_reprice_skips_quantized_noop():
+    order = _revealed_order()
+    order["anchor_repricing_policy_json"].update({
+        "slide_mode": True,
+        "max_step_per_reprice": 0.01,
+    })
+    manager = _manager_for(order)
+    manager._update_stealth_order = MagicMock(return_value=True)
+    rest_client = MagicMock()
+    manager.rest_client = rest_client
+
+    result = manager._apply_revealed_anchor_reprice(
+        order=order,
+        policy=order["anchor_repricing_policy_json"],
+        state=order["anchor_repricing_state_json"],
+        market_data={"bid": 77145.0, "ask": 77155.0, "price": 77150.0},
+        desired_price=77150.0,
+        target_price=77200.0,
+        max_boundary_price=77300.0,
+        reprice_reason="reference_price_updated_slide_step",
+    )
+
+    assert result is False
+    assert "pending_rearm" not in order["anchor_repricing_state_json"]
+    manager._update_stealth_order.assert_not_called()
+    rest_client.cancel_orders.assert_not_called()
+
+
+@pytest.mark.regression
 def test_reprice_skips_terminal_fill_truth(monkeypatch):
     order = _revealed_order(executed_size=25.0)
     manager = _manager_for(order)

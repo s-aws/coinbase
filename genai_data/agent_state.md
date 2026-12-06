@@ -2,6 +2,36 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved anchor-reprice no-op safety
+  correction.
+- Completed objective: prevent an anchor price that quantizes to the active
+  venue price from canceling and rearming a revealed order at the identical
+  price.
+- Implementation approval: after reviewing exact durable state for
+  `client_order_id` `8e3e082a-0ee7-4045-9f91-f42002b05282`, the operator
+  approved the minimal backend guard, one revealed-order regression, complete
+  validation, graph/state reconciliation, task commit, and post-commit runtime
+  restart on 2026-12-06.
+- Root cause: slide mode deliberately clears the minimum-change and hysteresis
+  gates. When a configured quote-unit step was smaller than the product price
+  increment, nearest-tick normalization returned the current price and the
+  strict less-than gate treated zero movement as actionable.
+- Implemented boundary: `_should_skip_anchor_reprice` now rejects exact zero
+  price delta before any cancellation/rearm request. Policy values, tick
+  normalization, nonzero threshold equality, and operator-console behavior are
+  unchanged; the engine does not silently enlarge a configured slide step.
+- Regression evidence: a revealed slide-mode no-op returns false, creates no
+  `pending_rearm`, performs no persistence write, and sends no Coinbase cancel.
+- Validation evidence: Python compilation and `git diff --check` pass. The
+  complete non-external suite passes 2,249 tests with 11 opt-in external tests
+  deselected. Repository graph rebuild passes with 445 files, 12,603 symbols,
+  1,789 indexed tests, 223 semantic records, and zero parse, fatal, history, or
+  evidence findings.
+- Operational boundary: the correction does not alter the existing order or
+  its mistaken `$0.01` GOL slide step. The approved supported runtime restart
+  follows the clean task commit; no order, database, Coinbase API, or Git push
+  mutation is part of this change.
+
 - Workflow stage: `COMPLETE` for the approved compact per-order anchor
   repricing observability correction.
 - Completed objective: keep the selected strategy view glanceable while exposing
