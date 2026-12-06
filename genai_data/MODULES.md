@@ -23,7 +23,7 @@ Use it to find the single canonical behavior path before editing.
   `scripts/operator_console.sh`
 - Guarded database-only deployment entry point:
   `scripts/bootstrap_runtime_database.sh`
-- Runtime schema/fresh-state/reset orchestration: `database/schema.py`
+- Runtime schema/state/reset orchestration: `database/schema.py`
 - Dashboard request handlers/state broadcast: `dashboard_server.py`
 - Operator-console production asset verification and same-listener HTTP
   delivery: `operator_api/static_assets.py`
@@ -97,9 +97,10 @@ Bootstraps:
 
 It deliberately does not create or migrate the full database schema. Normal
 deployment enters through `scripts/deploy_runtime.sh`, which validates the
-release, runs the fixed reference-host performance gate, bootstraps a fresh
-trading database, launches this module paused, and verifies both operator
-WebSocket and built-console health while remaining attached to the process.
+release, runs the fixed reference-host performance gate, bootstraps the
+explicitly selected fresh or populated-existing trading database, launches
+this module paused, and verifies both operator WebSocket and built-console
+health while remaining attached to the process.
 
 ### `order.py`
 Retained Python compatibility adapter for declarative spans and the legacy
@@ -655,12 +656,15 @@ race the retention worker's table creation.
 
 ### `database/schema.py`
 Single ordered additive bootstrap for all required runtime trading tables.
-It also owns fresh-deployment and required-table verification. Guarded
-deployment, isolated test provisioning, and destructive reset recreation use
-this path so initializer coverage cannot drift between entry points. The
-lifecycle outbox and delivery metadata are therefore provisioned everywhere;
-runtime lifecycle producers atomically enqueue transition evidence through the
-existing execution-persistence adapter.
+It also owns shared deployment-table inspection, explicit fresh/existing-state
+verification, and required-table verification. Existing mode requires the full
+canonical set plus nonempty state; the guarded launcher compares exact table
+counts before and after the additive bootstrap. Guarded deployment, isolated
+test provisioning, and destructive reset recreation use this path so
+initializer coverage cannot drift between entry points. The lifecycle outbox
+and delivery metadata are therefore provisioned everywhere; runtime lifecycle
+producers atomically enqueue transition evidence through the existing
+execution-persistence adapter.
 
 ### `scripts/validate_release.sh`
 Read-only release gate for a clean worktree. Runs the canonical locked
@@ -697,15 +701,17 @@ sequences.
 Foreground runtime deployment owner. Rejects disabled reconciliation and an
 existing dashboard, runs release validation, runs the reference-host
 performance gate, repeats production-asset verification, and only then performs
-runtime-database bootstrap. It forces paused startup through `python -m main`,
-verifies stable `PAUSED` admin status and built-console HTTP health, then waits
-on the engine for an external supervisor.
+runtime-database bootstrap in the environment-selected mode. It forces paused
+startup through `python -m main`, verifies stable `PAUSED` admin status and
+built-console HTTP health, then waits on the engine for an external supervisor.
 
 ### `scripts/bootstrap_runtime_database.sh`
 Operator-facing runtime schema deployment entry point. Requires explicit
-`COINBASE_DB_*` values, validates connected database/user identity and fresh
-trading state read-only, permits only existing candle/tick telemetry, delegates
-schema work to `database.schema`, and never starts the trading engine.
+`COINBASE_DB_*` values, validates connected database/user identity and exact
+`DEPLOYMENT_DATABASE_MODE` (`fresh` by default or explicit `existing`), permits
+only existing candle/tick telemetry, delegates schema work to
+`database.schema`, and never starts the trading engine. Existing mode requires
+all canonical tables, nonempty state, and unchanged required-table row counts.
 
 ### `scripts/runtime_healthcheck.py`
 Correlated `v1.runtime.status` poller used by deployment. A healthy result requires

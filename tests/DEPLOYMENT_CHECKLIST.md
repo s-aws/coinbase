@@ -58,13 +58,18 @@ export COINBASE_DB_USER="..."
 export COINBASE_DB_PASSWORD="..."
 export COINBASE_API_KEY="..."
 export COINBASE_API_SECRET="..."
+# Set only for a populated canonical restart; omission selects fresh mode.
+# export DEPLOYMENT_DATABASE_MODE="existing"
 ```
 
-The selected database must be a fresh trading instance. Required runtime
-tables may be absent or already provisioned for a retry, but every existing
-runtime table must contain zero rows. `market_candle_1m` and `market_tick` are
-the only additional public tables allowed; their telemetry rows may be
-preserved. Unknown public tables or existing trading state fail closed.
+`DEPLOYMENT_DATABASE_MODE` defaults to exact `fresh`. In that mode, required
+runtime tables may be absent or already provisioned for a retry, but every
+existing runtime table must contain zero rows. Exact `existing` is the only
+populated-state mode: it requires every canonical table and nonempty trading
+state, and the bootstrap fails if any required-table row count changes.
+`market_candle_1m` and `market_tick` are the only additional public tables
+allowed in either mode; their telemetry rows may be preserved. Unknown public
+tables fail closed.
 
 The required set includes the non-cascading `stealth_lifecycle_outbox` and its
 delivery metadata. Runtime lifecycle producers atomically enqueue immutable
@@ -95,7 +100,11 @@ Tailscale's persistent operator; setup refuses to replace another operator.
 Run the foreground deployment entry point:
 
 ```bash
+# New empty trading database
 ./scripts/deploy_runtime.sh
+
+# Complete populated canonical trading database
+DEPLOYMENT_DATABASE_MODE=existing ./scripts/deploy_runtime.sh
 ```
 
 The launcher:
@@ -115,8 +124,9 @@ The launcher:
    frontend entry point, without resolving a second dependency graph;
 6. runs `scripts/bootstrap_runtime_database.sh`, which requires every
    `COINBASE_DB_*` value, verifies connected database/user identity, enforces
-   fresh trading state, applies `database.schema`, and verifies all required
-   tables;
+   the selected fresh/existing state contract, applies `database.schema`, and
+   verifies all required tables plus exact existing-mode row-count
+   preservation;
 7. starts the single canonical runtime entry point, `python -m main`, with
    startup admission paused;
 8. requires unresolved stealth placement attempts to reconcile against fully

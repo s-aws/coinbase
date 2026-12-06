@@ -2,6 +2,49 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the explicitly approved populated-runtime
+  database deployment mode.
+- Completed objective: the canonical foreground launcher can restart against
+  an explicitly selected, populated canonical runtime database without
+  weakening the existing fresh-database guard or deleting durable state.
+- Implementation approval: after deployment commit `39827ebc` passed release,
+  frontend, and performance validation but failed the read-only fresh-state
+  check on 20 legitimate production rows, the operator explicitly approved
+  the existing-database mode, regression coverage, living-documentation and
+  graph reconciliation, complete local validation, and task commit on
+  2026-12-06.
+- Approved contract: `DEPLOYMENT_DATABASE_MODE` defaults to `fresh`; only the
+  exact explicit value `existing` selects populated-state deployment. Both
+  modes retain exact configured database/user identity checks and the known
+  public-table allowlist. Existing mode requires every canonical runtime table
+  plus nonempty trading state, snapshots every required-table row count, runs
+  the single canonical additive schema bootstrap, verifies the complete schema,
+  and fails closed if any required-table row count changes. Fresh mode retains
+  its zero-row requirement before and after bootstrap.
+- Implemented boundary: `database.schema` now owns one shared deployment-table
+  inspection path plus explicit fresh/existing verifiers. The guarded bootstrap
+  validates the exact mode before connecting, performs the selected precheck,
+  calls the single additive schema initializer, verifies all 15 canonical
+  tables, and repeats the state check; existing mode compares the complete
+  before/after count map. Regression coverage exercises invalid mode, fresh
+  rejection, populated-state preservation, incomplete existing schema, and
+  empty existing schema. Living deployment/schema references are reconciled.
+- Validation evidence: shell and Python syntax, both script help paths, and
+  `git diff --check` pass. The complete local non-external gate passed 2,248
+  tests with 11 opt-in external tests deselected. Repository graph rebuild and
+  check pass with 445 files, 12,598 symbols, 1,788 indexed tests, 223 semantic
+  records, zero parse/fatal/history errors, and zero mismatches.
+- Operational boundary: validation used only the isolated test database on
+  `127.0.0.1:9876`. No production database, Coinbase API, runtime process,
+  deployment, Resume, push, or Tailscale state was touched. A populated
+  deployment still requires an explicit later invocation with
+  `DEPLOYMENT_DATABASE_MODE=existing`; default mode remains `fresh`.
+- Explicit non-goals: no destructive reset, row deletion, production-database
+  execution during implementation/validation, schema redesign, trading,
+  Coinbase access, runtime Resume, automatic deployment/restart, Tailscale,
+  operator protocol/UI, performance-budget, product-catalog, or Git-push
+  change.
+
 - Workflow stage: `COMPLETE` for the explicitly approved deployment-lock
   inheritance correction.
 - Completed objective: one nonblocking deployment launcher lock covers the

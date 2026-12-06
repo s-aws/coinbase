@@ -12,10 +12,12 @@ Usage:
   ./scripts/deploy_runtime.sh
 
 Validates a clean release, runs the exact reference-host performance gate,
-verifies and bootstraps a fresh runtime database, starts the canonical
-`python -m main` entry point with admission paused, and waits for both the
-dashboard authority and built operator-console assets to report health. Remote
-browser access must first be configured by setup.sh or
+verifies and bootstraps the explicitly selected runtime-database mode, starts
+the canonical `python -m main` entry point with admission paused, and waits for
+both the dashboard authority and built operator-console assets to report
+health. DEPLOYMENT_DATABASE_MODE defaults to `fresh`; set it to exact
+`existing` only to preserve and restart a complete populated canonical runtime
+database. Remote browser access must first be configured by setup.sh or
 scripts/configure_operator_access.sh; deployment verifies the persistent
 Tailscale Serve proxy and sources its generated loopback/identity contract.
 

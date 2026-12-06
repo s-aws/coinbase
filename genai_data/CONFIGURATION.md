@@ -38,23 +38,34 @@ Both test guards block accidental localhost production-port use unless
 #### Runtime schema deployment contract
 
 Set every runtime `COINBASE_DB_*` variable explicitly. The guarded database
-entry point derives its target only from those variables, verifies connected
-database/user identity and fresh trading state read-only, then applies the
-canonical schema:
+entry point derives its target only from those variables and verifies connected
+database/user identity. `DEPLOYMENT_DATABASE_MODE` defaults to exact `fresh`;
+exact `existing` is the only opt-in for a populated canonical runtime database.
+The default preparation command is:
 
 ```bash
 ./scripts/bootstrap_runtime_database.sh
 ```
 
 `scripts/bootstrap_runtime_database.sh` requires all five runtime database
-variables and accepts no duplicate target-confirmation argument. Required
-runtime tables may be absent or already provisioned for a retry, but every
-existing required table must be empty. Only `market_candle_1m` and
-`market_tick` may coexist as additional public tables; their telemetry data is
-allowed. Unknown tables or trading rows fail closed. `database/schema.py` owns
-the ordered, idempotent implementation and fresh-state verifier shared by
-deployment, test provisioning, and reset recreation. Direct `python -m main`
-startup deliberately performs no full schema bootstrap.
+variables and accepts no duplicate target-confirmation argument. In default
+`fresh` mode, required runtime tables may be absent or already provisioned for
+a retry, but every existing required table must be empty. A populated restart
+must be explicit:
+
+```bash
+DEPLOYMENT_DATABASE_MODE=existing \
+    ./scripts/bootstrap_runtime_database.sh
+```
+
+Existing mode requires the complete canonical table set and at least one
+trading row. It snapshots every required-table row count, applies the same
+ordered additive bootstrap, verifies the complete schema, and fails if any
+count changes. Both modes permit only `market_candle_1m` and `market_tick` as
+additional public tables; unknown tables fail closed. `database/schema.py`
+owns the shared inspection, fresh/existing state verifiers, and idempotent
+implementation used by deployment, test provisioning, and reset recreation.
+Direct `python -m main` startup deliberately performs no full schema bootstrap.
 
 The complete safe deployment path is:
 
@@ -402,11 +413,18 @@ Do not introduce duplicate global settings when a per-order canonical field alre
 # isolated test database and is already composed by deploy_runtime.sh.
 ./scripts/run_performance_gate.sh
 
-# Database-only preparation after setting all COINBASE_DB_* values
+# Fresh database-only preparation after setting all COINBASE_DB_* values
 ./scripts/bootstrap_runtime_database.sh
 
-# Complete foreground deployment after setting DB/API variables
+# Existing populated database-only preparation
+DEPLOYMENT_DATABASE_MODE=existing \
+    ./scripts/bootstrap_runtime_database.sh
+
+# Fresh complete foreground deployment after setting DB/API variables
 ./scripts/deploy_runtime.sh
+
+# Existing populated complete foreground deployment
+DEPLOYMENT_DATABASE_MODE=existing ./scripts/deploy_runtime.sh
 
 # The launcher is single-instance per OS user. Its external flock supervisor
 # retains the deployment lock while closing the descriptor in all deployment

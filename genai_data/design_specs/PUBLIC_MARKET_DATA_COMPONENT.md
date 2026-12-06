@@ -976,7 +976,7 @@ database, exchange activity, or Git-push behavior changed.
 
 ## Fresh-Database Warm-Load Amendment
 
-`market_tick` remains optional lazy telemetry outside the canonical 14-table
+`market_tick` remains optional lazy telemetry outside the canonical 15-table
 deployment schema. On a fresh database, `PublicMarketDataComponent.start()`
 starts the recorder and then the metrics warm-load worker. Recorder retention
 also begins asynchronously, so the history SELECT could previously win the

@@ -127,12 +127,13 @@ durable projection, retry, quarantine, and exact-requeue owner for those rows.
   `StealthOrderManager` hold working execution state; dashboard payloads,
   event-stream rows, and lifecycle audit markers are projections and must not
   be used as competing sources of order truth.
-- `database/schema.py` is the single ordered additive bootstrap plus
-  fresh-state/required-table verifier, shared by deployment, test provisioning,
-  and destructive reset recreation.
+- `database/schema.py` is the single ordered additive bootstrap plus shared
+  schema-ownership, fresh/existing-state, and required-table verification,
+  used by deployment, test provisioning, and destructive reset recreation.
 - `scripts/bootstrap_runtime_database.sh` is the database-only deployment
-  boundary: mandatory explicit variables, read-only database/user/fresh-state
-  validation, bootstrap, and required-table verification.
+  boundary: mandatory explicit variables, read-only database/user and selected
+  state validation, bootstrap, required-table verification, and existing-mode
+  row-count preservation proof.
 - `scripts/deploy_runtime.sh` composes the clean release gate, exact
   reference-host performance gate, database bootstrap, canonical paused
   runtime, operator WebSocket health proof, and built-console health proof
@@ -942,18 +943,22 @@ not part of the managed stealth reveal-condition lifecycle.
 
 `database/schema.py::initialize_database_schema()` invokes those definitions
 in dependency order, `verify_database_schema()` checks the required set,
-`verify_fresh_runtime_database()` rejects unknown public tables or existing
-trading rows, and `REQUIRED_TABLES` exposes canonical names. Fresh deployment
-enters through foreground `scripts/deploy_runtime.sh`: clean release validation,
-the clean-commit reference-host performance gate, database-only bootstrap,
-canonical paused `main` launch, and live dashboard health proof. The timing
-gate uses only the isolated test database and executes before runtime-database
-bootstrap. `scripts/bootstrap_runtime_database.sh` remains the database-only
-entry point. The destructive reset uses the same initialization and required
-table verification after dropping public tables, but is never called by
-deployment automation. Direct reset-script execution then preserves its
-best-effort authenticated candle backfill. The tool reports incomplete history
-without changing successful required-schema recreation into reset failure.
+`inspect_runtime_database()` rejects unknown public tables and returns
+required-table row counts, and the fresh/existing verifiers apply their state
+contracts. `REQUIRED_TABLES` exposes canonical names. Foreground
+`scripts/deploy_runtime.sh` composes clean release validation, the clean-commit
+reference-host performance gate, database-only bootstrap, canonical paused
+`main` launch, and live dashboard health proof. Database mode defaults to
+`fresh`; exact `existing` requires all canonical tables plus nonempty state and
+proves required-table row counts are unchanged across the additive bootstrap.
+The timing gate uses only the isolated test database and executes before
+runtime-database bootstrap. `scripts/bootstrap_runtime_database.sh` remains the
+database-only entry point. The destructive reset uses the same initialization
+and required-table verification after dropping public tables, but is never
+called by deployment automation. Direct reset-script execution then preserves
+its best-effort authenticated candle backfill. The tool reports incomplete
+history without changing successful required-schema recreation into reset
+failure.
 
 Analytics support tables are created lazily by their telemetry paths rather
 than included in the required runtime bootstrap:
@@ -963,8 +968,8 @@ than included in the required runtime bootstrap:
 - `market_candle_1m` (optional exact-decimal archival candles retained for
   future analysis; no current runtime reader)
 
-Those two tables are the only non-runtime public tables allowed by the fresh
-deployment guard, and their existing rows do not make a trading target stale.
+Those two tables are the only non-runtime public tables allowed by either
+deployment mode, and their existing rows do not determine trading-state mode.
 
 ## Dashboard and Operator Interface
 

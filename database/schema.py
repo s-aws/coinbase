@@ -55,9 +55,10 @@ REQUIRED_TABLES: tuple[str, ...] = tuple(
     table_name for table_name, _initializer in SCHEMA_INITIALIZERS
 )
 
-# Runtime deployments are fresh trading instances. Existing market telemetry
-# is allowed because operator reset/provisioning intentionally preserves or
-# backfills it outside the canonical trading schema.
+# Runtime deployments use an explicitly selected fresh or existing-state mode.
+# Existing market telemetry is allowed because operator reset/provisioning
+# intentionally preserves or backfills it outside the canonical trading
+# schema.
 ALLOWED_DEPLOYMENT_TABLES: frozenset[str] = frozenset(
     {"market_candle_1m", "market_tick"}
 )
@@ -97,16 +98,15 @@ def verify_database_schema(db: PostgresDB | None = None) -> None:
             schema_db.disconnect()
 
 
-def verify_fresh_runtime_database(
+def inspect_runtime_database(
     db: PostgresDB | None = None,
 ) -> dict[str, int]:
-    """Verify deployment has no pre-existing trading state.
+    """Return required-table row counts after verifying schema ownership.
 
-    Required runtime tables may be absent or already provisioned, which keeps
-    a failed fresh deployment retryable. Any existing required table must be
-    empty. Only the two separately owned telemetry tables may coexist with the
-    runtime schema; an unknown public table fails closed instead of silently
-    deploying over an unintended database.
+    Required runtime tables may be absent before a fresh bootstrap. Only the
+    two separately owned telemetry tables may coexist with the runtime schema;
+    an unknown public table fails closed instead of silently deploying over an
+    unintended database.
 
     Returns:
         Exact row counts for required runtime tables that already exist.
@@ -128,7 +128,7 @@ def verify_fresh_runtime_database(
         unexpected_tables = sorted(present_tables - allowed_tables)
         if unexpected_tables:
             raise RuntimeError(
-                "Fresh runtime database contains unsupported public tables: "
+                "Runtime database contains unsupported public tables: "
                 f"{unexpected_tables}"
             )
 
@@ -147,24 +147,59 @@ def verify_fresh_runtime_database(
                     )
                     row_counts[table_name] = int(cursor.fetchone()[0])
 
-        nonempty_tables = {
-            table_name: row_count
-            for table_name, row_count in row_counts.items()
-            if row_count > 0
-        }
-        if nonempty_tables:
-            detail = ", ".join(
-                f"{table_name}={row_count}"
-                for table_name, row_count in sorted(nonempty_tables.items())
-            )
-            raise RuntimeError(
-                "Fresh runtime database contains existing trading state: "
-                f"{detail}"
-            )
         return row_counts
     finally:
         if owns_connection:
             schema_db.disconnect()
+
+
+def verify_fresh_runtime_database(
+    db: PostgresDB | None = None,
+) -> dict[str, int]:
+    """Verify deployment has no pre-existing trading state."""
+
+    row_counts = inspect_runtime_database(db)
+    nonempty_tables = {
+        table_name: row_count
+        for table_name, row_count in row_counts.items()
+        if row_count > 0
+    }
+    if nonempty_tables:
+        detail = ", ".join(
+            f"{table_name}={row_count}"
+            for table_name, row_count in sorted(nonempty_tables.items())
+        )
+        raise RuntimeError(
+            "Fresh runtime database contains existing trading state: "
+            f"{detail}"
+        )
+    return row_counts
+
+
+def verify_existing_runtime_database(
+    db: PostgresDB | None = None,
+) -> dict[str, int]:
+    """Verify an explicit existing-state deployment target.
+
+    Existing mode is intentionally stricter than a generic schema bootstrap:
+    every canonical runtime table must already exist, at least one must contain
+    durable trading state, and no unknown public table may coexist with the
+    runtime schema.
+    """
+
+    row_counts = inspect_runtime_database(db)
+    missing_tables = sorted(set(REQUIRED_TABLES) - set(row_counts))
+    if missing_tables:
+        raise RuntimeError(
+            "Existing runtime database is missing required tables: "
+            f"{missing_tables}"
+        )
+    if not any(row_count > 0 for row_count in row_counts.values()):
+        raise RuntimeError(
+            "Existing runtime database contains no trading state; "
+            "use DEPLOYMENT_DATABASE_MODE=fresh"
+        )
+    return row_counts
 
 
 if __name__ == "__main__":

@@ -42,9 +42,10 @@ count consumption, and the fact that the source had been decided.
 - Parent/child history is deliberately flat: every execution child links to
   the original root even when a later child caused it.
 - `ClaimLedger` is process-local and intentionally disposable.
-- The deployment contract uses an operator-provisioned fresh runtime database;
-  economic fields and existing flat lineage cannot safely reconstruct a unique
-  historical terminal cause.
+- Fresh deployments contain no historical state. Explicit existing-state
+  deployments preserve the durable decision table; economic fields and flat
+  lineage alone still cannot safely reconstruct a unique historical terminal
+  cause.
 
 ## Accepted Decision
 
@@ -155,8 +156,8 @@ creates a substitute child.
 - No economic-value duplicate matching or deterministic child-ID-only scheme.
 - No broad rewrite of ordinary stealth-order creation.
 - No historical inference or backfill of terminal decisions.
-- No deployment against an existing populated runtime instance and no
-  destructive database action.
+- No deployment-mode change within this design and no destructive database
+  action.
 
 ## Alternatives Rejected
 
@@ -218,4 +219,4 @@ partial-fill strategy require a separate reviewed design.
 | Required adapter/composition | `database/execution_persistence.py`, `main.py` | `tests/regression/test_execution_core_contract.py` |
 | Engine replay/recovery | `core/order_engine.py` | `tests/regression/test_terminal_follow_up_recovery.py`, `tests/unit/test_filled_followup_dedup.py` |
 | Manager/bridge typed handoff | `core/stealth_order_manager.py`, `bridges/stealth_order_bridge.py` | follow-up manager, scheduler, operator-stop, and flat-hierarchy regression suites |
-| Canonical fresh schema | `database/schema.py`, `database/order.py` | `tests/regression/test_database_schema_bootstrap.py` |
+| Canonical runtime schema | `database/schema.py`, `database/order.py` | `tests/regression/test_database_schema_bootstrap.py` |

@@ -197,6 +197,10 @@ export COINBASE_DB_NAME="<initialized-database-name>"
 export COINBASE_DB_USER="postgres"
 export COINBASE_DB_PASSWORD="<database-password>"
 
+# Omit for a first deployment into an empty database. Uncomment exact
+# `existing` only when restarting a complete populated canonical database.
+# export DEPLOYMENT_DATABASE_MODE="existing"
+
 # deploy_runtime.sh sources the setup-generated loopback/identity settings.
 # Source them explicitly only when starting python -m main by hand.
 source .local/operator-access.env
@@ -224,17 +228,26 @@ cache-write failure cannot make the UI disagree with the live runtime.
 The database defaults are `127.0.0.1:5432/postgres` with user/password
 `postgres`/`postgres`, so deployment requires every database variable
 explicitly. The guarded bootstrap derives its target from those variables and
-performs the identity/fresh-state check itself:
+performs the identity/state check itself. It defaults to strict `fresh` mode:
 
 ```bash
 ./scripts/bootstrap_runtime_database.sh
 ```
 
-The script refuses missing variables, unknown public tables, or existing
-trading rows; telemetry tables are allowed. It invokes the additive and
-idempotent `database.schema` implementation and verifies every required table.
-It does not delete rows/tables, contact Coinbase, or start the engine.
-`main.py` deliberately does not perform full schema DDL.
+For a restart against populated canonical state, intent must be explicit:
+
+```bash
+DEPLOYMENT_DATABASE_MODE=existing \
+    ./scripts/bootstrap_runtime_database.sh
+```
+
+Both modes refuse missing variables and unknown public tables; telemetry tables
+are allowed. Fresh mode rejects trading rows. Existing mode requires all
+canonical tables plus nonempty trading state, snapshots every required-table
+row count, invokes the same additive and idempotent `database.schema`
+implementation, and proves those counts are unchanged afterward. The script
+does not delete rows/tables, contact Coinbase, or start the engine. `main.py`
+deliberately does not perform full schema DDL.
 
 At runtime, unresolved durable stealth placement attempts are reconciled
 against fully paginated authenticated Coinbase order history before stealth
@@ -268,6 +281,10 @@ supervisor closes the lock descriptor before starting deployment work, so the
 isolated test database, validation tools, and engine cannot retain the lock
 after the launcher exits. It never resets data, resumes trading, places
 orders, pushes Git state, or daemonizes itself.
+
+`DEPLOYMENT_DATABASE_MODE` defaults to `fresh`. A normal restart of a populated
+runtime database must set exact `existing`; the launcher passes that intent to
+the guarded bootstrap and still starts admission paused.
 
 Deployment requires the setup-generated `.local/operator-access.env`, verifies
 the retained Tailscale Serve route and forbidden-Funnel invariant, and exports
@@ -685,14 +702,14 @@ and verifies terminal cleanup without retained per-order state.
 | `calculation/` | Price, size, fee, and profitability calculations |
 | `database/order.py` | Canonical trading schema and persistence helpers |
 | `database/execution_persistence.py` | Concrete adapter from execution persistence ports to canonical database helpers |
-| `database/schema.py` | Canonical ordered additive schema, fresh-state, and required-table verification |
+| `database/schema.py` | Canonical ordered additive schema, fresh/existing-state, and required-table verification |
 | `scripts/validate_release.sh` | Clean-worktree full-suite, graph, and diff release gate |
 | `scripts/performance_budgets.json` | Versioned reference-host workload, evidence, resource, and fixed p95 contracts |
 | `scripts/performance_gate.py` | Single data-driven evaluator for the two `performance-baseline/v1` reports |
 | `scripts/run_performance_gate.sh` | Clean-checkout, exchange-free deployment performance gate with bounded latest evidence |
 | `scripts/bootstrap_node_toolchain.sh` | Checksum-pinned, user-owned Linux Node/npm bootstrap used by `setup.sh` |
 | `scripts/operator_console.sh` | Canonical pinned npm bootstrap, frontend validation/build, project-local toolchain discovery, and production-asset verification |
-| `scripts/bootstrap_runtime_database.sh` | Guarded runtime identity/fresh-state check and schema deployment entry point |
+| `scripts/bootstrap_runtime_database.sh` | Guarded runtime identity/state check and schema deployment entry point |
 | `scripts/deploy_runtime.sh` | Foreground paused launcher with live dashboard and console health verification |
 | `operator_projection.py` | Instance-owned bounded operator presentation state plus fresh stealth/metrics reads |
 | `dashboard_server.py` | Instance-owned embedded HTTP/WebSocket operator listener, JSON-RPC dispatch, bounded fanout, and state-notification adapter composed by `main.py` |

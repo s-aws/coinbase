@@ -16,10 +16,15 @@ Required environment variables:
   COINBASE_DB_USER
   COINBASE_DB_PASSWORD
 
-The script verifies the environment-selected database identity and fresh
-trading state read-only, applies the canonical additive schema bootstrap, and
-verifies every required runtime table. Existing market-candle/tick telemetry
-is allowed. It does not start the trading engine.
+Optional environment variable:
+  DEPLOYMENT_DATABASE_MODE=fresh|existing  (default: fresh)
+
+The script verifies the environment-selected database identity and selected
+trading-state contract, applies the canonical additive schema bootstrap, and
+verifies every required runtime table. Existing mode requires a complete,
+populated canonical runtime schema and proves required-table row counts are
+unchanged by bootstrap. Existing market-candle/tick telemetry is allowed. It
+does not start the trading engine.
 EOF
 }
 
@@ -69,16 +74,32 @@ db_port_decimal=$((10#${COINBASE_DB_PORT}))
     fail "${python_bin} must use Python 3.14"
 }
 
+database_mode="${DEPLOYMENT_DATABASE_MODE:-fresh}"
+case "${database_mode}" in
+    fresh|existing) ;;
+    *)
+        fail "DEPLOYMENT_DATABASE_MODE must be exactly fresh or existing"
+        ;;
+esac
+export DEPLOYMENT_DATABASE_MODE="${database_mode}"
+
 configured_target="${COINBASE_DB_HOST}:${COINBASE_DB_PORT}/${COINBASE_DB_NAME}"
-printf 'Configured runtime database: %s (user=%s)\n' \
-    "${configured_target}" "${COINBASE_DB_USER}"
-printf 'Verifying connected identity and fresh trading state read-only...\n'
+printf 'Configured runtime database: %s (user=%s, mode=%s)\n' \
+    "${configured_target}" "${COINBASE_DB_USER}" "${database_mode}"
+printf 'Verifying connected identity and %s trading-state contract...\n' \
+    "${database_mode}"
 
 "${python_bin}" - <<'PY'
 import os
 
 from database.database import PostgresDB
-from database.schema import verify_fresh_runtime_database
+from database.schema import (
+    REQUIRED_TABLES,
+    initialize_database_schema,
+    verify_database_schema,
+    verify_existing_runtime_database,
+    verify_fresh_runtime_database,
+)
 
 db = PostgresDB()
 try:
@@ -112,17 +133,58 @@ try:
         f"user={identity['database_user']} "
         f"server={server_address}:{identity['server_port']}"
     )
-    existing_runtime_tables = verify_fresh_runtime_database(db)
+    database_mode = os.environ["DEPLOYMENT_DATABASE_MODE"]
+    if database_mode == "fresh":
+        before_counts = verify_fresh_runtime_database(db)
+        print(
+            "Fresh trading-state check: "
+            f"{len(before_counts)} existing runtime table(s), "
+            "0 trading rows; market telemetry tables permitted"
+        )
+    else:
+        before_counts = verify_existing_runtime_database(db)
+        print(
+            "Existing trading-state check: "
+            f"{len(before_counts)} required table(s), "
+            f"{sum(before_counts.values())} total row(s); "
+            "market telemetry tables permitted"
+        )
+
+    print("Applying canonical additive runtime schema...")
+    initialize_database_schema()
+    verify_database_schema(db)
+
+    if database_mode == "fresh":
+        after_counts = verify_fresh_runtime_database(db)
+        print(
+            "Fresh post-bootstrap check: "
+            f"{len(after_counts)} required table(s), 0 trading rows"
+        )
+    else:
+        after_counts = verify_existing_runtime_database(db)
+        if after_counts != before_counts:
+            changed_counts = ", ".join(
+                f"{table_name}={before_counts[table_name]}"
+                f"->{after_counts[table_name]}"
+                for table_name in REQUIRED_TABLES
+                if before_counts[table_name] != after_counts[table_name]
+            )
+            raise RuntimeError(
+                "Existing runtime database row counts changed during "
+                f"schema bootstrap: {changed_counts}"
+            )
+        print(
+            "Existing trading-state preservation check: "
+            f"{len(after_counts)} required table(s), "
+            f"{sum(after_counts.values())} total row(s) unchanged"
+        )
     print(
-        "Fresh trading-state check: "
-        f"{len(existing_runtime_tables)} existing runtime table(s), "
-        "0 trading rows; market telemetry tables permitted"
+        "Database schema is ready "
+        f"({len(REQUIRED_TABLES)} required tables verified)."
     )
 finally:
     db.disconnect()
 PY
 
-printf 'Applying canonical additive runtime schema...\n'
-"${python_bin}" -m database.schema
 printf 'Runtime database schema bootstrap complete for %s.\n' \
     "${configured_target}"

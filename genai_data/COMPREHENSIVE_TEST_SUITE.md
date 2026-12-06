@@ -124,8 +124,8 @@ test cases unless the user explicitly requests them.
 - DB production-guard behavior for pytest and direct test-shaped scripts
 - module-zone direction, import-cycle, broad constructor capability, and
   reflection-debt freeze contracts
-- guarded runtime database identity/fresh-state validation, complete schema
-  creation, and idempotency
+- guarded runtime database identity and fresh/existing-state validation,
+  complete schema creation, existing row-count preservation, and idempotency
 - clean-worktree release validation, foreground deployment composition, and
   stable `PAUSED` dashboard-health proof
 - confirmed rearm/Rehide, operator stop/withdrawal, guarded deletion, UI

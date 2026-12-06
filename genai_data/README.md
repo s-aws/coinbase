@@ -132,15 +132,17 @@ A stealth order is a local execution plan, not a normal exchange order. It may s
   generation, frontend validation/build, and production-asset verification
   used by setup, release, and deployment.
 - `scripts/deploy_runtime.sh` - foreground deployment owner that validates the
-  release, runs the exact reference-host performance gate, bootstraps a fresh
-  trading database, launches `main` paused, and proves dashboard health before
-  waiting on the engine.
+  release, runs the exact reference-host performance gate, bootstraps an
+  explicitly selected fresh or populated-existing trading database, launches
+  `main` paused, and proves dashboard health before waiting on the engine.
 - `scripts/bootstrap_runtime_database.sh` - guarded operator entry point for
-  read-only runtime identity/fresh-state validation and database-only schema
-  deployment before `main.py`; market telemetry may remain.
+  runtime identity plus fresh/existing-state validation and database-only
+  schema deployment before `main.py`; market telemetry may remain and existing
+  mode proves required-table row counts are unchanged.
 - `database/schema.py` - canonical additive runtime-schema implementation and
-  fresh-state/required-table verification shared by deployment, test
-  provisioning, and destructive reset recreation.
+  shared schema-ownership inspection, fresh/existing-state verification, and
+  required-table verification used by deployment, test provisioning, and
+  destructive reset recreation.
 - `dashboard_server.py` - embedded WebSocket state hub and operator command
   transport. `main.py` explicitly constructs the instance from `ExecutionCore`,
   the operator projection, verified static-assets adapter, listener settings,

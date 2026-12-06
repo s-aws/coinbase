@@ -44,6 +44,7 @@ from database.schema import (
     REQUIRED_TABLES,
     initialize_database_schema,
     verify_database_schema,
+    verify_existing_runtime_database,
     verify_fresh_runtime_database,
 )
 
@@ -1830,6 +1831,33 @@ def test_runtime_database_bootstrap_rejects_arguments_before_connect():
     assert "Connected database identity" not in result.stdout
 
 
+def test_runtime_database_bootstrap_rejects_unknown_mode_before_connect():
+    environment = os.environ.copy()
+    environment["COINBASE_DB_HOST"] = "invalid.example.test"
+    environment["COINBASE_DB_PORT"] = "6543"
+    environment["COINBASE_DB_NAME"] = "wrong_mode_guard"
+    environment["COINBASE_DB_USER"] = "nobody"
+    environment["COINBASE_DB_PASSWORD"] = "not-used"
+    environment["DEPLOYMENT_DATABASE_MODE"] = "reuse"
+
+    result = subprocess.run(
+        [str(RUNTIME_BOOTSTRAP_SCRIPT)],
+        cwd=PROJECT_ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert (
+        "DEPLOYMENT_DATABASE_MODE must be exactly fresh or existing"
+        in result.stderr
+    )
+    assert "Connected database identity" not in result.stdout
+
+
 def test_runtime_database_bootstrap_verifies_target_and_required_schema(
     fresh_runtime_schema,
 ):
@@ -1859,6 +1887,102 @@ def test_runtime_database_bootstrap_verifies_target_and_required_schema(
         f"Runtime database schema bootstrap complete for {configured_target}."
         in result.stdout
     )
+
+
+def test_runtime_database_existing_mode_preserves_populated_canonical_state(
+    fresh_runtime_schema,
+):
+    environment = os.environ.copy()
+    fresh_result = subprocess.run(
+        [str(RUNTIME_BOOTSTRAP_SCRIPT)],
+        cwd=PROJECT_ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert fresh_result.returncode == 0, fresh_result.stderr
+
+    client_order_id = str(uuid.uuid4())
+    runtime_db = PostgresDB()
+    try:
+        with runtime_db.get_cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO order_parent (
+                    client_order_id,
+                    product_id,
+                    side,
+                    size,
+                    price,
+                    status
+                ) VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    client_order_id,
+                    "BTC-USD",
+                    OrderSide.BUY.value,
+                    Decimal("1"),
+                    Decimal("100"),
+                    OrderStatus.PENDING.value,
+                ),
+            )
+
+        fresh_retry = subprocess.run(
+            [str(RUNTIME_BOOTSTRAP_SCRIPT)],
+            cwd=PROJECT_ROOT,
+            env=environment,
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert fresh_retry.returncode != 0
+        assert "order_parent=1" in fresh_retry.stderr
+
+        existing_environment = {
+            **environment,
+            "DEPLOYMENT_DATABASE_MODE": "existing",
+        }
+        existing_result = subprocess.run(
+            [str(RUNTIME_BOOTSTRAP_SCRIPT)],
+            cwd=PROJECT_ROOT,
+            env=existing_environment,
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert existing_result.returncode == 0, existing_result.stderr
+        assert "mode=existing" in existing_result.stdout
+        assert "Existing trading-state check:" in existing_result.stdout
+        assert (
+            "Existing trading-state preservation check: "
+            "15 required table(s), 1 total row(s) unchanged"
+            in existing_result.stdout
+        )
+        rows = runtime_db.execute_query(
+            """
+            SELECT client_order_id, product_id, side, size, price, status
+              FROM order_parent
+             WHERE client_order_id = %s
+            """,
+            (client_order_id,),
+        )
+    finally:
+        runtime_db.disconnect()
+
+    assert rows == [
+        {
+            "client_order_id": client_order_id,
+            "product_id": "BTC-USD",
+            "side": OrderSide.BUY.value,
+            "size": Decimal("1"),
+            "price": Decimal("100"),
+            "status": OrderStatus.PENDING.value,
+        }
+    ]
 
 
 def test_fresh_runtime_verifier_allows_empty_runtime_and_telemetry_tables(
@@ -1925,6 +2049,53 @@ def test_fresh_runtime_verifier_rejects_unknown_public_table(
             verify_fresh_runtime_database(runtime_db)
     finally:
         runtime_db.disconnect()
+
+
+def test_existing_runtime_verifier_requires_complete_populated_schema(
+    fresh_runtime_schema,
+):
+    runtime_db = PostgresDB()
+    try:
+        with runtime_db.get_cursor() as cursor:
+            cursor.execute("CREATE TABLE order_parent (id INTEGER)")
+            cursor.execute("INSERT INTO order_parent (id) VALUES (1)")
+
+        with pytest.raises(RuntimeError, match="missing required tables"):
+            verify_existing_runtime_database(runtime_db)
+    finally:
+        runtime_db.disconnect()
+
+
+def test_existing_runtime_verifier_rejects_empty_canonical_schema(
+    fresh_runtime_schema,
+):
+    environment = {
+        **os.environ,
+        "DEPLOYMENT_DATABASE_MODE": "existing",
+    }
+    fresh_result = subprocess.run(
+        [str(RUNTIME_BOOTSTRAP_SCRIPT)],
+        cwd=PROJECT_ROOT,
+        env=os.environ.copy(),
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert fresh_result.returncode == 0, fresh_result.stderr
+
+    existing_result = subprocess.run(
+        [str(RUNTIME_BOOTSTRAP_SCRIPT)],
+        cwd=PROJECT_ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert existing_result.returncode != 0
+    assert "contains no trading state" in existing_result.stderr
 
 
 def test_guarded_execution_status_update_keeps_exact_and_logical_truth():
