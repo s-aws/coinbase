@@ -23,6 +23,36 @@ beforeEach(() => {
 });
 
 describe("operator console monitoring view", () => {
+  it("preserves actionable strategy rows across equivalent live renders", () => {
+    const order = makeRootOrder();
+    const bootstrap = makeBootstrap();
+    bootstrap.stealth_orders = makeStealthProjection([order]);
+    bootstrap.dashboard_state.stealth_orders = bootstrap.stealth_orders.orders;
+    const state = reduceConsoleState(createInitialConsoleState(), {
+      type: "bootstrap",
+      result: bootstrap,
+    });
+    const selectedOrderIds: string[] = [];
+    const root = document.createElement("div");
+    document.body.append(root);
+    const view = new OperatorConsoleView(root, {
+      onSelectOrder: (clientOrderId) => {
+        selectedOrderIds.push(clientOrderId);
+      },
+      onViewChange: () => undefined,
+      onStrategyScopeChange: () => undefined,
+      onStrategyQueryChange: () => undefined,
+    });
+
+    view.renderImmediately(buildOperatorConsoleViewModel(state));
+    const row = requiredElement(root, ".strategy-row");
+    view.renderImmediately(buildOperatorConsoleViewModel(state));
+
+    expect(requiredElement(root, ".strategy-row")).toBe(row);
+    row.click();
+    expect(selectedOrderIds).toEqual([order.client_order_id]);
+  });
+
   it("renders authoritative strategy, repricing, fee, and exposure details", () => {
     const order = makeRootOrder({
       status: "CANCELLED",

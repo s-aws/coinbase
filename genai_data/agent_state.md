@@ -2,6 +2,35 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved strategy-navigation action
+  stability correction.
+- Completed objective: preserve an unchanged strategy-row DOM node across
+  unrelated live console renders so hover and click events remain reliable.
+- Evidence: every console render calls `#renderStrategyList`, which currently
+  empties and recreates every row even when the separately rebuilt navigation
+  model is semantically unchanged. The detached row loses a pointer sequence
+  and restarts its hover styling.
+- Implementation approval: the operator explicitly approved the two-file
+  frontend correction, regression coverage, complete validation, graph/state
+  reconciliation, and task-ending commit on 2026-12-06.
+- Approved boundary: compare the complete ordered navigation-item fields and
+  skip only an unchanged list rebuild; legitimate identity, order, status,
+  selection, label, hierarchy, activity, or orphan-state changes still render.
+- Implemented change: one complete navigation-item equality guard in
+  `operator_console/src/view.ts` plus one DOM regression in
+  `operator_console/tests/view.test.ts`; no other production behavior changed.
+- Validation evidence: deterministic protocol generation, lint, TypeScript
+  checking, 117 frontend tests, production build, and asset verification pass.
+  The complete non-external Python gate passed 2,248 tests with 11 opt-in
+  external tests deselected. Repository graph rebuild and check pass with 445
+  files, 12,599 symbols, 1,788 indexed tests, 223 semantic records, and zero
+  parse, fatal, history, or mismatch findings.
+- Operational boundary: no live runtime, production database, Coinbase API,
+  deployment, restart, or Git push was touched.
+- Explicit non-goals: no CSS, other view subtree, global-store, WebSocket,
+  protocol, backend, database, order-lifecycle, deployment, runtime restart,
+  or Git-push change.
+
 - Workflow stage: `COMPLETE` for the approved operator-composer action
   stability correction.
 - Completed objective: keep reviewed Submit and Edit controls attached while

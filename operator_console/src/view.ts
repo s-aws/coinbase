@@ -176,11 +176,38 @@ function appendTableCell(row: HTMLTableRowElement, value: string): void {
   row.append(element("td", undefined, value));
 }
 
+function sameStrategyNavigation(
+  left: readonly StrategyNavigationItem[],
+  right: readonly StrategyNavigationItem[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((item, index) => {
+      const other = right[index];
+      if (other === undefined) {
+        return false;
+      }
+      return (
+        item.clientOrderId === other.clientOrderId &&
+        item.depth === other.depth &&
+        item.productId === other.productId &&
+        item.side === other.side &&
+        item.status === other.status &&
+        item.active === other.active &&
+        item.selected === other.selected &&
+        item.childCount === other.childCount &&
+        item.orphaned === other.orphaned
+      );
+    })
+  );
+}
+
 export class OperatorConsoleView {
   readonly #root: HTMLElement;
   readonly #callbacks: ConsoleViewCallbacks;
   #pendingModel: OperatorConsoleViewModel | null = null;
   #animationFrame: number | null = null;
+  #renderedStrategyItems: readonly StrategyNavigationItem[] | null = null;
 
   public constructor(root: HTMLElement, callbacks: ConsoleViewCallbacks) {
     this.#root = root;
@@ -858,6 +885,12 @@ export class OperatorConsoleView {
   }
 
   #renderStrategyList(items: readonly StrategyNavigationItem[]): void {
+    if (
+      this.#renderedStrategyItems !== null &&
+      sameStrategyNavigation(items, this.#renderedStrategyItems)
+    ) {
+      return;
+    }
     const container = requiredElement(this.#root, "#strategy-list");
     container.replaceChildren();
     if (items.length === 0) {
@@ -867,6 +900,7 @@ export class OperatorConsoleView {
           "Change the scope or search once the authoritative projection arrives.",
         ),
       );
+      this.#renderedStrategyItems = items;
       return;
     }
     for (const item of items) {
@@ -905,6 +939,7 @@ export class OperatorConsoleView {
       }
       container.append(button);
     }
+    this.#renderedStrategyItems = items;
   }
 
   #renderSelectedStrategy(model: SelectedStrategyViewModel | null): void {
