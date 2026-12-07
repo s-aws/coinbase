@@ -201,6 +201,13 @@ generation/reconnect/backoff loop. Both owners receive
 `external.websocket_connection.run_websocket_connection`, the policy-free
 mechanical create/connect/subscribe/poll/disconnect path.
 
+Each public replica also has a process-lifetime owner loop. If the mechanical
+runner returns or raises after the SDK retry budget, that loop constructs a
+fresh wrapper/client and retries with capped exponential backoff. The private
+owner likewise treats every unexpected runner return as a reconnect boundary.
+Each private generation remains non-LIVE until its complete snapshot is
+persisted and the existing exact startup reconciliation succeeds.
+
 Runtime connection ownership is split: the public component owns redundant
 public clients and accepts only configured public role channels, while the
 engine owns exactly one private client for user order data, futures balance
@@ -772,6 +779,8 @@ response shape for that rejection.
 - `complete_startup()` sole `STARTING` readiness transition
 - `startup_pause_pending()` startup-latch inspection
 - `lifecycle_snapshot()` coherent `(state, is_admitting, is_stopping)` status
+- `admission_interlocks_snapshot()` typed non-lifecycle origination gates
+- `set_admission_interlock(reason, active=...)` reason-owned admission control
 - `request_pause()`, `resume()`, `request_shutdown()`
 - `begin_shutdown_drain(timeout_seconds)` runtime-owned asynchronous drain
   startup with synchronous fallback
@@ -793,6 +802,11 @@ the three strategy edits admitted atomically in `RUNNING`/`PAUSED`, and
 until `STOPPED`. Autonomous reveal, anchor repricing, and Hotpoint placement
 retain their existing worker-specific registration paths.
 
+`AdmissionInterlockReason.PRIVATE_USER_FEED` closes all originating categories
+while leaving cancellation, fill processing, persistence, and repair admitted.
+Clearing it can reopen admission only if lifecycle state is already `RUNNING`;
+it never resumes a manual or safety `PAUSED` state.
+
 `drain_and_stop()` is single-owner. Concurrent callers do not execute hooks a
 second time; they receive the owning drain's terminal `DrainResult`. Timeout
 values must be finite, non-negative, and within the platform wait limit.
@@ -811,6 +825,10 @@ sticky across later successful connection generations and contains
 to diagnostic channel, sequence, event, timeout, internal `client_order_id`,
 missing-field, queue, and truncated exception context. It is operational
 telemetry, resets on process restart, and is not durable execution evidence.
+The runtime payload also reports `admission_interlocks`. The nested
+`public_feed` object reports aggregate availability plus bounded replica and
+continuity health. The browser renders Browser, Public, and Private health
+independently and never treats browser connectivity as Coinbase-feed health.
 `threads_active` counts only engine-private connections and workers; it is not
 a process-wide count and does not include `PublicMarketDataComponent` threads.
 `v1.runtime.status` is the live state authority after the engine stop

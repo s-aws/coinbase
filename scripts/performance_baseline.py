@@ -336,6 +336,9 @@ class _TimedStrategySink:
     def __init__(self, trace: _TickerTrace) -> None:
         self._trace = trace
 
+    def set_public_market_feed_available(self, _available: bool) -> None:
+        pass
+
     def publish_ticker_update(
         self,
         _product_id: str,

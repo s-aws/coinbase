@@ -141,6 +141,7 @@ def test_stop_waits_for_active_rpc_response_before_closing_socket() -> None:
             "is_admitting": False,
             "is_stopping": True,
             "startup_pause_pending": False,
+            "admission_interlocks": [],
             "inflight": {},
             "total_inflight": 0,
             "lifecycle_delivery": {

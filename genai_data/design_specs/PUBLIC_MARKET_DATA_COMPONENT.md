@@ -135,6 +135,17 @@ unchanged.
 
 ## Failure and Recovery Semantics
 
+The separately approved 2026-12-06 WebSocket-resilience amendment makes every
+public replica owner process-lifetime: after the SDK/mechanical runner returns
+or raises, it constructs a fresh client and retries with capped exponential
+backoff until shutdown. Aggregate continuity freshness is independently
+watched. One replica loss has no strategy effect while union evidence remains
+fresh; total blindness marks the public feed unavailable. The bridge then
+defers only non-time reveal conditions, market-derived reveal pricing, and
+anchor repricing. Pure time conditions with configured limits remain eligible,
+and the first subsequent usable configured envelope reopens the gate before
+dispatch. Bounded health is published through the existing operator projection.
+
 - Recorder worker and retention exceptions are logged and counted, never
   propagated to ticker processing.
 - Queue saturation is explicit telemetry loss; there is no unbounded retry or

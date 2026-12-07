@@ -61,6 +61,10 @@ _PRIVATE_CHANNELS = frozenset({
     ChannelType.USER.value,
     ChannelType.FUTURES_BALANCE_SUMMARY.value,
 })
+_PUBLIC_WS_RECONNECT_BASE_SECONDS = 1.0
+_PUBLIC_WS_RECONNECT_MAX_SECONDS = 30.0
+_PUBLIC_FEED_HEALTH_POLL_SECONDS = 0.5
+_PUBLIC_FEED_HEALTH_PUBLISH_SECONDS = 5.0
 
 
 logger = get_logger("PublicMarketDataComponent")
@@ -198,6 +202,8 @@ class PublicMarketDataComponent:
             MarketContinuityBoundary
         ] = None
         self._continuity_observation_failure_count = 0
+        self._public_feed_availability_lock = threading.Lock()
+        self._public_feed_available = False
 
         self._lifecycle_lock = threading.RLock()
         self._stop_cleanup_lock = threading.Lock()
@@ -214,6 +220,65 @@ class PublicMarketDataComponent:
             "error": True,
         }
         self.debug_logging_enabled = False
+        self._strategy_sink.set_public_market_feed_available(False)
+
+    def _set_public_feed_available(self, available: bool) -> bool:
+        """Publish one aggregate availability transition to strategy/UI."""
+
+        with self._public_feed_availability_lock:
+            if self._public_feed_available is available:
+                return False
+            self._strategy_sink.set_public_market_feed_available(available)
+            self._public_feed_available = available
+        self._publish_public_feed_health()
+        return True
+
+    def _publish_public_feed_health(self) -> None:
+        """Publish bounded current public health without affecting ingestion."""
+
+        try:
+            self._projection_sink.publish_engine_status(
+                {"public_feed": self.snapshot_health()}
+            )
+        except Exception as error:
+            self.log_message(
+                "warning",
+                self.build_event_log_payload(
+                    "public_feed_health_publication_failed",
+                    error=str(error),
+                ),
+            )
+
+    def _monitor_public_feed_health(self) -> None:
+        """Close/reopen the aggregate gate from the union-liveness clock."""
+
+        last_published = 0.0
+        while not self._shutdown_event.is_set():
+            observed_at = monotonic()
+            with self._ticker_ingress_lock:
+                continuity = self._public_feed_continuity.snapshot(
+                    observed_monotonic=observed_at
+                )
+            age = continuity["last_evidence_age_seconds"]
+            available = bool(
+                continuity["enabled"]
+                and continuity["armed"]
+                and age is not None
+                and age <= continuity["blind_after_seconds"]
+            )
+            availability_changed = self._set_public_feed_available(available)
+            if availability_changed:
+                last_published = observed_at
+            elif (
+                observed_at - last_published
+                >= _PUBLIC_FEED_HEALTH_PUBLISH_SECONDS
+            ):
+                self._publish_public_feed_health()
+                last_published = observed_at
+            if self._shutdown_event.wait(
+                timeout=_PUBLIC_FEED_HEALTH_POLL_SECONDS
+            ):
+                return
 
     def log_message(self, log_type: str, message: Any) -> None:
         """Emit one owner-labelled market-data log when its category is enabled."""
@@ -387,6 +452,7 @@ class PublicMarketDataComponent:
             return
 
         diagnostic = None
+        available = False
         with self._ticker_ingress_lock:
             try:
                 blind_interval = tracker.observe_usable_envelope(
@@ -417,35 +483,45 @@ class PublicMarketDataComponent:
                     error=str(error),
                 )
             else:
-                if blind_interval is None:
-                    return
-                product_ids = tuple(getattr(self, "product_ids", ()))
-                if product_ids:
-                    blind_boundary = (
-                        MarketContinuityBoundary.aggregate_blind_interval(
-                            product_ids,
-                            evidence_gap_seconds=(
-                                blind_interval.evidence_gap_seconds
-                            ),
-                        )
-                    )
-                    self._pending_market_continuity_boundary = (
-                        merge_market_continuity_boundaries(
-                            self._pending_market_continuity_boundary,
-                            blind_boundary,
-                        )
-                    )
-                diagnostic = self.build_event_log_payload(
-                    "aggregate_public_feed_blind_interval_recovered",
-                    replica_id=replica_id,
-                    generation=generation,
-                    channel=channel,
-                    evidence_gap_seconds=(
-                        blind_interval.evidence_gap_seconds
-                    ),
-                    missing_event_count=None,
+                continuity = tracker.snapshot(
+                    observed_monotonic=received_monotonic
                 )
+                age = continuity["last_evidence_age_seconds"]
+                available = bool(
+                    continuity["enabled"]
+                    and continuity["armed"]
+                    and age is not None
+                    and age <= continuity["blind_after_seconds"]
+                )
+                if blind_interval is not None:
+                    product_ids = tuple(getattr(self, "product_ids", ()))
+                    if product_ids:
+                        blind_boundary = (
+                            MarketContinuityBoundary.aggregate_blind_interval(
+                                product_ids,
+                                evidence_gap_seconds=(
+                                    blind_interval.evidence_gap_seconds
+                                ),
+                            )
+                        )
+                        self._pending_market_continuity_boundary = (
+                            merge_market_continuity_boundaries(
+                                self._pending_market_continuity_boundary,
+                                blind_boundary,
+                            )
+                        )
+                    diagnostic = self.build_event_log_payload(
+                        "aggregate_public_feed_blind_interval_recovered",
+                        replica_id=replica_id,
+                        generation=generation,
+                        channel=channel,
+                        evidence_gap_seconds=(
+                            blind_interval.evidence_gap_seconds
+                        ),
+                        missing_event_count=None,
+                    )
 
+        self._set_public_feed_available(available)
         if diagnostic is not None:
             try:
                 self.log_message("warning", diagnostic)
@@ -1165,10 +1241,11 @@ class PublicMarketDataComponent:
                     )
 
     def connect_to_websocket(self, replica_id: int = 0) -> None:
-        """Own one redundant public market-data connection."""
+        """Own one self-healing redundant public market-data connection."""
 
         callback_state_lock = threading.Lock()
         generation_ref: Dict[str, Optional[int]] = {"value": None}
+        message_observed_ref = {"value": False}
 
         def public_on_open() -> None:
             with callback_state_lock:
@@ -1187,6 +1264,7 @@ class PublicMarketDataComponent:
         def public_on_message(message: str) -> None:
             with callback_state_lock:
                 generation = generation_ref["value"]
+                message_observed_ref["value"] = True
             self.on_message(
                 message,
                 replica_id=replica_id,
@@ -1212,27 +1290,65 @@ class PublicMarketDataComponent:
                 generation=generation or 0,
             )
 
-        try:
-            self._websocket_connection_runner(
-                client_builder=self._websocket_client_builder,
-                products=self.product_ids,
-                channels=self.public_channels,
-                on_open=public_on_open,
-                on_message=public_on_message,
-                shutdown_event=self._shutdown_event,
-                on_connection_closed=public_on_connection_closed,
-                on_disconnect_failed=public_on_disconnect_failed,
-            )
-        finally:
+        consecutive_failures = 0
+        while not self._shutdown_event.is_set():
             with callback_state_lock:
-                generation = generation_ref["value"]
-            tracker = getattr(self, "_public_feed_health", None)
-            if generation is not None and tracker is not None:
-                tracker.mark_closed(
-                    replica_id,
-                    generation=generation,
-                    observed_monotonic=monotonic(),
+                generation_ref["value"] = None
+                message_observed_ref["value"] = False
+            try:
+                self._websocket_connection_runner(
+                    client_builder=self._websocket_client_builder,
+                    products=self.product_ids,
+                    channels=self.public_channels,
+                    on_open=public_on_open,
+                    on_message=public_on_message,
+                    shutdown_event=self._shutdown_event,
+                    reconnect_on_close=True,
+                    on_connection_closed=public_on_connection_closed,
+                    on_disconnect_failed=public_on_disconnect_failed,
                 )
+            except Exception as error:
+                self.log_message(
+                    "error",
+                    self.build_event_log_payload(
+                        "public_websocket_connection_exception",
+                        replica_id=replica_id,
+                        error=str(error),
+                    ),
+                )
+            finally:
+                with callback_state_lock:
+                    generation = generation_ref["value"]
+                    message_observed = message_observed_ref["value"]
+                tracker = getattr(self, "_public_feed_health", None)
+                if generation is not None and tracker is not None:
+                    tracker.mark_closed(
+                        replica_id,
+                        generation=generation,
+                        observed_monotonic=monotonic(),
+                    )
+
+            if self._shutdown_event.is_set():
+                return
+            if message_observed:
+                consecutive_failures = 0
+            consecutive_failures += 1
+            exponent = min(max(consecutive_failures - 1, 0), 16)
+            retry_delay = min(
+                _PUBLIC_WS_RECONNECT_MAX_SECONDS,
+                _PUBLIC_WS_RECONNECT_BASE_SECONDS * (2**exponent),
+            )
+            self.log_message(
+                "warning",
+                self.build_event_log_payload(
+                    "public_websocket_reconnect_backoff",
+                    replica_id=replica_id,
+                    consecutive_failures=consecutive_failures,
+                    retry_delay_seconds=retry_delay,
+                ),
+            )
+            if self._shutdown_event.wait(timeout=retry_delay):
+                return
 
     def _commit_startup_activation(
         self,
@@ -1328,6 +1444,10 @@ class PublicMarketDataComponent:
                     target=self.generate_process_event_worker(channel),
                 )
             if self.public_channels:
+                self._start_owned_thread(
+                    name="public_feed_health_watchdog",
+                    target=self._monitor_public_feed_health,
+                )
                 for connection_index in range(
                     self.websocket_connection_count
                 ):
@@ -1352,6 +1472,7 @@ class PublicMarketDataComponent:
         except Exception:
             self.stop()
             raise
+        self._publish_public_feed_health()
 
     def stop(self) -> None:
         """Publish sticky stop intent and stop bounded telemetry workers."""
@@ -1382,6 +1503,8 @@ class PublicMarketDataComponent:
             threads = tuple(self._owned_threads.values())
             started = self._started
             stopping = self._shutdown_event.is_set()
+        with self._public_feed_availability_lock:
+            available = self._public_feed_available
         queues = {
             channel: {
                 "depth": event_queue.qsize(),
@@ -1430,6 +1553,7 @@ class PublicMarketDataComponent:
         return {
             "started": started,
             "stopping": stopping,
+            "available": available,
             "configured_connections": (
                 self.websocket_connection_count
                 if self.public_channels

@@ -76,6 +76,12 @@
     "engineState": {
       "enum": ["STARTING", "RUNNING", "PAUSING", "PAUSED", "DRAINING", "STOPPED"]
     },
+    "admissionInterlockReason": {
+      "enum": ["private_user_feed"]
+    },
+    "userFeedPhase": {
+      "enum": ["AWAITING_SNAPSHOT", "BOOTSTRAPPING", "LIVE", "DESYNCHRONIZED"]
+    },
     "stealthLifecycleDeliveryStatus": {
       "enum": ["PENDING", "LEASED", "RETRY", "DELIVERED", "QUARANTINED"]
     },
@@ -664,6 +670,7 @@
         "is_admitting",
         "is_stopping",
         "startup_pause_pending",
+        "admission_interlocks",
         "inflight",
         "total_inflight",
         "lifecycle_delivery",
@@ -674,6 +681,11 @@
         "is_admitting": {"type": "boolean"},
         "is_stopping": {"type": "boolean"},
         "startup_pause_pending": {"type": "boolean"},
+        "admission_interlocks": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/admissionInterlockReason"},
+          "uniqueItems": true
+        },
         "inflight": {
           "type": "object",
           "additionalProperties": {"type": "integer", "minimum": 0}
@@ -685,6 +697,88 @@
         "timestamp": {"$ref": "#/$defs/timestamp"}
       },
       "additionalProperties": false
+    },
+    "userFeedHealth": {
+      "type": "object",
+      "required": [
+        "generation",
+        "phase",
+        "bootstrap_orders",
+        "generation_inflight",
+        "desynchronization_count",
+        "last_desynchronization",
+        "queue_depth",
+        "dispatcher_pending",
+        "dispatcher_queues",
+        "dispatcher_active_keys"
+      ],
+      "properties": {
+        "generation": {"type": "integer", "minimum": 0},
+        "phase": {"$ref": "#/$defs/userFeedPhase"},
+        "bootstrap_orders": {"type": "integer", "minimum": 0},
+        "generation_inflight": {"type": "integer", "minimum": 0},
+        "desynchronization_count": {"type": "integer", "minimum": 0},
+        "last_desynchronization": {"type": ["object", "null"]},
+        "queue_depth": {"type": "integer", "minimum": 0},
+        "dispatcher_pending": {"type": "integer", "minimum": 0},
+        "dispatcher_queues": {"type": "integer", "minimum": 0},
+        "dispatcher_active_keys": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "publicFeedHealth": {
+      "type": "object",
+      "required": [
+        "started",
+        "stopping",
+        "available",
+        "configured_connections",
+        "owned_threads",
+        "alive_threads",
+        "replica_health",
+        "continuity"
+      ],
+      "properties": {
+        "started": {"type": "boolean"},
+        "stopping": {"type": "boolean"},
+        "available": {"type": "boolean"},
+        "configured_connections": {"type": "integer", "minimum": 0},
+        "owned_threads": {"type": "integer", "minimum": 0},
+        "alive_threads": {"type": "integer", "minimum": 0},
+        "replica_health": {
+          "type": "object",
+          "required": [
+            "configured_replicas",
+            "opened_replicas",
+            "connected_replicas",
+            "fresh_heartbeat_replicas"
+          ],
+          "properties": {
+            "configured_replicas": {"type": "integer", "minimum": 0},
+            "opened_replicas": {"type": "integer", "minimum": 0},
+            "connected_replicas": {"type": "integer", "minimum": 0},
+            "fresh_heartbeat_replicas": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": true
+        },
+        "continuity": {
+          "type": "object",
+          "required": [
+            "enabled",
+            "blind_after_seconds",
+            "armed",
+            "last_evidence_age_seconds"
+          ],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "blind_after_seconds": {"type": "number", "exclusiveMinimum": 0},
+            "armed": {"type": "boolean"},
+            "last_evidence_age_seconds": {"type": ["number", "null"], "minimum": 0}
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
     },
     "operatorCapabilities": {
       "type": "object",
@@ -920,6 +1014,7 @@
         "is_admitting",
         "is_stopping",
         "startup_pause_pending",
+        "admission_interlocks",
         "inflight",
         "total_inflight",
         "lifecycle_delivery",
@@ -941,6 +1036,11 @@
         "is_admitting": {"type": "boolean"},
         "is_stopping": {"type": "boolean"},
         "startup_pause_pending": {"type": "boolean"},
+        "admission_interlocks": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/admissionInterlockReason"},
+          "uniqueItems": true
+        },
         "inflight": {
           "type": "object",
           "additionalProperties": {"type": "integer", "minimum": 0}
@@ -950,7 +1050,8 @@
           "$ref": "#/$defs/stealthLifecycleDeliveryHealth"
         },
         "timestamp": {"$ref": "#/$defs/timestamp"},
-        "user_feed": {"type": "object", "additionalProperties": true}
+        "user_feed": {"$ref": "#/$defs/userFeedHealth"},
+        "public_feed": {"$ref": "#/$defs/publicFeedHealth"}
       },
       "additionalProperties": true
     },
@@ -1286,6 +1387,7 @@
         "is_admitting",
         "is_stopping",
         "startup_pause_pending",
+        "admission_interlocks",
         "inflight",
         "total_inflight",
         "lifecycle_delivery",
@@ -1297,6 +1399,11 @@
         "is_admitting": {"type": "boolean"},
         "is_stopping": {"type": "boolean"},
         "startup_pause_pending": {"type": "boolean"},
+        "admission_interlocks": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/admissionInterlockReason"},
+          "uniqueItems": true
+        },
         "inflight": {
           "type": "object",
           "additionalProperties": {"type": "integer", "minimum": 0}

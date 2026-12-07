@@ -98,6 +98,13 @@ export interface ConnectionViewModel {
   readonly retryAt: number | null;
 }
 
+export interface FeedHealthViewModel {
+  readonly label: "Public" | "Private";
+  readonly status: string;
+  readonly detail: string;
+  readonly tone: "positive" | "warning" | "critical" | "neutral";
+}
+
 export interface StrategyNavigationViewModel {
   readonly items: readonly StrategyNavigationItem[];
   readonly totalFamilies: number;
@@ -146,6 +153,8 @@ export interface FeeRegimeViewModel {
 export interface OperatorConsoleViewModel {
   readonly state: ConsoleState;
   readonly connection: ConnectionViewModel;
+  readonly publicFeed: FeedHealthViewModel;
+  readonly privateFeed: FeedHealthViewModel;
   readonly overview: OverviewViewModel;
   readonly strategies: StrategyNavigationViewModel;
   readonly selectedStrategy: SelectedStrategyViewModel | null;
@@ -932,6 +941,91 @@ function connectionViewModel(state: ConsoleState): ConnectionViewModel {
   };
 }
 
+function publicFeedViewModel(state: ConsoleState): FeedHealthViewModel {
+  const health = state.dashboard?.engine_status.public_feed;
+  if (health === undefined) {
+    return {
+      label: "Public",
+      status: "Unknown",
+      detail: "No public-feed health has been published",
+      tone: "neutral",
+    };
+  }
+  const connected = health.replica_health.connected_replicas;
+  const configured = health.replica_health.configured_replicas;
+  if (health.available) {
+    return {
+      label: "Public",
+      status: "Live",
+      detail: `${connected}/${configured} replicas connected; aggregate evidence is fresh`,
+      tone: "positive",
+    };
+  }
+  if (health.stopping) {
+    return {
+      label: "Public",
+      status: "Offline",
+      detail: "Public market-data workers are stopping",
+      tone: "critical",
+    };
+  }
+  if (!health.started || !health.continuity.armed) {
+    return {
+      label: "Public",
+      status: "Waiting",
+      detail: `${connected}/${configured} replicas connected; awaiting fresh public evidence`,
+      tone: "warning",
+    };
+  }
+  const age = health.continuity.last_evidence_age_seconds;
+  return {
+    label: "Public",
+    status: "Blind",
+    detail:
+      age === null
+        ? "Aggregate public market evidence is unavailable"
+        : `No fresh public market evidence for ${age.toFixed(1)}s`,
+    tone: "critical",
+  };
+}
+
+function privateFeedViewModel(state: ConsoleState): FeedHealthViewModel {
+  const health = state.dashboard?.engine_status.user_feed;
+  if (health === undefined) {
+    return {
+      label: "Private",
+      status: "Unknown",
+      detail: "No private-feed health has been published",
+      tone: "neutral",
+    };
+  }
+  if (health.phase === "LIVE") {
+    return {
+      label: "Private",
+      status: "Live",
+      detail: `Generation ${health.generation} is reconciled and live`,
+      tone: "positive",
+    };
+  }
+  if (health.phase === "DESYNCHRONIZED") {
+    return {
+      label: "Private",
+      status: "Desynced",
+      detail: `Generation ${health.generation} is reconnecting after ${health.desynchronization_count} desynchronization event(s)`,
+      tone: "critical",
+    };
+  }
+  return {
+    label: "Private",
+    status: "Syncing",
+    detail:
+      health.phase === "BOOTSTRAPPING"
+        ? `Reconciling generation ${health.generation} snapshot`
+        : `Awaiting generation ${health.generation} snapshot`,
+    tone: "warning",
+  };
+}
+
 export function buildOperatorConsoleViewModel(
   state: ConsoleState,
 ): OperatorConsoleViewModel {
@@ -964,6 +1058,8 @@ export function buildOperatorConsoleViewModel(
   return {
     state,
     connection: connectionViewModel(state),
+    publicFeed: publicFeedViewModel(state),
+    privateFeed: privateFeedViewModel(state),
     overview: {
       strategyCount: families.length,
       activeStrategyCount: activeFamilies.length,

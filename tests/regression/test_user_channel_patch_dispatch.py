@@ -19,10 +19,17 @@ import pytest
 
 import core.order_engine as order_engine_module
 from business.public_market_data import PublicMarketDataComponent
-from core.enums import ChannelType, ExecutionObservationSource, UserFeedPhase
+from core.enums import (
+    AdmissionInterlockReason,
+    ChannelType,
+    EngineState,
+    ExecutionObservationSource,
+    UserFeedPhase,
+)
 from core.exceptions import WebSocketConnectionError
 from core.models import OrderObservationMetadata
 from core.order_engine import OrderEngine, UserStreamEnvelope
+from core.runtime_controller import RuntimeController
 from core.user_feed_processor import UserFeedProcessor
 from external.websocket_connection import run_websocket_connection
 
@@ -1405,6 +1412,68 @@ def test_completed_bootstrap_clears_timeout_deadline(monkeypatch):
     assert reconnect_event.is_set() is False
 
 
+def test_private_snapshot_reconciles_before_admission_reopens():
+    controller = RuntimeController()
+    assert controller.complete_startup() is True
+    engine = _bare_user_engine()
+    engine._runtime_controller = controller
+    engine.product_ids = ("BTC-USDC",)
+    engine.private_channels = (ChannelType.USER.value,)
+    engine.event_queue = {ChannelType.USER.value: Queue(maxsize=8)}
+    engine._shutdown_event = threading.Event()
+    engine._ensure_user_stream_state()
+    reconnect_event = threading.Event()
+    generation = engine._begin_user_stream_generation(reconnect_event)
+    order = _order(1)
+
+    def reconcile(exchange_open_client_order_ids):
+        assert exchange_open_client_order_ids == [order["client_order_id"]]
+        assert controller.is_admitting() is False
+        assert engine._user_feed_phase is UserFeedPhase.BOOTSTRAPPING
+
+    engine.execution_reconciler.reconcile_startup.side_effect = reconcile
+
+    engine.process_user_event(
+        {"type": "snapshot", "orders": [order]},
+        generation=generation,
+    )
+
+    assert engine._user_feed_phase is UserFeedPhase.LIVE
+    assert controller.admission_interlocks_snapshot() == ()
+    assert controller.is_admitting() is True
+    assert reconnect_event.is_set() is False
+
+
+def test_private_snapshot_reconciliation_failure_keeps_interlock_without_pause():
+    controller = RuntimeController()
+    assert controller.complete_startup() is True
+    engine = _bare_user_engine()
+    engine._runtime_controller = controller
+    engine.product_ids = ("BTC-USDC",)
+    engine.private_channels = (ChannelType.USER.value,)
+    engine.event_queue = {ChannelType.USER.value: Queue(maxsize=8)}
+    engine._shutdown_event = threading.Event()
+    engine._ensure_user_stream_state()
+    reconnect_event = threading.Event()
+    generation = engine._begin_user_stream_generation(reconnect_event)
+    engine.execution_reconciler.reconcile_startup.side_effect = RuntimeError(
+        "reconciliation unavailable"
+    )
+
+    engine.process_user_event(
+        {"type": "snapshot", "orders": [_order(1)]},
+        generation=generation,
+    )
+
+    assert engine._user_feed_phase is UserFeedPhase.DESYNCHRONIZED
+    assert controller.state is EngineState.RUNNING
+    assert controller.admission_interlocks_snapshot() == (
+        AdmissionInterlockReason.PRIVATE_USER_FEED,
+    )
+    assert controller.is_admitting() is False
+    assert reconnect_event.is_set() is True
+
+
 def test_identical_payload_is_accepted_again_in_a_new_generation():
     engine, first_generation, _ = _private_ingress_engine()
     message = _wire_user_message(
@@ -1658,7 +1727,9 @@ def test_public_connection_uses_factory_and_only_public_channels():
     component._on_connection_closed = Mock(name="on_connection_closed")
     component._on_disconnect_failed = Mock(name="on_disconnect_failed")
     wrapper = Mock(name="public_wrapper")
-    wrapper.sleep_with_exception_check.return_value = True
+    wrapper.sleep_with_exception_check.side_effect = (
+        lambda _duration: component._shutdown_event.set() or True
+    )
     component._websocket_client_builder.return_value = wrapper
 
     component.connect_to_websocket()
@@ -1698,6 +1769,7 @@ def test_private_connection_uses_factory_and_preserves_envelope():
 
     def receive_then_exit(_duration):
         captured_callbacks["on_message"](message)
+        engine._shutdown_event.set()
         return True
 
     wrapper.connect.side_effect = connect
@@ -1752,7 +1824,9 @@ def test_private_connection_close_builds_a_fresh_client_and_generation(
     first_wrapper.sleep_with_exception_check.side_effect = (
         WebSocketConnectionError("private socket closed")
     )
-    second_wrapper.sleep_with_exception_check.return_value = True
+    second_wrapper.sleep_with_exception_check.side_effect = (
+        lambda _duration: engine._shutdown_event.set() or True
+    )
 
     engine.connect_to_user_websocket()
 

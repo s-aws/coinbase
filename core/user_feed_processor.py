@@ -216,10 +216,14 @@ class UserFeedProcessor:
         max_pending: int = 10_000,
         clock: Callable[[], float] = monotonic,
         timestamp_factory: Callable[[], str] = _utc_timestamp,
+        phase_change_callback: Optional[
+            Callable[[UserFeedPhase], None]
+        ] = None,
     ) -> None:
         self._host = host
         self._clock = clock
         self._timestamp_factory = timestamp_factory
+        self._phase_change_callback = phase_change_callback
         self._user_feed_lock = threading.RLock()
         self._user_reducer_lock = threading.RLock()
         self._user_generation_condition = threading.Condition(
@@ -338,6 +342,8 @@ class UserFeedProcessor:
                     self._clock() + USER_BOOTSTRAP_TIMEOUT_SECONDS
                 )
                 self._user_stream_reconnect_event = reconnect_event
+        if self._phase_change_callback is not None:
+            self._phase_change_callback(UserFeedPhase.AWAITING_SNAPSHOT)
         try:
             self._host.log_message(
                 "connection",
@@ -349,6 +355,20 @@ class UserFeedProcessor:
         except Exception:
             pass
         return generation
+
+    def _mark_user_stream_live(self, *, generation: int) -> bool:
+        """Publish LIVE for the current reconciled generation only."""
+
+        with self._user_feed_lock:
+            if (
+                generation != self._user_stream_generation
+                or self._user_feed_phase is UserFeedPhase.DESYNCHRONIZED
+            ):
+                return False
+            self._user_feed_phase = UserFeedPhase.LIVE
+        if self._phase_change_callback is not None:
+            self._phase_change_callback(UserFeedPhase.LIVE)
+        return True
 
     def _mark_user_stream_desynchronized(
         self,
@@ -395,6 +415,8 @@ class UserFeedProcessor:
                     ),
                 }
 
+        if changed and self._phase_change_callback is not None:
+            self._phase_change_callback(UserFeedPhase.DESYNCHRONIZED)
         if changed:
             self._host.log_message(
                 "error",

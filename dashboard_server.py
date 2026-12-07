@@ -479,6 +479,9 @@ def _runtime_status_payload(
         "is_admitting": status.is_admitting,
         "is_stopping": status.is_stopping,
         "startup_pause_pending": status.startup_pause_pending,
+        "admission_interlocks": [
+            reason.value for reason in status.admission_interlocks
+        ],
         "inflight": dict(status.inflight),
         "total_inflight": status.total_inflight,
         "lifecycle_delivery": dict(status.lifecycle_delivery),

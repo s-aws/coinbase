@@ -99,7 +99,7 @@ High-impact enums:
 - `ManualMoveCommitOutcome`
 - `OrderPlacementOutcome`, `CancelRequestOutcome`
 - `EventStreamType`, `EventSourceChannel`
-- `EngineState`, `WebSocketEventType`, `UserFeedPhase`,
+- `EngineState`, `AdmissionInterlockReason`, `WebSocketEventType`, `UserFeedPhase`,
   `PublicFeedReplicaPhase`, `PublicFeedObservationType`,
   `MarketContinuityCause`, `PublicTickerStructureFault`
 - `OperatorRpcMethod`, `OperatorNotificationMethod`, `OperatorOutcome`,
@@ -115,6 +115,9 @@ is correlation metadata and is never an order identifier.
 `patch`) and must not be substituted for the lifecycle `OrderStatus` carried
 inside an order row. `UserFeedPhase` is connection-generation state only:
 `AWAITING_SNAPSHOT`, `BOOTSTRAPPING`, `LIVE`, or `DESYNCHRONIZED`.
+`AdmissionInterlockReason.PRIVATE_USER_FEED` is a process-local, typed reason
+that closes origination independently of `EngineState`; clearing it cannot
+change a manual or safety `PAUSED` lifecycle state.
 `PublicFeedReplicaPhase` and `PublicFeedObservationType` describe passive,
 process-local public-feed diagnostics only; they carry no ticker-admission,
 reconnect, continuity-boundary, or strategy authority.
@@ -187,6 +190,9 @@ locks prevent new worker activation or readiness revival after stop wins;
 concurrent drain callers share one terminal result. `STOPPED` is a logical
 admission/accounting boundary: bounded joins and drain timeouts can leave
 cooperative daemon work finishing afterward.
+Typed admission interlocks additionally make a `RUNNING` lifecycle
+non-admitting without mutating that lifecycle. Always-allowed cancel, fill, and
+database categories remain available until `STOPPED`.
 
 ### Stealth Status Semantics
 

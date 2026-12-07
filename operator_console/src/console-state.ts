@@ -156,6 +156,7 @@ function runtimeFromResult(result: RuntimeStatusResult): RuntimeStatus {
     is_admitting: result.is_admitting,
     is_stopping: result.is_stopping,
     startup_pause_pending: result.startup_pause_pending,
+    admission_interlocks: result.admission_interlocks,
     inflight: result.inflight,
     total_inflight: result.total_inflight,
     lifecycle_delivery: result.lifecycle_delivery,

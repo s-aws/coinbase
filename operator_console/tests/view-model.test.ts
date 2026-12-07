@@ -23,6 +23,60 @@ import {
 } from "./fixtures";
 
 describe("operator console view model", () => {
+  it("projects browser-independent public and private feed health", () => {
+    const bootstrap = makeBootstrap();
+    bootstrap.dashboard_state.engine_status.public_feed = {
+      started: true,
+      stopping: false,
+      available: false,
+      configured_connections: 3,
+      owned_threads: 4,
+      alive_threads: 3,
+      replica_health: {
+        configured_replicas: 3,
+        opened_replicas: 3,
+        connected_replicas: 0,
+        fresh_heartbeat_replicas: 0,
+      },
+      continuity: {
+        enabled: true,
+        blind_after_seconds: 3,
+        armed: true,
+        last_evidence_age_seconds: 8.5,
+      },
+    };
+    bootstrap.dashboard_state.engine_status.user_feed = {
+      generation: 4,
+      phase: "DESYNCHRONIZED",
+      bootstrap_orders: 0,
+      generation_inflight: 0,
+      desynchronization_count: 2,
+      last_desynchronization: { reason: "connection_closed" },
+      queue_depth: 0,
+      dispatcher_pending: 0,
+      dispatcher_queues: 0,
+      dispatcher_active_keys: 0,
+    };
+    const state = reduceConsoleState(createInitialConsoleState(), {
+      type: "bootstrap",
+      result: bootstrap,
+    });
+
+    const model = buildOperatorConsoleViewModel(state);
+
+    expect(model.publicFeed).toEqual({
+      label: "Public",
+      status: "Blind",
+      detail: "No fresh public market evidence for 8.5s",
+      tone: "critical",
+    });
+    expect(model.privateFeed).toMatchObject({
+      label: "Private",
+      status: "Desynced",
+      tone: "critical",
+    });
+  });
+
   it("keeps a terminal root as the container for its active family", () => {
     const orders = [
       makeRootOrder({ status: "EXECUTED" }),

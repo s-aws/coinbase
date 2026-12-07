@@ -23,6 +23,66 @@ beforeEach(() => {
 });
 
 describe("operator console monitoring view", () => {
+  it("renders browser, public, and private health independently", () => {
+    const bootstrap = makeBootstrap();
+    bootstrap.dashboard_state.engine_status.public_feed = {
+      started: true,
+      stopping: false,
+      available: true,
+      configured_connections: 3,
+      owned_threads: 4,
+      alive_threads: 4,
+      replica_health: {
+        configured_replicas: 3,
+        opened_replicas: 3,
+        connected_replicas: 2,
+        fresh_heartbeat_replicas: 2,
+      },
+      continuity: {
+        enabled: true,
+        blind_after_seconds: 3,
+        armed: true,
+        last_evidence_age_seconds: 0.2,
+      },
+    };
+    bootstrap.dashboard_state.engine_status.user_feed = {
+      generation: 7,
+      phase: "AWAITING_SNAPSHOT",
+      bootstrap_orders: 0,
+      generation_inflight: 0,
+      desynchronization_count: 1,
+      last_desynchronization: null,
+      queue_depth: 0,
+      dispatcher_pending: 0,
+      dispatcher_queues: 0,
+      dispatcher_active_keys: 0,
+    };
+    const state = reduceConsoleState(createInitialConsoleState(), {
+      type: "bootstrap",
+      result: bootstrap,
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const view = new OperatorConsoleView(root, {
+      onSelectOrder: () => undefined,
+      onViewChange: () => undefined,
+      onStrategyScopeChange: () => undefined,
+      onStrategyQueryChange: () => undefined,
+    });
+
+    view.renderImmediately(buildOperatorConsoleViewModel(state));
+
+    expect(requiredElement(root, "#connection-badge").textContent).toContain(
+      "Browser",
+    );
+    expect(requiredElement(root, "#public-feed-badge").textContent).toContain(
+      "Public · Live",
+    );
+    expect(requiredElement(root, "#private-feed-badge").textContent).toContain(
+      "Private · Syncing",
+    );
+  });
+
   it("preserves actionable strategy rows across equivalent live renders", () => {
     const order = makeRootOrder();
     const bootstrap = makeBootstrap();

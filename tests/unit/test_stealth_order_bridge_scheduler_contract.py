@@ -31,6 +31,7 @@ from core.enums import (
     MarketEventMode,
     OrderStatus,
     RevealConditionType,
+    RevealPricingPolicy,
     StealthOrderStatus,
     StealthWakePurpose,
     TerminalFollowUpDecision,
@@ -499,6 +500,37 @@ def test_market_evaluation_rechecks_readiness_after_sid_lock_wait() -> None:
     assert manager.in_memory_orders["sid-a"]["status"] == (
         StealthOrderStatus.PENDING.value
     )
+    scheduler.stop()
+
+
+def test_public_blindness_defers_only_market_dependent_orders() -> None:
+    time_order = _time_delay_order("sid-time", "CONTRACT-A")
+    price_order = _pending_price_order("sid-price", "CONTRACT-A")
+    market_priced_time = _time_delay_order(
+        "sid-market-price",
+        "CONTRACT-A",
+    )
+    market_priced_time["reveal_pricing_policy"] = (
+        RevealPricingPolicy.TOP_OF_BOOK.value
+    )
+    manager = FakeStealthManager(
+        (time_order, price_order, market_priced_time)
+    )
+    bridge, scheduler = _new_bridge(manager)
+    bridge.set_public_market_feed_available(False)
+
+    for client_order_id in (
+        "sid-time",
+        "sid-price",
+        "sid-market-price",
+    ):
+        bridge._evaluate_scheduled_order(client_order_id)
+
+    assert manager.evaluated_ids == ["sid-time"]
+
+    bridge.set_public_market_feed_available(True)
+    bridge._evaluate_scheduled_order("sid-price")
+    assert manager.evaluated_ids == ["sid-time", "sid-price"]
     scheduler.stop()
 
 
@@ -3601,6 +3633,11 @@ def test_manual_reprice_is_scoped_and_rebuilds_only_named_anchor_lane() -> None:
     bridge.reprice_stealth_order_now("sid-a")
 
     assert manager.anchor_calls[-1][1] == ("sid-a",)
+    anchor_call_count = len(manager.anchor_calls)
+    bridge.set_public_market_feed_available(False)
+    with pytest.raises(RuntimeError, match="fresh public market feed"):
+        bridge.reprice_stealth_order_now("sid-b")
+    assert len(manager.anchor_calls) == anchor_call_count
     assert scheduler.current_generation(
         "sid-a",
         StealthWakePurpose.ANCHOR_REPRICE,

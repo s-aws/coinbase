@@ -75,6 +75,7 @@ from calculation.order_movement import (
 
 from core.constants import DEFAULT_MAX_ORDER_REPLACEMENT, get_local_now
 from core.enums import (
+    AdmissionInterlockReason,
     ChannelType,
     EngineState,
     ExecutionObservationSource,
@@ -307,6 +308,7 @@ class OrderEngine:
         self._websocket_connection_runner = websocket_connection_runner
         self.product_ids = tuple(dict.fromkeys(product_ids))
         self.private_channels = tuple(dict.fromkeys(private_channels))
+        self._runtime_controller = get_runtime_controller()
         self.order_post_only = order_post_only
         self.stealth_order_bridge = stealth_order_bridge
         self.rest_client = rest_client
@@ -408,6 +410,7 @@ class OrderEngine:
             # replace OrderEngine's monotonic clock without reaching into the
             # processor implementation.
             clock=lambda: monotonic(),
+            phase_change_callback=self._on_user_feed_phase_change,
         )
         self.logging_flags = {
             "snapshot": False,
@@ -893,6 +896,7 @@ class OrderEngine:
         *,
         allow_automation: bool,
         raw_payload: Optional[dict] = None,
+        request_reconciliation: bool = True,
     ) -> None:
         observation = self._build_execution_observation(
             order,
@@ -903,7 +907,7 @@ class OrderEngine:
             self.execution_reconciliation_persistence
             .merge_order_execution_observation(observation)
         )
-        if commit.reconciliation_required:
+        if commit.reconciliation_required and request_reconciliation:
             self.execution_reconciler.request(
                 observation.client_order_id,
                 allow_automation=allow_automation,
@@ -2174,6 +2178,18 @@ class OrderEngine:
 
         self._get_user_feed_processor()
 
+    def _on_user_feed_phase_change(self, phase: UserFeedPhase) -> None:
+        """Keep the private-feed interlock aligned with processor phase."""
+
+        try:
+            controller = self._runtime_controller
+        except AttributeError:
+            return
+        controller.set_admission_interlock(
+            AdmissionInterlockReason.PRIVATE_USER_FEED,
+            active=phase is not UserFeedPhase.LIVE,
+        )
+
     def _get_user_feed_processor(self) -> UserFeedProcessor:
         processor = self.__dict__.get("_user_feed_processor")
         if processor is None:
@@ -2181,6 +2197,7 @@ class OrderEngine:
                 self,
                 max_pending=getattr(self, "queue_maxsize", 10_000),
                 clock=lambda: monotonic(),
+                phase_change_callback=self._on_user_feed_phase_change,
             )
             self.__dict__["_user_feed_processor"] = processor
         return processor
@@ -2307,6 +2324,11 @@ class OrderEngine:
             generation=generation,
             reason=reason,
             **details,
+        )
+
+    def _mark_user_stream_live(self, *, generation: int) -> bool:
+        return self._get_user_feed_processor()._mark_user_stream_live(
+            generation=generation
         )
 
     def _check_user_bootstrap_timeout(self) -> bool:
@@ -2576,7 +2598,6 @@ class OrderEngine:
                                 self._user_bootstrap_orders = {}
                                 self._user_bootstrap_metadata = {}
                                 self._user_bootstrap_deadline_monotonic = None
-                                self._user_feed_phase = UserFeedPhase.LIVE
                 elif phase == UserFeedPhase.LIVE:
                     dispatch_live = event_type in {
                         WebSocketEventType.UPDATE.value,
@@ -2624,12 +2645,20 @@ class OrderEngine:
                             metadata,
                             allow_automation=False,
                             raw_payload=snapshot_order,
+                            request_reconciliation=False,
                         )
+                self.reconcile_authoritative_execution_startup(
+                    sorted(
+                        str(order["client_order_id"])
+                        for order in snapshot_orders
+                    )
+                )
+                if not self._mark_user_stream_live(generation=generation):
+                    return
             except Exception as exc:
-                get_runtime_controller().request_pause()
                 self._mark_user_stream_desynchronized(
                     generation=generation,
-                    reason="snapshot_observation_persistence_failed",
+                    reason="snapshot_reconciliation_barrier_failed",
                     error=str(exc),
                 )
                 return
@@ -5041,7 +5070,7 @@ class OrderEngine:
                 self.on_user_message(message, generation=generation)
 
             try:
-                should_reconnect = self._websocket_connection_runner(
+                self._websocket_connection_runner(
                     client_builder=self._private_websocket_client_builder,
                     products=self.product_ids,
                     channels=channels,
@@ -5072,9 +5101,7 @@ class OrderEngine:
                         error=str(exc),
                     ),
                 )
-                should_reconnect = True
-
-            if self._shutdown_event.is_set() or not should_reconnect:
+            if self._shutdown_event.is_set():
                 return
 
             with self._user_feed_lock:
@@ -5277,6 +5304,9 @@ class OrderEngine:
         self._raise_if_background_startup_stopped("initial fee refresh")
 
         if self._configured_private_channels():
+            self._on_user_feed_phase_change(
+                UserFeedPhase.AWAITING_SNAPSHOT
+            )
             self._start_owned_thread(
                 name="user_websocket_thread",
                 target=self.connect_to_user_websocket,

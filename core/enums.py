@@ -933,6 +933,12 @@ class EngineState(str, Enum):
     STOPPED = "STOPPED"
 
 
+class AdmissionInterlockReason(str, Enum):
+    """Typed non-lifecycle reasons that temporarily close origination."""
+
+    PRIVATE_USER_FEED = "private_user_feed"
+
+
 # ============================================================================
 # HOTPOINT AUTO-REPLICATE
 # ============================================================================

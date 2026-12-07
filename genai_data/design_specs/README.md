@@ -44,6 +44,7 @@ stage.
 | [Durable Stealth Lifecycle Delivery](DURABLE_STEALTH_LIFECYCLE.md) | `IMPLEMENTED` | Checklist item 9; placement recovery, atomic lifecycle delivery, and cleanup-safe audit retention complete; Stage 9.4 retains one process | Reviewing stealth placement admission/recovery, lifecycle transition durability, outbox ordering, audit retention, or future process boundaries |
 | [Process-Boundary Reassessment](PROCESS_BOUNDARY_REASSESSMENT.md) | `IMPLEMENTED` | Checklist item 9, Stage 9.4; retain one modular-monolith process and define future extraction prerequisites | Reviewing deployment-unit extraction, service boundaries, worker supervision, cross-process replay, or scaling triggers |
 | [Post-Modularization Performance Baseline and Optimization](PERFORMANCE_BASELINE_AND_OPTIMIZATION.md) | `IMPLEMENTED` | Stage 10 is complete through the deploy-only reference-host regression gate and architecture reassessment; one modular-monolith process is retained | Reviewing performance instrumentation, benchmarks, latency, throughput, contention, resource budgets, SLOs, or post-modularization optimization |
+| [WebSocket Resilience](WEBSOCKET_RESILIENCE.md) | `IMPLEMENTED` | Self-healing public replicas, aggregate-blindness strategy gating, private-feed reconciliation barrier, typed admission interlock, and independent console feed health | Reviewing WebSocket failure/recovery, feed-owned admission, public continuity, private bootstrap/reconciliation, or operator feed-health visibility |
 
 Read only the task-relevant spec. Do not bulk-load this directory.
 

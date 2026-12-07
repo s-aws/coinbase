@@ -48,7 +48,8 @@ Examples:
 - WebSocket factory freshness, retry ownership, and SDK-close translation
 - bounded passive public-replica sequence/heartbeat health
 - aggregate public-feed union-liveness, typed exact-versus-unknown continuity
-  evidence, concurrent recovery, and out-of-order monotonic observations
+  evidence, concurrent recovery, out-of-order monotonic observations, and
+  narrow market-dependent bridge gating during total blindness
 - finite public-ticker numeric admission, worker survival, bridge compatibility
   normalization, and last-known-good adaptive-volume preservation
 - stealth policy normalization
@@ -76,7 +77,8 @@ Examples include:
   guarded deletion of unresolved exposure
 - composite reveal-threshold offsets and manual-edit invalidation
 - runtime controller STARTING/readiness, sticky startup-pause, and
-  admission/drain behavior
+  typed private-feed interlocks, admission/drain behavior, and recovery that
+  cannot override a manual pause
 - startup orchestration order and originating-action rejection before readiness
 - all six Execution Core originating commands under deterministic pause and
   shutdown interleavings, application in-flight drain accounting, exception
@@ -97,12 +99,14 @@ Examples include:
   sequence/heartbeat health, and anomaly evidence with unchanged ticker
   admission
 - aggregate public-feed blind-interval recovery ordered before the next ticker,
+  process-lifetime fresh-client retry, aggregate blindness gating/recovery,
   fail-closed observer defects, and preserved boundaries through both bounded
   queue-recovery paths without fabricating a missing-event count
 - authenticated user-channel topology, connection-generation sequence fencing,
   PATCH/UPDATE pagination and live dispatch, fail-closed malformed/overflow
   handling at both queue boundaries, whole-envelope atomic admission, initial
-  snapshot/bootstrap timeout, generation-drain fencing, position isolation,
+  snapshot/bootstrap timeout, exact reconciliation before LIVE, private-feed
+  interlock retention on failure, generation-drain fencing, position isolation,
   keyed per-COID FIFO, and `EXPIRED` cleanup
   (`tests/regression/test_user_channel_patch_dispatch.py`)
 - strict operator JSON-RPC framing; complete param/result/notification

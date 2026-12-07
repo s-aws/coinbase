@@ -22,7 +22,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.enums import EngineState
+from core.enums import AdmissionInterlockReason, EngineState
 from core.runtime_controller import (
     INFLIGHT_APPLICATION_COMMAND,
     INFLIGHT_DB_WRITE,
@@ -345,6 +345,56 @@ class TestAdmissionGate:
         controller.check_admission(INFLIGHT_REST_PLACE)
         controller.check_admission(INFLIGHT_STEALTH_REVEAL)
         controller.check_admission(INFLIGHT_APPLICATION_COMMAND)
+
+    @pytest.mark.regression
+    def test_private_feed_interlock_blocks_only_originations(
+        self,
+        controller,
+    ):
+        reason = AdmissionInterlockReason.PRIVATE_USER_FEED
+
+        assert controller.set_admission_interlock(reason, active=True) is True
+        assert controller.state is EngineState.RUNNING
+        assert controller.is_admitting() is False
+        assert controller.admission_interlocks_snapshot() == (reason,)
+        for category in (
+            INFLIGHT_APPLICATION_COMMAND,
+            INFLIGHT_REST_PLACE,
+            INFLIGHT_STEALTH_REVEAL,
+        ):
+            with pytest.raises(EngineNotAdmittingError) as exc_info:
+                controller.check_admission(category)
+            assert exc_info.value.interlocks == (reason,)
+        for category in (
+            INFLIGHT_REST_CANCEL,
+            INFLIGHT_FILL_PROCESSING,
+            INFLIGHT_DB_WRITE,
+        ):
+            controller.check_admission(category)
+
+    @pytest.mark.regression
+    def test_private_feed_recovery_reopens_only_running_lifecycle(
+        self,
+        controller,
+    ):
+        reason = AdmissionInterlockReason.PRIVATE_USER_FEED
+        admission_open = Mock(name="admission_open")
+        assert controller.register_admission_open_hook(
+            "owner",
+            admission_open,
+        ) is True
+        admission_open.reset_mock()
+
+        assert controller.set_admission_interlock(reason, active=True) is True
+        assert controller.set_admission_interlock(reason, active=False) is True
+        admission_open.assert_called_once_with()
+
+        assert controller.request_pause() is True
+        assert controller.set_admission_interlock(reason, active=True) is True
+        assert controller.set_admission_interlock(reason, active=False) is True
+        assert controller.state is EngineState.PAUSED
+        assert controller.is_admitting() is False
+        admission_open.assert_called_once_with()
 
     @pytest.mark.regression
     def test_originating_work_rejected_when_paused(self, controller):

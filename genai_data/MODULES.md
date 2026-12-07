@@ -292,6 +292,7 @@ exception policy.
 Instance-owned authenticated WebSocket pipeline.
 Responsibilities:
 - connection-generation and sequence fencing with fail-closed reconnect
+- phase-change publication to the runtime-owned private-feed interlock
 - bounded current-process desynchronization diagnostics retained across
   successful connection generations
 - paginated snapshot accumulation and ordered private-envelope reduction
@@ -342,6 +343,7 @@ Responsibilities:
   `DRAINING`, `STOPPED`)
 - sticky pause requests during startup and sole readiness completion
 - admission checks for originating work
+- typed reason-owned admission interlocks independent of lifecycle state
 - inflight tracking for graceful drain
 - one `application_command` category for atomic facade admission and drain
   accounting
@@ -558,7 +560,8 @@ latter subsystem and cancel/re-entry distance policy are absent here.
 
 ### Telemetry and Metrics
 - `business/public_market_data.py`: instance-owned public connection fan-out,
-  parsing, short-window cross-replica correlation, bounded ingress/recovery,
+  process-lifetime fresh-client retry with capped backoff, parsing,
+  short-window cross-replica correlation, bounded ingress/recovery,
   aggregate blind-interval detection, typed continuity handoff, latest ticker
   state, pre-queue structural admission with ordered unknown-count recovery,
   field-level finite numeric and pair-level quote-coherence admission before
@@ -574,7 +577,8 @@ latter subsystem and cancel/re-entry distance policy are absent here.
   reconnect, continuity-boundary, or strategy authority
 - `business/market_continuity.py`: fixed-size aggregate union-liveness tracker;
   after arming, a recovered gap greater than three seconds produces truthful
-  unknown-count evidence without reusing per-replica counter diagnostics
+  unknown-count evidence without reusing per-replica counter diagnostics; its
+  freshness clock also drives the narrow public-data strategy gate
 - `business/market_data_ports.py`: narrow public WebSocket,
   strategy/projection, and persistence contracts owned by market-data consumers
 - `business/market_tick_recorder.py`: instance-owned per-source/target throttle,

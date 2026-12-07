@@ -72,6 +72,10 @@ class MarketDataWebSocketConnectionRunner(Protocol):
 class MarketDataStrategySink(Protocol):
     """Ordered strategy decisions driven by accepted public ticker evidence."""
 
+    def set_public_market_feed_available(self, available: bool) -> None:
+        """Publish aggregate public-evidence availability."""
+        ...
+
     def publish_ticker_update(
         self,
         product_id: str,
@@ -99,6 +103,10 @@ class MarketDataStrategySink(Protocol):
 
 class MarketDataProjectionSink(Protocol):
     """Bounded market projections published for operator presentation."""
+
+    def publish_engine_status(self, status_data: Dict[str, Any]) -> None:
+        """Merge bounded public-feed health into operator status."""
+        ...
 
     def publish_ticker(
         self,

@@ -69,6 +69,9 @@ class _RuntimeLifecycleStub:
             self.state in {EngineState.DRAINING, EngineState.STOPPED},
         )
 
+    def admission_interlocks_snapshot(self):
+        return ()
+
     def request_pause(self) -> bool:
         if self.state is not EngineState.RUNNING:
             return False

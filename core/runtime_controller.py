@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from time import monotonic
 from typing import Callable, Dict, Iterator, List, Optional
 
-from core.enums import EngineState
+from core.enums import AdmissionInterlockReason, EngineState
 from logging_service import get_logger
 
 
@@ -99,12 +99,25 @@ class EngineNotAdmittingError(RuntimeError):
         category: Admission category that was rejected.
     """
 
-    def __init__(self, state: EngineState, category: str) -> None:
+    def __init__(
+        self,
+        state: EngineState,
+        category: str,
+        *,
+        interlocks: tuple[AdmissionInterlockReason, ...] = (),
+    ) -> None:
+        detail = (
+            ""
+            if not interlocks
+            else "; admission interlocks: "
+            + ", ".join(reason.value for reason in interlocks)
+        )
         super().__init__(
-            f"Engine refused {category!r}: state is {state.value}"
+            f"Engine refused {category!r}: state is {state.value}{detail}"
         )
         self.state = state
         self.category = category
+        self.interlocks = interlocks
 
 
 # Categories that are *always* allowed even while paused/draining.
@@ -142,6 +155,9 @@ class RuntimeController:
         # ``complete_startup`` before originating work.
         self._state: EngineState = EngineState.STARTING
         self._state_lock = threading.RLock()
+        self._admission_interlocks: frozenset[AdmissionInterlockReason] = (
+            frozenset()
+        )
         self._startup_pause_requested = False
         # A Python signal handler cannot safely re-enter ``_state_lock`` on the
         # interrupted main thread. This plain sticky flag is its lock-free
@@ -182,6 +198,7 @@ class RuntimeController:
     def _derive_lifecycle_snapshot(
         raw_state: EngineState,
         shutdown_intent_requested: bool,
+        admission_interlocks: frozenset[AdmissionInterlockReason] = frozenset(),
     ) -> tuple[EngineState, bool, bool]:
         """Derive one internally consistent state/admission/stop snapshot."""
 
@@ -194,6 +211,7 @@ class RuntimeController:
         is_admitting = (
             not shutdown_intent_requested
             and raw_state is EngineState.RUNNING
+            and not admission_interlocks
         )
         is_stopping = (
             shutdown_intent_requested
@@ -207,6 +225,7 @@ class RuntimeController:
         return self._derive_lifecycle_snapshot(
             self._state,
             self._shutdown_intent_requested,
+            self._admission_interlocks,
         )[0]
 
     def is_admitting(self) -> bool:
@@ -214,6 +233,7 @@ class RuntimeController:
         return self._derive_lifecycle_snapshot(
             self._state,
             self._shutdown_intent_requested,
+            self._admission_interlocks,
         )[1]
 
     def is_stopping(self) -> bool:
@@ -221,6 +241,7 @@ class RuntimeController:
         return self._derive_lifecycle_snapshot(
             self._state,
             self._shutdown_intent_requested,
+            self._admission_interlocks,
         )[2]
 
     def lifecycle_snapshot(self) -> tuple[EngineState, bool, bool]:
@@ -230,7 +251,75 @@ class RuntimeController:
             return self._derive_lifecycle_snapshot(
                 self._state,
                 self._shutdown_intent_requested,
+                self._admission_interlocks,
             )
+
+    def admission_interlocks_snapshot(
+        self,
+    ) -> tuple[AdmissionInterlockReason, ...]:
+        """Return the active typed origination interlocks in stable order."""
+
+        with self._state_lock:
+            return tuple(
+                sorted(
+                    self._admission_interlocks,
+                    key=lambda item: item.value,
+                )
+            )
+
+    def set_admission_interlock(
+        self,
+        reason: AdmissionInterlockReason,
+        *,
+        active: bool,
+    ) -> bool:
+        """Set one reason-owned gate without changing lifecycle state.
+
+        Clearing the final interlock can reopen admission only when lifecycle
+        state is already RUNNING. It never performs a PAUSED -> RUNNING
+        transition, so feed recovery cannot override an operator or safety
+        pause.
+        """
+
+        if not isinstance(reason, AdmissionInterlockReason):
+            raise TypeError("reason must be an AdmissionInterlockReason")
+        if not isinstance(active, bool):
+            raise TypeError("active must be a boolean")
+
+        admission_open_hooks = ()
+        with self._state_lock:
+            before_admitting = self._derive_lifecycle_snapshot(
+                self._state,
+                self._shutdown_intent_requested,
+                self._admission_interlocks,
+            )[1]
+            updated = set(self._admission_interlocks)
+            if active:
+                updated.add(reason)
+            else:
+                updated.discard(reason)
+            next_interlocks = frozenset(updated)
+            if next_interlocks == self._admission_interlocks:
+                return False
+            self._admission_interlocks = next_interlocks
+            after_admitting = self._derive_lifecycle_snapshot(
+                self._state,
+                self._shutdown_intent_requested,
+                self._admission_interlocks,
+            )[1]
+            if not before_admitting and after_admitting:
+                admission_open_hooks = tuple(
+                    self._admission_open_hooks.items()
+                )
+            logger.info(
+                "Admission interlock %s %s",
+                reason.value,
+                "activated" if active else "cleared",
+            )
+
+        if admission_open_hooks:
+            self._invoke_admission_open_hooks(admission_open_hooks)
+        return True
 
     def startup_pause_pending(self) -> bool:
         """Return whether STARTING will complete into PAUSED."""
@@ -253,13 +342,24 @@ class RuntimeController:
         STOPPED. Originating categories (new order placement, stealth
         reveal of new slices) are gated on RUNNING.
         """
-        state = self.state
-        if state is EngineState.STOPPED:
-            raise EngineNotAdmittingError(state, category)
-        if category in _ALWAYS_ALLOWED:
-            return
-        if state is not EngineState.RUNNING:
-            raise EngineNotAdmittingError(state, category)
+        with self._state_lock:
+            state, is_admitting, _is_stopping = (
+                self._derive_lifecycle_snapshot(
+                    self._state,
+                    self._shutdown_intent_requested,
+                    self._admission_interlocks,
+                )
+            )
+            if state is EngineState.STOPPED:
+                raise EngineNotAdmittingError(state, category)
+            if category in _ALWAYS_ALLOWED:
+                return
+            if not is_admitting:
+                raise EngineNotAdmittingError(
+                    state,
+                    category,
+                    interlocks=self.admission_interlocks_snapshot(),
+                )
 
     # ------------------------------------------------------------------
     # In-flight tracking
@@ -399,6 +499,7 @@ class RuntimeController:
             state, is_admitting, is_stopping = self._derive_lifecycle_snapshot(
                 self._state,
                 self._shutdown_intent_requested,
+                self._admission_interlocks,
             )
             if is_stopping:
                 logger.info(
@@ -473,9 +574,10 @@ class RuntimeController:
                 )
             else:
                 self._state = EngineState.RUNNING
-                admission_open_hooks = tuple(
-                    self._admission_open_hooks.items()
-                )
+                if not self._admission_interlocks:
+                    admission_open_hooks = tuple(
+                        self._admission_open_hooks.items()
+                    )
                 logger.info("Engine state: STARTING -> RUNNING")
         if admission_open_hooks:
             self._invoke_admission_open_hooks(admission_open_hooks)
@@ -536,7 +638,11 @@ class RuntimeController:
                 logger.info(f"resume ignored: state is {self._state.value}")
                 return False
             self._state = EngineState.RUNNING
-            admission_open_hooks = tuple(self._admission_open_hooks.items())
+            admission_open_hooks = (
+                tuple(self._admission_open_hooks.items())
+                if not self._admission_interlocks
+                else ()
+            )
             logger.info("Engine state: PAUSED -> RUNNING")
         if admission_open_hooks:
             self._invoke_admission_open_hooks(admission_open_hooks)
@@ -853,6 +959,7 @@ class RuntimeController:
         with self._drain_lock:
             with self._state_lock:
                 self._state = EngineState.STARTING
+                self._admission_interlocks = frozenset()
                 self._startup_pause_requested = False
                 self._shutdown_intent_requested = False
                 self._stop_hooks.clear()

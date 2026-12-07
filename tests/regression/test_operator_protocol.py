@@ -96,6 +96,7 @@ def _runtime_status():
         "is_admitting": False,
         "is_stopping": False,
         "startup_pause_pending": False,
+        "admission_interlocks": [],
         "inflight": {},
         "total_inflight": 0,
         "lifecycle_delivery": _lifecycle_delivery(),
@@ -174,7 +175,18 @@ def _dashboard_engine_status():
         "overnight_margin_active": None,
         "margin_window_type": None,
         "last_update": None,
-        "user_feed": {"processed": 0},
+        "user_feed": {
+            "generation": 1,
+            "phase": "LIVE",
+            "bootstrap_orders": 0,
+            "generation_inflight": 0,
+            "desynchronization_count": 0,
+            "last_desynchronization": None,
+            "queue_depth": 0,
+            "dispatcher_pending": 0,
+            "dispatcher_queues": 0,
+            "dispatcher_active_keys": 0,
+        },
         **_runtime_status(),
     }
 

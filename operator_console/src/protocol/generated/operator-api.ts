@@ -161,6 +161,16 @@ export type OperatorNotificationMethod =
 export type EngineState = "STARTING" | "RUNNING" | "PAUSING" | "PAUSED" | "DRAINING" | "STOPPED";
 /**
  * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "admissionInterlockReason".
+ */
+export type AdmissionInterlockReason = "private_user_feed";
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "userFeedPhase".
+ */
+export type UserFeedPhase = "AWAITING_SNAPSHOT" | "BOOTSTRAPPING" | "LIVE" | "DESYNCHRONIZED";
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
  * via the `definition` "stealthLifecycleDeliveryStatus".
  */
 export type StealthLifecycleDeliveryStatus =
@@ -621,6 +631,7 @@ export interface RuntimeStatus {
   is_admitting: boolean;
   is_stopping: boolean;
   startup_pause_pending: boolean;
+  admission_interlocks: AdmissionInterlockReason[];
   inflight: {
     [k: string]: number;
   };
@@ -809,13 +820,58 @@ export interface DashboardEngineStatus {
   is_admitting: boolean;
   is_stopping: boolean;
   startup_pause_pending: boolean;
+  admission_interlocks: AdmissionInterlockReason[];
   inflight: {
     [k: string]: number;
   };
   total_inflight: number;
   lifecycle_delivery: StealthLifecycleDeliveryHealth;
   timestamp: Timestamp;
-  user_feed?: {
+  user_feed?: UserFeedHealth;
+  public_feed?: PublicFeedHealth;
+  [k: string]: unknown;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "userFeedHealth".
+ */
+export interface UserFeedHealth {
+  generation: number;
+  phase: UserFeedPhase;
+  bootstrap_orders: number;
+  generation_inflight: number;
+  desynchronization_count: number;
+  last_desynchronization: {
+    [k: string]: unknown;
+  } | null;
+  queue_depth: number;
+  dispatcher_pending: number;
+  dispatcher_queues: number;
+  dispatcher_active_keys: number;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "publicFeedHealth".
+ */
+export interface PublicFeedHealth {
+  started: boolean;
+  stopping: boolean;
+  available: boolean;
+  configured_connections: number;
+  owned_threads: number;
+  alive_threads: number;
+  replica_health: {
+    configured_replicas: number;
+    opened_replicas: number;
+    connected_replicas: number;
+    fresh_heartbeat_replicas: number;
+    [k: string]: unknown;
+  };
+  continuity: {
+    enabled: boolean;
+    blind_after_seconds: number;
+    armed: boolean;
+    last_evidence_age_seconds: number | null;
     [k: string]: unknown;
   };
   [k: string]: unknown;
@@ -861,6 +917,7 @@ export interface RuntimeStatusResult {
   is_admitting: boolean;
   is_stopping: boolean;
   startup_pause_pending: boolean;
+  admission_interlocks: AdmissionInterlockReason[];
   inflight: {
     [k: string]: number;
   };

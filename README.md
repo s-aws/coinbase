@@ -385,11 +385,16 @@ The supported deployment launcher already performs this step. Do not open
 Tailscale Serve URL printed by the access check. The page opens `wss` on that
 same origin and automatically requests the authoritative bootstrap.
 
-Confirm that the header connection badge reaches **Live** before relying on
-the displayed state. **Connecting**, **Bootstrapping**, and **Reconnecting**
-are transitional. **Stale**, **Error**, or **Offline** means the console does
-not currently have fresh authority. A red protocol alert indicates a malformed
-or unsupported server message and should be investigated rather than ignored.
+Confirm all three header badges independently: **Browser** reports this page's
+operator WebSocket, **Public** reports aggregate market-feed freshness across
+the redundant Coinbase connections, and **Private** reports the authenticated
+user feed. Browser **Live** does not imply either Coinbase feed is usable.
+Public **Blind** defers market-dependent reveals and repricing while pure
+time/configured-limit work can continue. Private **Syncing** or **Desynced**
+closes new-origination admission until a fresh snapshot has been persisted and
+exactly reconciled; cancels, fills, and repair continue. A red protocol alert
+indicates a malformed or unsupported server message and should be investigated
+rather than ignored.
 
 Use the three console views as follows:
 

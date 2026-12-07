@@ -299,9 +299,19 @@ export class OperatorConsoleView {
             <button type="button" data-view="compose">Compose</button>
           </nav>
           <div class="session-cluster" aria-live="polite">
-            <div class="connection-badge" id="connection-badge">
-              <span class="connection-dot" aria-hidden="true"></span>
-              <span id="connection-label">Connecting</span>
+            <div class="connection-badges">
+              <div class="connection-badge" id="connection-badge">
+                <span class="connection-dot" aria-hidden="true"></span>
+                <span>Browser · <span id="connection-label">Connecting</span></span>
+              </div>
+              <div class="connection-badge" id="public-feed-badge">
+                <span class="connection-dot" aria-hidden="true"></span>
+                <span>Public · <span id="public-feed-label">Unknown</span></span>
+              </div>
+              <div class="connection-badge" id="private-feed-badge">
+                <span class="connection-dot" aria-hidden="true"></span>
+                <span>Private · <span id="private-feed-label">Unknown</span></span>
+              </div>
             </div>
             <div class="session-copy">
               <span id="connection-detail">Opening the operator session</span>
@@ -614,7 +624,16 @@ export class OperatorConsoleView {
   #renderConnection(model: OperatorConsoleViewModel): void {
     const badgeNode = requiredElement(this.#root, "#connection-badge");
     badgeNode.className = `connection-badge connection-${model.connection.tone}`;
+    badgeNode.title = model.connection.detail;
     setText(this.#root, "#connection-label", model.connection.label);
+    const publicBadge = requiredElement(this.#root, "#public-feed-badge");
+    publicBadge.className = `connection-badge connection-${model.publicFeed.tone}`;
+    publicBadge.title = model.publicFeed.detail;
+    setText(this.#root, "#public-feed-label", model.publicFeed.status);
+    const privateBadge = requiredElement(this.#root, "#private-feed-badge");
+    privateBadge.className = `connection-badge connection-${model.privateFeed.tone}`;
+    privateBadge.title = model.privateFeed.detail;
+    setText(this.#root, "#private-feed-label", model.privateFeed.status);
     setText(this.#root, "#connection-detail", model.connection.detail);
     setText(
       this.#root,

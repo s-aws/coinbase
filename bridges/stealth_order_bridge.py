@@ -32,6 +32,7 @@ from core.enums import (
     MarketEventMode,
     OrderStatus,
     RevealConditionType,
+    RevealPricingPolicy,
     StealthMoveReason,
     StealthSpanOrderResultStatus,
     StealthSpanResultStatus,
@@ -139,6 +140,8 @@ class StealthOrderBridge:
         # collapses near-instantly instead of waiting out the current
         # tick. Stop intent is sticky because the scheduler is one-shot.
         self._shutdown_event = threading.Event()
+        self._public_market_feed_available = threading.Event()
+        self._public_market_feed_available.set()
         # Startup hydration may run before exchange/local reconciliation.  The
         # scheduler can accept derived deadlines during that window, but its
         # single consumer is deliberately not started until main.py declares
@@ -171,6 +174,67 @@ class StealthOrderBridge:
         )
         self.stealth_manager.set_schedule_invalidation_callback(
             self._handle_order_schedule_change
+        )
+
+    def set_public_market_feed_available(self, available: bool) -> None:
+        """Set the aggregate public-evidence gate without lifecycle mutation."""
+
+        if not isinstance(available, bool):
+            raise TypeError("available must be a boolean")
+        if available:
+            self._public_market_feed_available.set()
+        else:
+            self._public_market_feed_available.clear()
+
+    @classmethod
+    def _condition_requires_public_market_data(
+        cls,
+        condition_type: Any,
+        condition_config: Any,
+    ) -> bool:
+        """Return whether one reveal condition needs current market evidence."""
+
+        raw_type = condition_type
+        if raw_type in (None, "") and isinstance(condition_config, dict):
+            raw_type = condition_config.get("type")
+        normalized_type = str(getattr(raw_type, "value", raw_type)).lower()
+        if normalized_type == RevealConditionType.TIME_DELAY.value:
+            return False
+        if normalized_type != RevealConditionType.COMPOSITE.value:
+            return True
+        if not isinstance(condition_config, dict):
+            return True
+        children = condition_config.get("conditions")
+        if not isinstance(children, list) or not children:
+            return True
+        return any(
+            not isinstance(child, dict)
+            or cls._condition_requires_public_market_data(
+                child.get("type"),
+                child,
+            )
+            for child in children
+        )
+
+    @classmethod
+    def _order_requires_public_market_data(
+        cls,
+        order: Mapping[str, Any],
+    ) -> bool:
+        """Return whether revealing this order depends on public evidence."""
+
+        pricing_policy = (
+            order.get("reveal_pricing_policy")
+            or RevealPricingPolicy.CONFIGURED_LIMIT
+        )
+        if (
+            str(getattr(pricing_policy, "value", pricing_policy)).lower()
+            != RevealPricingPolicy.CONFIGURED_LIMIT.value
+        ):
+            return True
+        return cls._condition_requires_public_market_data(
+            order.get("reveal_condition_type"),
+            order.get("reveal_condition_json") or {},
         )
     
     def start(self):
@@ -833,6 +897,11 @@ class StealthOrderBridge:
         order_before = self.stealth_manager.in_memory_orders.get(stealth_order_id)
         if not order_before:
             self._invalidate_order_deadlines(stealth_order_id)
+            return
+        if (
+            not self._public_market_feed_available.is_set()
+            and self._order_requires_public_market_data(order_before)
+        ):
             return
         status_before = order_before.get("status")
         controller = get_runtime_controller()
@@ -1584,6 +1653,10 @@ class StealthOrderBridge:
                 "Stealth decisions are not active; startup reconciliation "
                 "must complete before manual repricing"
             )
+        if not self._public_market_feed_available.is_set():
+            raise RuntimeError(
+                "Anchor repricing requires a fresh public market feed"
+            )
 
         with self._get_order_action_lock(stealth_order_id):
             order = self.stealth_manager.in_memory_orders.get(stealth_order_id)
@@ -1987,6 +2060,8 @@ class StealthOrderBridge:
         # must remain untouched until reconciliation and strict scheduling
         # validation have completed.
         if not self._decisions_ready.is_set():
+            return 0
+        if not self._public_market_feed_available.is_set():
             return 0
 
         receipt_monotonic = (

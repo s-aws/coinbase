@@ -27,6 +27,7 @@ from typing import (
 
 from business.stealth_creation_policy import validate_stealth_creation_policies
 from core.enums import (
+    AdmissionInterlockReason,
     EngineState,
     FollowUpRevealDirection,
     OrderSide,
@@ -59,6 +60,12 @@ class RuntimeLifecyclePort(Protocol):
 
     def lifecycle_snapshot(self) -> tuple[EngineState, bool, bool]:
         """Return coherent state, admission, and stopping values."""
+        ...
+
+    def admission_interlocks_snapshot(
+        self,
+    ) -> tuple[AdmissionInterlockReason, ...]:
+        """Return active typed origination interlocks."""
         ...
 
     def request_pause(self) -> bool:
@@ -237,6 +244,7 @@ class RuntimeStatusSnapshot:
     total_inflight: int
     lifecycle_delivery: Mapping[str, Any]
     captured_at: datetime
+    admission_interlocks: tuple[AdmissionInterlockReason, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -536,6 +544,9 @@ class ExecutionCore:
                 dict(self._stealth_lifecycle_delivery.snapshot_health())
             ),
             captured_at=datetime.now(timezone.utc),
+            admission_interlocks=(
+                self._runtime_controller.admission_interlocks_snapshot()
+            ),
         )
 
     def requeue_stealth_lifecycle_event(

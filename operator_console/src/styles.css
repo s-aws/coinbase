@@ -211,6 +211,14 @@ code {
   gap: 0.8rem;
 }
 
+.connection-badges {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
 .connection-badge {
   display: inline-flex;
   align-items: center;

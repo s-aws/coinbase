@@ -1239,7 +1239,9 @@ def test_websocket_stop_after_connect_disconnects_without_subscribing() -> None:
 def test_websocket_normal_loop_exit_disconnects_owned_client() -> None:
     component = _websocket_component()
     wrapper = Mock(name="websocket_wrapper")
-    wrapper.sleep_with_exception_check.return_value = True
+    wrapper.sleep_with_exception_check.side_effect = (
+        lambda _duration: component._shutdown_event.set() or True
+    )
     component._websocket_client_builder.return_value = wrapper
 
     component.connect_to_websocket()
@@ -1252,25 +1254,33 @@ def test_websocket_normal_loop_exit_disconnects_owned_client() -> None:
     wrapper.disconnect.assert_called_once_with()
 
 
-def test_websocket_connect_failure_preserves_error_and_disconnects() -> None:
+def test_websocket_connect_failure_is_logged_and_disconnects_at_shutdown() -> None:
     component = _websocket_component()
     wrapper = Mock(name="websocket_wrapper")
-    wrapper.connect.side_effect = RuntimeError("SDK open failed")
+
+    def fail_connect() -> None:
+        component._shutdown_event.set()
+        raise RuntimeError("SDK open failed")
+
+    wrapper.connect.side_effect = fail_connect
     component._websocket_client_builder.return_value = wrapper
 
-    with pytest.raises(RuntimeError, match="SDK open failed"):
-        component.connect_to_websocket()
+    component.connect_to_websocket()
 
     wrapper.subscribe.assert_not_called()
     wrapper.disconnect.assert_called_once_with()
+    component.log_message.assert_any_call("error", {})
 
 
 def test_public_websocket_close_is_logged_and_disconnects() -> None:
     component = _websocket_component()
     wrapper = Mock(name="websocket_wrapper")
-    wrapper.sleep_with_exception_check.side_effect = (
-        WebSocketConnectionError("public socket closed")
-    )
+
+    def close_connection(_duration: float) -> None:
+        component._shutdown_event.set()
+        raise WebSocketConnectionError("public socket closed")
+
+    wrapper.sleep_with_exception_check.side_effect = close_connection
     component._websocket_client_builder.return_value = wrapper
 
     component.connect_to_websocket()

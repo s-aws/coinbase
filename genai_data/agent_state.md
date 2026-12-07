@@ -2,6 +2,48 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved WebSocket resilience design.
+- Completed objective: keep automation safe and recoverable across public and
+  private Coinbase WebSocket interruptions without letting feed recovery erase
+  an operator pause.
+- Implementation approval: on 2026-12-06 the operator explicitly approved the
+  complete recommended repository stage, rather than the smaller pause-only
+  correction: indefinitely self-healing public replicas, aggregate-public-feed
+  blindness gating, a private-feed-owned admission interlock, bootstrap plus
+  exact reconciliation before private-feed recovery, bounded escalation to a
+  sticky pause, and distinct Browser/Public/Private console health.
+- Approved ownership boundary: `RuntimeController` owns typed admission
+  interlocks; `OrderEngine` owns private-feed recovery and reconciliation;
+  `PublicMarketDataComponent` owns replica recovery and aggregate continuity;
+  `StealthOrderBridge` owns the narrow suppression of work that requires fresh
+  public market data. Existing order reconciliation and operator projection
+  paths remain the only implementations.
+- Safety invariants: cancels, fills, and persistence continue during an
+  interlock; private-feed non-LIVE blocks all new originations; aggregate public
+  blindness blocks only market-dependent reveal/reprice work; clearing a
+  feed-owned interlock never changes manual `PAUSED` state; recovery is proven
+  by fresh evidence and exact convergence rather than by a connected socket
+  alone.
+- Operational boundary: external process supervision and off-host alert
+  delivery are the accepted next deployment stage, but require an explicit
+  host supervisor and notification-destination contract. This repository stage
+  does not invent either external owner or mutate the running deployment.
+- Implemented boundary: public replica owners recover for the process lifetime
+  with fresh clients and capped shutdown-aware backoff; aggregate blindness
+  gates only work requiring public evidence; private non-LIVE phases own a
+  typed origination interlock until snapshot durability and exact authoritative
+  reconciliation prove recovery; the console reports Browser, Public, and
+  Private health independently.
+- Validation evidence: focused backend contracts passed, then the complete
+  non-external repository gate passed 2,256 tests with 11 explicitly deselected
+  external tests. Deterministic protocol generation, lint, TypeScript checking,
+  122 operator-console tests, production build, asset verification, Python
+  compilation, and `git diff --check` pass. Repository graph rebuild and check
+  pass with 446 files, 12,737 symbols, 1,796 indexed tests, 223 semantic
+  records, and zero parse, fatal, history-snapshot, or mismatch findings.
+- Operational boundary: no Coinbase call, production database mutation,
+  runtime restart, deployment, alert delivery, or Git push was performed.
+
 - Workflow stage: `COMPLETE` for the approved anchor-reprice no-op safety
   correction.
 - Completed objective: prevent an anchor price that quantizes to the active

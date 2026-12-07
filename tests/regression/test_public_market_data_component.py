@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -17,6 +17,8 @@ from core.enums import (
     PublicTickerStructureFault,
     TickerPublicationDisposition,
 )
+from core.exceptions import WebSocketConnectionError
+from external.websocket_connection import run_websocket_connection
 
 
 pytestmark = pytest.mark.regression
@@ -70,6 +72,7 @@ def test_start_launches_owned_workers_and_public_fanout() -> None:
         "market-metrics-warmload",
         "heartbeats_worker",
         "ticker_worker",
+        "public_feed_health_watchdog",
         "public_websocket_thread_0",
         "public_websocket_thread_1",
         "public_websocket_thread_2",
@@ -905,6 +908,7 @@ def test_replica_gap_observation_does_not_change_ticker_admission() -> None:
                     }],
                 }],
             }))
+        component._shutdown_event.set()
         return False
 
     component._websocket_connection_runner = connection_runner
@@ -937,6 +941,7 @@ def test_sdk_owned_reopen_starts_a_new_replica_generation() -> None:
             "sequence_num": 1,
             "events": [{"heartbeat_counter": "1"}],
         }))
+        component._shutdown_event.set()
         return False
 
     component._websocket_connection_runner = connection_runner
@@ -950,6 +955,100 @@ def test_sdk_owned_reopen_starts_a_new_replica_generation() -> None:
     assert replica["last_heartbeat_counter"] == 1
     assert replica["sequence_regression_count"] == 0
     assert replica["heartbeat_regression_count"] == 0
+
+
+def test_public_owner_builds_fresh_client_after_runner_exhaustion(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        public_market_data_module,
+        "_PUBLIC_WS_RECONNECT_BASE_SECONDS",
+        0,
+    )
+    monkeypatch.setattr(
+        public_market_data_module,
+        "_PUBLIC_WS_RECONNECT_MAX_SECONDS",
+        0,
+    )
+    component = _component()
+    component.log_message = Mock(name="log_message")
+    component._websocket_connection_runner = run_websocket_connection
+    first = Mock(name="first_public_wrapper")
+    second = Mock(name="second_public_wrapper")
+    wrappers = iter((first, second))
+
+    def build_client(*, on_open, on_message):
+        del on_message
+        wrapper = next(wrappers)
+        wrapper.connect.side_effect = on_open
+        return wrapper
+
+    component._websocket_client_builder.side_effect = build_client
+    first.sleep_with_exception_check.side_effect = WebSocketConnectionError(
+        "public retry budget exhausted"
+    )
+    second.sleep_with_exception_check.side_effect = (
+        lambda _duration: component._shutdown_event.set() or True
+    )
+
+    component.connect_to_websocket(0)
+
+    assert component._websocket_client_builder.call_count == 2
+    first.disconnect.assert_called_once_with()
+    second.disconnect.assert_called_once_with()
+
+
+def test_aggregate_public_blindness_closes_and_fresh_evidence_reopens_gate(
+    monkeypatch,
+) -> None:
+    component = _component()
+    component.log_message = Mock(name="log_message")
+    clock = [1.0]
+    monkeypatch.setattr(
+        public_market_data_module,
+        "monotonic",
+        lambda: clock[0],
+    )
+    generation = component._public_feed_health.begin_generation(
+        0,
+        observed_monotonic=clock[0],
+    )
+    heartbeat = json.dumps({
+        "channel": "heartbeats",
+        "sequence_num": 1,
+        "events": [{"heartbeat_counter": "1"}],
+    })
+
+    component.on_message(
+        heartbeat,
+        replica_id=0,
+        generation=generation,
+    )
+    assert component.snapshot_health()["available"] is True
+
+    clock[0] = 5.0
+    shutdown_event = Mock(name="shutdown_event")
+    shutdown_event.is_set.return_value = False
+    shutdown_event.wait.return_value = True
+    component._shutdown_event = shutdown_event
+    component._monitor_public_feed_health()
+    assert component.snapshot_health()["available"] is False
+
+    clock[0] = 6.0
+    component.on_message(
+        json.dumps({
+            "channel": "heartbeats",
+            "sequence_num": 2,
+            "events": [{"heartbeat_counter": "2"}],
+        }),
+        replica_id=0,
+        generation=generation,
+    )
+    assert component.snapshot_health()["available"] is True
+    assert (
+        component._strategy_sink.set_public_market_feed_available.call_args_list
+        == [call(False), call(True), call(False), call(True)]
+    )
 
 
 def test_invalid_json_is_observed_without_entering_public_queues() -> None:
