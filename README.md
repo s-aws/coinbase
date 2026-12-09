@@ -533,6 +533,14 @@ the browser still waits for an authoritative projection instead of removing
 rows optimistically. If the sent outcome is unknown, do not retry at all until
 exchange, strategy, runtime, and lifecycle evidence resolves it.
 
+A terminal row can retain historical `revealed_size` after its active placement
+identifiers have been consumed. Clear All accounts that quantity only when
+every accepted placement journal entry has the same exchange identity as a
+zero-fill REST `CANCELLED` execution state whose reconciliation is `CONVERGED`,
+whose terminal effect is `APPLIED`, and whose two-pass stability proof is
+complete. Missing, filled, mismatched, pending, indeterminate, or quarantined
+evidence still blocks deletion of every row.
+
 Creation, originating interventions, and import require a **Live** WebSocket,
 `RUNNING` admission, and an immutable review. Cancel and maintenance use their
 narrower lifecycle gates described above; recovery uses its independent gates

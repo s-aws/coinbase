@@ -24,14 +24,20 @@ def test_clear_checks_durable_exposure_under_same_transaction_lock(monkeypatch, 
     result = order_db.clear_all_stealth_orders()
 
     statements = [call.args[0] for call in cursor.execute.call_args_list]
-    assert statements[0] == "LOCK TABLE stealth_orders IN SHARE ROW EXCLUSIVE MODE"
-    assert statements[1] == (
+    assert statements[0] == "LOCK TABLE order_execution_state IN SHARE MODE"
+    assert statements[1] == "LOCK TABLE stealth_orders IN SHARE ROW EXCLUSIVE MODE"
+    assert statements[2] == (
         "LOCK TABLE stealth_lifecycle_outbox IN SHARE ROW EXCLUSIVE MODE"
     )
-    assert "delivery_status <> %s" in statements[2]
-    assert order_db.STEALTH_UNRESOLVED_SQL in statements[3]
-    assert cursor.execute.call_args_list[3].args[1] == order_db.STEALTH_TERMINAL_STATUSES
+    assert "delivery_status <> %s" in statements[3]
+    assert order_db.STEALTH_UNRESOLVED_SQL in statements[4]
+    assert (
+        cursor.execute.call_args_list[4].args[1]
+        == order_db.STEALTH_CLEAR_GUARD_PARAMS
+    )
     assert result["success"] is (not unresolved)
+    if unresolved:
+        assert result["exchange_cancel_pending"] is True
     assert ("DELETE FROM stealth_orders" in statements) is (not unresolved)
     db.get_cursor.assert_called_once_with()
 
@@ -39,7 +45,9 @@ def test_clear_checks_durable_exposure_under_same_transaction_lock(monkeypatch, 
 def test_shared_guard_protects_terminal_pending_and_identity_incomplete_exposure():
     sql = order_db.STEALTH_UNRESOLVED_SQL
     for term in ("s.status NOT IN", "pending_rearm", "active_placement_client_order_id",
-                 "active_exchange_order_id", "s.revealed_size", "s.executed_size"):
+                 "active_exchange_order_id", "s.revealed_size", "s.executed_size",
+                 "stealth_placement_attempts", "order_execution_state",
+                 "rest_filled_size", "stable_pass_count"):
         assert term in sql
 
 

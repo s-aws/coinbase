@@ -3881,12 +3881,62 @@ STEALTH_UNRESOLVED_SQL = """(
     OR jsonb_typeof(s.anchor_repricing_state_json->'pending_rearm') = 'object'
     OR NULLIF(s.anchor_repricing_state_json->>'active_placement_client_order_id', '') IS NOT NULL
     OR NULLIF(s.anchor_repricing_state_json->>'active_exchange_order_id', '') IS NOT NULL
-    OR COALESCE(s.revealed_size, 0) > COALESCE(s.executed_size, 0)
+    OR (
+        COALESCE(s.revealed_size, 0) > COALESCE(s.executed_size, 0)
+        AND NOT (
+            s.status = %s
+            AND EXISTS (
+                SELECT 1
+                  FROM stealth_placement_attempts accepted
+                 WHERE accepted.stealth_order_id = s.stealth_order_id
+                   AND accepted.status = %s
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                  FROM stealth_placement_attempts attempt
+                 WHERE attempt.stealth_order_id = s.stealth_order_id
+                   AND attempt.status NOT IN (%s, %s, %s)
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                  FROM stealth_placement_attempts accepted
+                  LEFT JOIN order_execution_state execution
+                    ON execution.client_order_id =
+                       accepted.placement_client_order_id
+                 WHERE accepted.stealth_order_id = s.stealth_order_id
+                   AND accepted.status = %s
+                   AND (
+                       NULLIF(accepted.exchange_order_id, '') IS NULL
+                       OR execution.client_order_id IS NULL
+                       OR execution.exchange_order_id IS DISTINCT FROM
+                          accepted.exchange_order_id
+                       OR execution.rest_status IS DISTINCT FROM %s
+                       OR COALESCE(execution.rest_filled_size, 0) <> 0
+                       OR COALESCE(execution.rest_fill_count, 0) <> 0
+                       OR execution.sync_status IS DISTINCT FROM %s
+                       OR execution.effect_status IS DISTINCT FROM %s
+                       OR COALESCE(execution.stable_pass_count, 0) < 2
+                   )
+            )
+        )
+    )
 )"""
 STEALTH_TERMINAL_STATUSES = (
     StealthOrderStatus.CANCELLED.value,
     StealthOrderStatus.EXECUTED.value,
     StealthOrderStatus.ERROR.value,
+)
+STEALTH_CLEAR_GUARD_PARAMS = (
+    *STEALTH_TERMINAL_STATUSES,
+    StealthOrderStatus.CANCELLED.value,
+    StealthPlacementAttemptStatus.ACCEPTED.value,
+    StealthPlacementAttemptStatus.ACCEPTED.value,
+    StealthPlacementAttemptStatus.REJECTED.value,
+    StealthPlacementAttemptStatus.ABORTED.value,
+    StealthPlacementAttemptStatus.ACCEPTED.value,
+    OrderStatus.CANCELLED.value,
+    ExecutionSyncStatus.CONVERGED.value,
+    ExecutionEffectStatus.APPLIED.value,
 )
 
 
@@ -3925,6 +3975,11 @@ def clear_all_stealth_orders(
         with client.get_cursor() as cursor:
             # Hold the check and delete in one transaction; new/updated live
             # intent cannot slip between the safety check and history deletion.
+            # Execution truth is locked first because accepted-placement
+            # finalization writes that table before canonical stealth state.
+            cursor.execute(
+                "LOCK TABLE order_execution_state IN SHARE MODE"
+            )
             cursor.execute("LOCK TABLE stealth_orders IN SHARE ROW EXCLUSIVE MODE")
             cursor.execute(
                 "LOCK TABLE stealth_lifecycle_outbox "
@@ -3949,11 +4004,12 @@ def clear_all_stealth_orders(
                 }
             cursor.execute(
                 f"SELECT COUNT(*) FROM stealth_orders s WHERE {STEALTH_UNRESOLVED_SQL}",
-                STEALTH_TERMINAL_STATUSES,
+                STEALTH_CLEAR_GUARD_PARAMS,
             )
             if cursor.fetchone()[0]:
                 return {
                     "success": False, "blocked": True, "rows_deleted": 0,
+                    "exchange_cancel_pending": True,
                     "error": "Active orders or exchange cancellations remain unresolved; no records deleted.",
                 }
             cursor.execute("DELETE FROM stealth_orders")

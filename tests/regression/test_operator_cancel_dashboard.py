@@ -199,6 +199,30 @@ def test_clear_all_skips_settled_terminal_orders_and_clears_only_after_db_succes
     assert case.manager._placed_order_index == {}
 
 
+def test_clear_all_defers_terminal_identity_free_quantity_to_durable_guard(
+    command_case,
+):
+    case = command_case
+    case.order.update(
+        status=StealthOrderStatus.CANCELLED.value,
+        failure_reason=(
+            "Automation stopped; live cancellation identity requires "
+            "reconciliation"
+        ),
+        anchor_repricing_state_json={
+            "operator_cancel_requested_at": "2026-12-09T14:08:03+00:00",
+        },
+    )
+
+    response = rpc_result(case.invoke(OperatorRpcMethod.STEALTH_CLEAR_ALL))
+
+    assert response["rows_deleted"] == 1
+    case.manager.cancel_stealth_order.assert_not_called()
+    case.clear.assert_called_once_with()
+    assert case.orders == {}
+    assert case.manager._placed_order_index == {}
+
+
 def test_database_refusal_leaves_memory_and_index_intact(command_case):
     case = command_case
     case.order.update(status=StealthOrderStatus.EXECUTED.value, executed_size=2.0,

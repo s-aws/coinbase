@@ -573,7 +573,7 @@ class StealthOrderManager:
         with self._get_creation_lock():
             current = self.snapshot_stealth_orders()
             exchange_cancel_pending = any(
-                self.has_unresolved_exchange_exposure(order)
+                self.has_pending_exchange_cancellation(order)
                 for order in current.values()
             )
             terminal_statuses = {
@@ -1095,8 +1095,8 @@ class StealthOrderManager:
         return tuple(sorted({str(root_stealth_order_id), *child_ids}))
 
     @staticmethod
-    def has_unresolved_exchange_exposure(order: Mapping[str, Any]) -> bool:
-        """Return whether local evidence still permits live exchange risk."""
+    def has_pending_exchange_cancellation(order: Mapping[str, Any]) -> bool:
+        """Return whether live identity or cancellation intent remains."""
 
         state = order.get("anchor_repricing_state_json") or {}
         return bool(
@@ -1106,6 +1106,14 @@ class StealthOrderManager:
                 or state.get("active_placement_client_order_id")
                 or state.get("active_exchange_order_id")
             )
+        )
+
+    @staticmethod
+    def has_unresolved_exchange_exposure(order: Mapping[str, Any]) -> bool:
+        """Return whether local evidence still permits live exchange risk."""
+
+        return bool(
+            StealthOrderManager.has_pending_exchange_cancellation(order)
             or safe_float(order.get("revealed_size"), default=0.0)
             > safe_float(order.get("executed_size"), default=0.0)
         )

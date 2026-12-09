@@ -554,6 +554,13 @@ Database deletion is
 transactionally guarded against active status, pending intent, live placement
 identifiers, and unaccounted revealed exposure. Parent deletion similarly refuses
 to remove a logical root or placement row needed by unresolved stealth activity.
+For a terminal row with no pending intent or active placement identifiers, stale
+aggregate revealed quantity is accounted only when every accepted placement
+journal entry has matching exchange identity and exact zero-fill REST
+`CANCELLED` truth with `CONVERGED` reconciliation, an `APPLIED` terminal effect,
+and the required two stable passes. Missing execution state, fill evidence,
+identity mismatch, incomplete reconciliation/effect delivery, or any mutable or
+indeterminate placement attempt remains unresolved and blocks the entire delete.
 Successful cleanup removes terminal canonical stealth rows and secondary reveal
 history while retaining lifecycle outbox, lifecycle-history, eligible-snapshot,
 event-stream, placement-attempt, and stealth-move evidence. The full reset

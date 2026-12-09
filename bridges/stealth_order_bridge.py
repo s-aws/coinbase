@@ -2865,10 +2865,13 @@ class StealthOrderBridge:
         for stealth_order_id, order in self.get_stealth_orders().items():
             if (
                 order.get("status") in terminal_statuses
-                and not self.stealth_manager.has_unresolved_exchange_exposure(
+                and not self.stealth_manager.has_pending_exchange_cancellation(
                     order
                 )
             ):
+                # Quantity-only residue has no safe identity to cancel again.
+                # The durable deletion guard alone may account it from exact
+                # per-placement terminal reconciliation evidence.
                 continue
             try:
                 outcome = self.cancel_stealth_order_for_operator(

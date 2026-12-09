@@ -14,6 +14,8 @@ from psycopg2 import sql
 from psycopg2.extensions import TRANSACTION_STATUS_IDLE
 
 from core.enums import (
+    ExecutionEffectStatus,
+    ExecutionSyncStatus,
     OrderPlacementOutcome,
     OrderSide,
     OrderStatus,
@@ -721,6 +723,7 @@ def _canonical_state(
     remaining_size: Decimal = Decimal("1"),
     executed_size: Decimal = Decimal("0"),
     revealed_orders: tuple[dict, ...] = (),
+    anchor_repricing_state: dict | None = None,
     failure_reason: str | None = None,
 ) -> StealthOrderStateSnapshot:
     return StealthOrderStateSnapshot(
@@ -736,7 +739,7 @@ def _canonical_state(
         reveal_condition={},
         reveal_pricing_policy="configured_limit",
         anchor_repricing_policy={},
-        anchor_repricing_state={},
+        anchor_repricing_state=anchor_repricing_state or {},
         condition_first_met_at=None,
         condition_confirmed_at=None,
         failure_reason=failure_reason,
@@ -785,6 +788,142 @@ def _state_transition(
         failure_reason=failure_reason,
         context=context,
     )
+
+
+def _seed_identity_free_cancelled_quantity(
+    db: PostgresDB,
+) -> tuple[str, str]:
+    stealth_order_id = str(uuid.uuid4())
+    placement_client_order_id = str(uuid.uuid4())
+    exchange_order_id = str(uuid.uuid4())
+    _seed_stealth_placement_root(db, stealth_order_id)
+    persistence = DatabaseOrderPersistenceAdapter(db)
+    intent = _placement_intent(
+        stealth_order_id=stealth_order_id,
+        placement_client_order_id=placement_client_order_id,
+        attempt_id=str(uuid.uuid4()),
+    )
+    persistence.prepare_stealth_placement_attempt(
+        intent,
+        _placement_transition(intent),
+    )
+    reveal_event = {
+        "reveal_number": 1,
+        "revealed_size": 1,
+        "placement_client_order_id": placement_client_order_id,
+        "exchange_order_id": exchange_order_id,
+        "placement_success": True,
+        "reveal_time": datetime(2026, 12, 6, tzinfo=timezone.utc),
+    }
+    persistence.finalize_stealth_placement_attempt(
+        placement_client_order_id=placement_client_order_id,
+        outcome=OrderPlacementOutcome.ACCEPTED,
+        exchange_order_id=exchange_order_id,
+        failure_reason=None,
+        accepted_state=StealthAcceptedPlacementState(
+            status=StealthOrderStatus.REVEALED,
+            revealed_size=Decimal("1"),
+            remaining_size=Decimal("0"),
+            visibility_score=Decimal("1"),
+            revealed_orders=(reveal_event,),
+            limit_price=Decimal("90000"),
+            anchor_repricing_state={
+                "active_placement_client_order_id": (
+                    placement_client_order_id
+                ),
+                "active_exchange_order_id": exchange_order_id,
+            },
+            last_placement_at=datetime.utcnow(),
+        ),
+        transition=_placement_transition(
+            intent,
+            event=StealthLifecycleEvent.REVEAL_SUCCEEDED,
+            status_to=StealthOrderStatus.REVEALED,
+            exchange_order_id=exchange_order_id,
+        ),
+    )
+    cancelled_transition = _state_transition(
+        stealth_order_id,
+        event=StealthLifecycleEvent.CANCELLED,
+        status_from=StealthOrderStatus.REVEALED,
+        status_to=StealthOrderStatus.CANCELLED,
+        context_overrides={
+            "revealed_size": Decimal("1"),
+            "remaining_size": Decimal("0"),
+        },
+    )
+    assert persistence.commit_stealth_order_state(
+        _canonical_state(
+            stealth_order_id,
+            StealthOrderStatus.CANCELLED,
+            revealed_size=Decimal("1"),
+            remaining_size=Decimal("0"),
+            revealed_orders=(reveal_event,),
+            anchor_repricing_state={
+                "operator_cancel_requested_at": (
+                    "2026-12-09T14:08:03+00:00"
+                ),
+            },
+            failure_reason=(
+                "Automation stopped; live cancellation identity requires "
+                "reconciliation"
+            ),
+        ),
+        expected_status=StealthOrderStatus.REVEALED,
+        transitions=(cancelled_transition,),
+    ) is True
+    db.execute_update(
+        """
+        UPDATE order_parent
+           SET status = %s
+         WHERE client_order_id IN (%s, %s)
+        """,
+        (
+            OrderStatus.CANCELLED.value,
+            stealth_order_id,
+            placement_client_order_id,
+        ),
+    )
+    db.execute_update(
+        """
+        UPDATE order_execution_state
+           SET provisional_status = %s,
+               rest_status = %s,
+               rest_filled_size = 0,
+               rest_fill_count = 0,
+               sync_status = %s,
+               effect_status = %s,
+               stable_pass_count = 2,
+               last_error = NULL,
+               quarantine_reason = NULL
+         WHERE client_order_id = %s
+        """,
+        (
+            OrderStatus.CANCELLED.value,
+            OrderStatus.CANCELLED.value,
+            ExecutionSyncStatus.CONVERGED.value,
+            ExecutionEffectStatus.APPLIED.value,
+            placement_client_order_id,
+        ),
+    )
+    delivery_now = datetime.now(timezone.utc)
+    while True:
+        pending = persistence.claim_stealth_lifecycle_outbox(
+            lease_owner="cleanup-proof-regression",
+            now=delivery_now,
+            limit=10,
+            lease_seconds=30,
+        )
+        if not pending:
+            break
+        for record in pending:
+            assert persistence.deliver_stealth_lifecycle_outbox(
+                outbox_id=record.outbox_id,
+                event_id=record.transition.event_id,
+                lease_owner="cleanup-proof-regression",
+                now=delivery_now,
+            ) is True
+    return stealth_order_id, placement_client_order_id
 
 
 def test_placement_admission_and_acceptance_are_atomic(
@@ -1128,6 +1267,106 @@ def test_failed_journal_insert_rolls_back_parent_and_guarded_cleanup_retains_jou
             (first_placement_id,),
         )
         assert retained == [{"status": "ABORTED"}]
+    finally:
+        db.disconnect()
+
+
+@pytest.mark.parametrize(
+    ("proof_variant", "expected_success"),
+    [
+        ("complete", True),
+        ("missing_execution", False),
+        ("exchange_mismatch", False),
+        ("filled", False),
+        ("unconverged", False),
+        ("unapplied", False),
+        ("unstable", False),
+    ],
+)
+def test_guarded_cleanup_accounts_stale_quantity_only_from_exact_cancel_proof(
+    fresh_runtime_schema,
+    monkeypatch,
+    proof_variant,
+    expected_success,
+) -> None:
+    db = PostgresDB()
+    from database import order as order_db
+    monkeypatch.setattr(order_db, "DB_CLIENT", db)
+    initialize_database_schema()
+    try:
+        stealth_order_id, placement_client_order_id = (
+            _seed_identity_free_cancelled_quantity(db)
+        )
+        if proof_variant == "missing_execution":
+            db.execute_update(
+                "DELETE FROM order_execution_state "
+                "WHERE client_order_id = %s",
+                (placement_client_order_id,),
+            )
+        elif proof_variant == "exchange_mismatch":
+            db.execute_update(
+                "UPDATE order_execution_state SET exchange_order_id = %s "
+                "WHERE client_order_id = %s",
+                (str(uuid.uuid4()), placement_client_order_id),
+            )
+        elif proof_variant == "filled":
+            db.execute_update(
+                "UPDATE order_execution_state "
+                "SET rest_filled_size = 0.25, rest_fill_count = 1 "
+                "WHERE client_order_id = %s",
+                (placement_client_order_id,),
+            )
+        elif proof_variant == "unconverged":
+            db.execute_update(
+                "UPDATE order_execution_state "
+                "SET sync_status = %s, stable_pass_count = 1 "
+                "WHERE client_order_id = %s",
+                (
+                    ExecutionSyncStatus.STABILIZING.value,
+                    placement_client_order_id,
+                ),
+            )
+        elif proof_variant == "unapplied":
+            db.execute_update(
+                "UPDATE order_execution_state SET effect_status = %s "
+                "WHERE client_order_id = %s",
+                (
+                    ExecutionEffectStatus.PENDING.value,
+                    placement_client_order_id,
+                ),
+            )
+        elif proof_variant == "unstable":
+            db.execute_update(
+                "UPDATE order_execution_state SET stable_pass_count = 1 "
+                "WHERE client_order_id = %s",
+                (placement_client_order_id,),
+            )
+
+        result = clear_all_stealth_orders(db_client=db)
+
+        assert result["success"] is expected_success
+        remaining = db.execute_query(
+            "SELECT COUNT(*) AS count FROM stealth_orders "
+            "WHERE stealth_order_id = %s",
+            (stealth_order_id,),
+        )
+        assert remaining == [{"count": 0 if expected_success else 1}]
+        if expected_success:
+            assert result["rows_deleted"] == 1
+            assert db.execute_query(
+                "SELECT status FROM stealth_placement_attempts "
+                "WHERE placement_client_order_id = %s",
+                (placement_client_order_id,),
+            ) == [{"status": StealthPlacementAttemptStatus.ACCEPTED.value}]
+            assert db.execute_query(
+                "SELECT rest_status FROM order_execution_state "
+                "WHERE client_order_id = %s",
+                (placement_client_order_id,),
+            ) == [{"rest_status": OrderStatus.CANCELLED.value}]
+        else:
+            assert result["blocked"] is True
+            assert result["rows_deleted"] == 0
+            assert result["exchange_cancel_pending"] is True
     finally:
         db.disconnect()
 

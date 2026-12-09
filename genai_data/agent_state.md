@@ -2,6 +2,40 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved Clear All stale-cancellation
+  settlement correction.
+- Completed objective: reviewed Clear All can delete terminal stealth rows
+  whose only apparent exposure is stale aggregate revealed quantity, but only
+  when every accepted placement has matching, converged, applied, zero-fill
+  authoritative `CANCELLED` evidence from at least two stable passes.
+- Implementation approval: on 2026-12-09 the operator explicitly approved the
+  previously proposed scoped repair after production investigation found 38
+  blocked logical rows backed by 47 matching accepted placements. Every
+  placement had zero fills, matching exchange identity, `CANCELLED` REST truth,
+  `CONVERGED` reconciliation, `APPLIED` effects, and at least two stable passes.
+- Implemented boundary: terminal rows without pending intent or active placement
+  identifiers are deferred to the durable deletion guard instead of being
+  re-cancelled; the database guard may account stale revealed quantity only
+  from complete per-placement terminal proof. Nonterminal state, pending
+  intent, active identities, fills, missing/mismatched evidence, incomplete
+  convergence/effect delivery, and undelivered lifecycle rows remain global
+  deletion blockers. The execution-state table is locked before canonical
+  stealth and lifecycle evidence so the proof cannot change during deletion.
+- Validation evidence: the complete non-external Python gate passes 2,264
+  tests with 11 external tests deselected. `git diff --check` passes.
+  Repository-graph rebuild and check pass with 446 files, 12,742 symbols,
+  1,798 indexed tests, 223 semantic records, and zero parse, fatal,
+  history-snapshot, or mismatch findings.
+- Explicit non-goals: no production database mutation or backfill, no Coinbase
+  call, no schema change, no weakening of per-order CANCEL PENDING projection,
+  no UI/protocol change, no runtime restart/deployment, and no Git push.
+- Operational boundary: the current production rows remain untouched until a
+  separately authorized deployment and a newly reviewed operator Clear All.
+  Any row without the complete narrow zero-fill cancellation proof must continue
+  to fail closed and retain all canonical state. No production database,
+  Coinbase API, trading, runtime process, deployment, restart, or Git push was
+  changed.
+
 - Workflow stage: `COMPLETE` for the approved private-feed phase wire-contract
   correction.
 - Completed objective: restore successful `v1.session.bootstrap` by aligning
