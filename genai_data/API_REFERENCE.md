@@ -825,6 +825,8 @@ sticky across later successful connection generations and contains
 to diagnostic channel, sequence, event, timeout, internal `client_order_id`,
 missing-field, queue, and truncated exception context. It is operational
 telemetry, resets on process restart, and is not durable execution evidence.
+The phase uses the canonical lowercase `UserFeedPhase.value` wire strings:
+`awaiting_snapshot`, `bootstrapping`, `live`, or `desynchronized`.
 The runtime payload also reports `admission_interlocks`. The nested
 `public_feed` object reports aggregate availability plus bounded replica and
 continuity health. The browser renders Browser, Public, and Private health

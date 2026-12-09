@@ -80,7 +80,7 @@
       "enum": ["private_user_feed"]
     },
     "userFeedPhase": {
-      "enum": ["AWAITING_SNAPSHOT", "BOOTSTRAPPING", "LIVE", "DESYNCHRONIZED"]
+      "enum": ["awaiting_snapshot", "bootstrapping", "live", "desynchronized"]
     },
     "stealthLifecycleDeliveryStatus": {
       "enum": ["PENDING", "LEASED", "RETRY", "DELIVERED", "QUARANTINED"]

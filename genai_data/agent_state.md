@@ -2,6 +2,40 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved private-feed phase wire-contract
+  correction.
+- Completed objective: restore successful `v1.session.bootstrap` by aligning
+  the operator schema and sole browser consumer with the canonical lowercase
+  `UserFeedPhase.value` strings already emitted by the engine.
+- Implementation approval: on 2026-12-09 the operator explicitly approved the
+  exact recommended repair: correct the protocol schema and console handling,
+  regenerate TypeScript declarations, add producer-aligned regression coverage,
+  reconcile living documentation and repository-graph evidence, run the complete
+  local validation gate, and create one task-specific commit.
+- Root cause: WebSocket-resilience commit `eef5fc8d` introduced uppercase-only
+  schema and frontend fixtures while `UserFeedProcessor.snapshot_metrics()`
+  continued to publish the established lowercase enum values. Handcrafted
+  protocol fixtures masked the real-producer mismatch, so bootstrap result
+  validation fails before a browser session can activate.
+- Implemented boundary: `operator_api/schema.json` now declares the four
+  lowercase enum values, generated TypeScript bindings and the private-feed
+  view model consume those same values, and the operator-protocol regression
+  ties the schema vocabulary and representative bootstrap payload directly to
+  `UserFeedPhase.value`. The API reference records the exact wire strings.
+- Validation evidence: deterministic protocol generation, lint, TypeScript
+  checking, 122 frontend tests, production build, and asset verification pass.
+  The complete non-external Python gate passes 2,256 tests with 11 external
+  tests deselected. `git diff --check` passes. Repository-graph rebuild and
+  check pass with 446 files, 12,737 symbols, 1,796 indexed tests, 223 semantic
+  records, and zero parse, fatal, history-snapshot, or mismatch findings.
+- Explicit non-goals: no change to `UserFeedPhase`, user-feed processing,
+  admission, reconciliation, database/schema, trading, Coinbase activity,
+  listener ports, Tailscale, runtime deployment/restart, or Git push.
+- Operational boundary: no database content, Coinbase API, trading, listener,
+  Tailscale, running process, deployment, restart, or Git push was changed. The
+  currently running process remains safely paused and requires separately
+  authorized redeployment/restart to load the repair.
+
 - Workflow stage: `COMPLETE` for the approved WebSocket resilience design.
 - Completed objective: keep automation safe and recoverable across public and
   private Coinbase WebSocket interruptions without letting feed recovery erase

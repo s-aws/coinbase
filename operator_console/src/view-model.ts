@@ -999,7 +999,7 @@ function privateFeedViewModel(state: ConsoleState): FeedHealthViewModel {
       tone: "neutral",
     };
   }
-  if (health.phase === "LIVE") {
+  if (health.phase === "live") {
     return {
       label: "Private",
       status: "Live",
@@ -1007,7 +1007,7 @@ function privateFeedViewModel(state: ConsoleState): FeedHealthViewModel {
       tone: "positive",
     };
   }
-  if (health.phase === "DESYNCHRONIZED") {
+  if (health.phase === "desynchronized") {
     return {
       label: "Private",
       status: "Desynced",
@@ -1019,7 +1019,7 @@ function privateFeedViewModel(state: ConsoleState): FeedHealthViewModel {
     label: "Private",
     status: "Syncing",
     detail:
-      health.phase === "BOOTSTRAPPING"
+      health.phase === "bootstrapping"
         ? `Reconciling generation ${health.generation} snapshot`
         : `Awaiting generation ${health.generation} snapshot`,
     tone: "warning",

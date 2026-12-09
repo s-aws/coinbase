@@ -47,7 +47,7 @@ describe("operator console view model", () => {
     };
     bootstrap.dashboard_state.engine_status.user_feed = {
       generation: 4,
-      phase: "DESYNCHRONIZED",
+      phase: "desynchronized",
       bootstrap_orders: 0,
       generation_inflight: 0,
       desynchronization_count: 2,

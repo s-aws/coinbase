@@ -47,7 +47,7 @@ describe("operator console monitoring view", () => {
     };
     bootstrap.dashboard_state.engine_status.user_feed = {
       generation: 7,
-      phase: "AWAITING_SNAPSHOT",
+      phase: "awaiting_snapshot",
       bootstrap_orders: 0,
       generation_inflight: 0,
       desynchronization_count: 1,

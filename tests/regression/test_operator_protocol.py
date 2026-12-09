@@ -33,6 +33,7 @@ from core.enums import (
     StealthSpanResultStatus,
     StealthSpanSizeDistribution,
     TargetMovementType,
+    UserFeedPhase,
 )
 from core.execution_core import (
     ImportStealthOrdersResult,
@@ -177,7 +178,7 @@ def _dashboard_engine_status():
         "last_update": None,
         "user_feed": {
             "generation": 1,
-            "phase": "LIVE",
+            "phase": UserFeedPhase.LIVE.value,
             "bootstrap_orders": 0,
             "generation_inflight": 0,
             "desynchronization_count": 0,
@@ -666,6 +667,9 @@ def test_schema_fixed_vocabularies_match_python_enums():
     }
     assert set(schema_defs["engineState"]["enum"]) == {
         item.value for item in EngineState
+    }
+    assert set(schema_defs["userFeedPhase"]["enum"]) == {
+        item.value for item in UserFeedPhase
     }
     assert set(schema_defs["orderSide"]["enum"]) == {
         item.value for item in OrderSide

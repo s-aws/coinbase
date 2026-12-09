@@ -168,7 +168,7 @@ export type AdmissionInterlockReason = "private_user_feed";
  * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
  * via the `definition` "userFeedPhase".
  */
-export type UserFeedPhase = "AWAITING_SNAPSHOT" | "BOOTSTRAPPING" | "LIVE" | "DESYNCHRONIZED";
+export type UserFeedPhase = "awaiting_snapshot" | "bootstrapping" | "live" | "desynchronized";
 /**
  * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
  * via the `definition` "stealthLifecycleDeliveryStatus".
