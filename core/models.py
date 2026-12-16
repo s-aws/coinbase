@@ -190,6 +190,93 @@ class ExecutionWorkItem:
     venue_accepted_price: Optional[Decimal] = None
     venue_revision: int = 0
     externally_created: bool = False
+    sync_reason: Optional[ExecutionReconciliationReason] = None
+    quarantine_reason: Optional[str] = None
+    effect_applied_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionQuarantineContext:
+    """Durable local evidence around one exact-execution quarantine."""
+
+    work_item: ExecutionWorkItem
+    parent_status: OrderStatus
+    parent_size: Decimal
+    parent_price: Decimal
+    execution_owner_client_order_id: Optional[str]
+    stealth_order_id: Optional[str]
+    stealth_status: Optional[StealthOrderStatus]
+    stealth_total_size: Optional[Decimal]
+    stealth_revealed_size: Optional[Decimal]
+    stealth_remaining_size: Optional[Decimal]
+    stealth_executed_size: Optional[Decimal]
+    stealth_limit_price: Optional[Decimal]
+    active_placement_client_order_id: Optional[str]
+    active_exchange_order_id: Optional[str]
+    active_exchange_price: Optional[Decimal]
+    pending_rearm: bool
+    operator_cancel_requested: bool
+    local_fill_count: int
+    venue_revision_audit_count: int
+    filled_follow_up_decision: Optional[TerminalFollowUpDecision]
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionQuarantineReview:
+    """Fresh local plus bracketed Coinbase evidence awaiting confirmation."""
+
+    context: ExecutionQuarantineContext
+    summary: AuthoritativeExecutionSummary
+    replace_accept_timestamp: datetime
+    venue_evidence_digest: str
+    raw_revision: Mapping[str, Any]
+    review_digest: str
+    reviewed_at: datetime
+
+    def __post_init__(self) -> None:
+        for field_name, digest in (
+            ("venue_evidence_digest", self.venue_evidence_digest),
+            ("review_digest", self.review_digest),
+        ):
+            if (
+                not isinstance(digest, str)
+                or len(digest) != 64
+                or any(
+                    character not in "0123456789abcdef"
+                    for character in digest
+                )
+            ):
+                raise ValueError(
+                    f"{field_name} must be a lowercase SHA-256 digest"
+                )
+        if not isinstance(self.raw_revision, Mapping):
+            raise TypeError("raw_revision must be a mapping")
+        object.__setattr__(
+            self,
+            "raw_revision",
+            MappingProxyType(copy.deepcopy(dict(self.raw_revision))),
+        )
+        for field_name, value in (
+            ("replace_accept_timestamp", self.replace_accept_timestamp),
+            ("reviewed_at", self.reviewed_at),
+        ):
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError(f"{field_name} must include a UTC offset")
+            object.__setattr__(self, field_name, value.astimezone(timezone.utc))
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionQuarantineResolution:
+    """Idempotent result of accepting one reviewed internal price edit."""
+
+    client_order_id: str
+    review_digest: str
+    changed: bool
+    sync_status: ExecutionSyncStatus
+    effect_status: ExecutionEffectStatus
+    venue_revision: int
+    reconciliation_queued: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,6 +11,11 @@
 export type RequestId = string;
 /**
  * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "clientOrderId".
+ */
+export type ClientOrderId = string;
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
  * via the `definition` "stealthBackupImportDocument".
  */
 export type StealthBackupImportDocument =
@@ -20,11 +25,6 @@ export type StealthBackupImportDocument =
  * via the `definition` "timestamp".
  */
 export type Timestamp = string;
-/**
- * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
- * via the `definition` "clientOrderId".
- */
-export type ClientOrderId = string;
 /**
  * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
  * via the `definition` "orderSide".
@@ -131,6 +131,8 @@ export type OperatorMethod =
   | "v1.runtime.resume"
   | "v1.runtime.shutdown"
   | "v1.audit.stealth_lifecycle.requeue"
+  | "v1.audit.execution_quarantine.review"
+  | "v1.audit.execution_quarantine.resolve"
   | "v1.stealth.list"
   | "v1.stealth.export"
   | "v1.stealth.import"
@@ -339,6 +341,13 @@ export interface MethodParams {
   };
   "v1.audit.stealth_lifecycle.requeue": {
     event_id: RequestId;
+  };
+  "v1.audit.execution_quarantine.review": {
+    client_order_id: ClientOrderId;
+  };
+  "v1.audit.execution_quarantine.resolve": {
+    client_order_id: ClientOrderId;
+    review_digest: string;
   };
   "v1.stealth.list": EmptyParams;
   "v1.stealth.export": EmptyParams;
@@ -582,6 +591,8 @@ export interface MethodResults {
   "v1.runtime.resume": RuntimeControlResult;
   "v1.runtime.shutdown": RuntimeShutdownResult;
   "v1.audit.stealth_lifecycle.requeue": StealthLifecycleRequeueResult;
+  "v1.audit.execution_quarantine.review": ExecutionQuarantineReviewResult;
+  "v1.audit.execution_quarantine.resolve": ExecutionQuarantineResolveResult;
   "v1.stealth.list": StealthListResult;
   "v1.stealth.export": StealthExportResult;
   "v1.stealth.import": StealthImportResult;
@@ -637,6 +648,7 @@ export interface RuntimeStatus {
   };
   total_inflight: number;
   lifecycle_delivery: StealthLifecycleDeliveryHealth;
+  execution_reconciliation: ExecutionReconciliationHealth;
   timestamp: Timestamp;
 }
 /**
@@ -663,6 +675,35 @@ export interface StealthLifecycleDeliveryHealth {
     quarantined_at: Timestamp | null;
   }[];
   last_success_at: Timestamp | null;
+  last_error: string | null;
+  captured_at: Timestamp;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "executionReconciliationHealth".
+ */
+export interface ExecutionReconciliationHealth {
+  storage_available: boolean;
+  blocking_count: number;
+  /**
+   * @maxItems 50
+   */
+  quarantines: {
+    client_order_id: ClientOrderId;
+    exchange_order_id: string;
+    product_id: string;
+    side: OrderSide;
+    parent_status: string;
+    stealth_status: string | null;
+    sync_status:
+      "IDLE" | "PENDING" | "VERIFYING" | "STABILIZING" | "CONVERGED" | "RETRY" | "QUARANTINED";
+    effect_status: "NONE" | "PENDING" | "APPLIED" | "QUARANTINED";
+    sync_reason: string | null;
+    quarantine_reason: string | null;
+    reviewable: boolean;
+    review_blocker: string | null;
+    updated_at: Timestamp;
+  }[];
   last_error: string | null;
   captured_at: Timestamp;
 }
@@ -826,6 +867,7 @@ export interface DashboardEngineStatus {
   };
   total_inflight: number;
   lifecycle_delivery: StealthLifecycleDeliveryHealth;
+  execution_reconciliation: ExecutionReconciliationHealth;
   timestamp: Timestamp;
   user_feed?: UserFeedHealth;
   public_feed?: PublicFeedHealth;
@@ -923,6 +965,7 @@ export interface RuntimeStatusResult {
   };
   total_inflight: number;
   lifecycle_delivery: StealthLifecycleDeliveryHealth;
+  execution_reconciliation: ExecutionReconciliationHealth;
   timestamp: Timestamp;
 }
 /**
@@ -955,6 +998,46 @@ export interface StealthLifecycleRequeueResult {
   client_order_id: ClientOrderId | null;
   delivery_status: StealthLifecycleDeliveryStatus;
   changed: boolean;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "executionQuarantineReviewResult".
+ */
+export interface ExecutionQuarantineReviewResult {
+  outcome: "succeeded";
+  client_order_id: ClientOrderId;
+  exchange_order_id: string;
+  product_id: string;
+  side: OrderSide;
+  size: string;
+  original_limit_price: string;
+  revised_limit_price: string;
+  status: "FILLED";
+  settled: true;
+  filled_size: string;
+  weighted_average_price: string;
+  total_commission: string;
+  fill_count: number;
+  replace_accept_timestamp: Timestamp;
+  venue_evidence_digest: string;
+  fill_set_digest: string;
+  review_digest: string;
+  reviewed_at: Timestamp;
+}
+/**
+ * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema
+ * via the `definition` "executionQuarantineResolveResult".
+ */
+export interface ExecutionQuarantineResolveResult {
+  outcome: "accepted_pending";
+  client_order_id: ClientOrderId;
+  review_digest: string;
+  changed: boolean;
+  sync_status:
+    "IDLE" | "PENDING" | "VERIFYING" | "STABILIZING" | "CONVERGED" | "RETRY" | "QUARANTINED";
+  effect_status: "NONE" | "PENDING" | "APPLIED" | "QUARANTINED";
+  venue_revision: number;
+  reconciliation_queued: boolean;
 }
 /**
  * This interface was referenced by `OperatorAPIBindings`'s JSON-Schema

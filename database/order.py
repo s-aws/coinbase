@@ -19,6 +19,7 @@ from core.constants import DEFAULT_MAX_ORDER_REPLACEMENT, get_local_now
 from core.enums import (
     ExecutionEffectStatus,
     ExecutionObservationSource,
+    ExecutionQuarantineReason,
     ExecutionReconciliationReason,
     ExecutionSyncStatus,
     FollowUpKind,
@@ -35,6 +36,7 @@ from core.enums import (
     StealthPlacementAttemptStatus,
     TargetMovementType,
     TerminalFollowUpDecision,
+    VenueRevisionEvidenceSource,
 )
 from core.exceptions import DatabaseConnectionError, OrderPersistenceError, DatabaseTransactionError
 from core.models import (
@@ -43,6 +45,9 @@ from core.models import (
     AuthoritativeExecutionSummary,
     AuthoritativeFill,
     ExecutionObservationCommit,
+    ExecutionQuarantineContext,
+    ExecutionQuarantineResolution,
+    ExecutionQuarantineReview,
     ExecutionWorkItem,
     HotpointAcceptedPlacement,
     ManualMoveCommitResult,
@@ -6975,6 +6980,17 @@ def _execution_work_item(row: Dict[str, Any]) -> ExecutionWorkItem:
         ),
         venue_revision=int(row.get("venue_revision") or 0),
         externally_created=bool(row.get("externally_created", False)),
+        sync_reason=(
+            ExecutionReconciliationReason(str(row["sync_reason"]))
+            if row.get("sync_reason") is not None
+            else None
+        ),
+        quarantine_reason=(
+            str(row["quarantine_reason"])
+            if row.get("quarantine_reason") is not None
+            else None
+        ),
+        effect_applied_at=row.get("effect_applied_at"),
     )
 
 
@@ -7546,6 +7562,91 @@ def merge_order_execution_observation(
         )
 
 
+def _apply_venue_order_revision_with_cursor(
+    cursor,
+    *,
+    client_order_id: str,
+    exchange_order_id: str,
+    next_revision: int,
+    previous_size: Decimal,
+    accepted_size: Decimal,
+    previous_price: Optional[Decimal],
+    accepted_price: Decimal,
+    replace_accept_timestamp: datetime,
+    evidence_digest: str,
+    raw_revision: Mapping[str, Any],
+    reset_quarantined_effect: bool,
+) -> None:
+    """Append one revision and advance venue terms in the same transaction."""
+
+    cursor.execute(
+        """
+        INSERT INTO order_venue_revision_audit (
+            client_order_id, exchange_order_id, venue_revision,
+            previous_size, accepted_size, previous_price,
+            accepted_price, replace_accept_timestamp,
+            evidence_digest, raw_revision_json
+        ) VALUES (
+            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb
+        )
+        """,
+        (
+            client_order_id,
+            exchange_order_id,
+            next_revision,
+            previous_size,
+            accepted_size,
+            previous_price,
+            accepted_price,
+            replace_accept_timestamp.astimezone(timezone.utc),
+            evidence_digest,
+            json.dumps(
+                dict(raw_revision),
+                default=_json_default_for_db,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ),
+        ),
+    )
+    cursor.execute(
+        """
+        UPDATE order_execution_state
+           SET venue_accepted_size = %s,
+               venue_accepted_price = %s,
+               venue_revision = %s,
+               sync_status = 'PENDING',
+               sync_reason = %s,
+               effect_status = CASE
+                   WHEN %s THEN 'NONE'
+                   ELSE effect_status
+               END,
+               last_complete_signature = NULL,
+               stable_pass_count = 0,
+               last_complete_pass_at = NULL,
+               converged_fill_set_digest = NULL,
+               next_attempt_at = CURRENT_TIMESTAMP,
+               retry_count = 0,
+               last_error = NULL,
+               effect_applied_at = CASE
+                   WHEN %s THEN NULL
+                   ELSE effect_applied_at
+               END,
+               updated_at = CURRENT_TIMESTAMP
+         WHERE client_order_id = %s
+        """,
+        (
+            accepted_size,
+            accepted_price,
+            next_revision,
+            ExecutionReconciliationReason.VENUE_TERMS_REVISION.value,
+            reset_quarantined_effect,
+            reset_quarantined_effect,
+            client_order_id,
+        ),
+    )
+
+
 def record_external_venue_order_revision(
     *,
     client_order_id: str,
@@ -7699,63 +7800,419 @@ def record_external_venue_order_revision(
             )
 
         next_revision = current_revision + 1
-        cursor.execute(
-            """
-            INSERT INTO order_venue_revision_audit (
-                client_order_id, exchange_order_id, venue_revision,
-                previous_size, accepted_size, previous_price,
-                accepted_price, replace_accept_timestamp,
-                evidence_digest, raw_revision_json
-            ) VALUES (
-                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb
-            )
-            """,
-            (
-                client_order_id,
-                exchange_order_id,
-                next_revision,
-                current_size,
-                accepted_size,
-                current_price,
-                accepted_price,
-                replace_accept_timestamp.astimezone(timezone.utc),
-                evidence_digest,
-                json.dumps(
-                    dict(raw_revision),
-                    default=_json_default_for_db,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                    sort_keys=True,
-                ),
-            ),
-        )
-        cursor.execute(
-            """
-            UPDATE order_execution_state
-               SET venue_accepted_size = %s,
-                   venue_accepted_price = %s,
-                   venue_revision = %s,
-                   sync_status = 'PENDING',
-                   sync_reason = %s,
-                   last_complete_signature = NULL,
-                   stable_pass_count = 0,
-                   last_complete_pass_at = NULL,
-                   converged_fill_set_digest = NULL,
-                   next_attempt_at = CURRENT_TIMESTAMP,
-                   retry_count = 0,
-                   last_error = NULL,
-                   updated_at = CURRENT_TIMESTAMP
-             WHERE client_order_id = %s
-            """,
-            (
-                accepted_size,
-                accepted_price,
-                next_revision,
-                ExecutionReconciliationReason.VENUE_TERMS_REVISION.value,
-                client_order_id,
-            ),
+        _apply_venue_order_revision_with_cursor(
+            cursor,
+            client_order_id=client_order_id,
+            exchange_order_id=exchange_order_id,
+            next_revision=next_revision,
+            previous_size=current_size,
+            accepted_size=accepted_size,
+            previous_price=current_price,
+            accepted_price=accepted_price,
+            replace_accept_timestamp=replace_accept_timestamp,
+            evidence_digest=evidence_digest,
+            raw_revision=raw_revision,
+            reset_quarantined_effect=False,
         )
     return True
+
+
+def _reviewed_resolution_from_row(
+    row: Mapping[str, Any],
+    *,
+    review_digest: str,
+    changed: bool,
+) -> ExecutionQuarantineResolution:
+    return ExecutionQuarantineResolution(
+        client_order_id=str(row["client_order_id"]),
+        review_digest=review_digest,
+        changed=changed,
+        sync_status=ExecutionSyncStatus(str(row["sync_status"])),
+        effect_status=ExecutionEffectStatus(str(row["effect_status"])),
+        venue_revision=int(row["venue_revision"]),
+    )
+
+
+def get_execution_quarantine_resolution(
+    client_order_id: str,
+    *,
+    review_digest: str,
+    db_client: Optional[PostgresDB] = None,
+) -> Optional[ExecutionQuarantineResolution]:
+    """Return an already committed reviewed recovery for safe replay."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_query(
+        """
+        SELECT state.client_order_id, state.sync_status,
+               state.effect_status, state.venue_revision,
+               audit.raw_revision_json
+          FROM order_venue_revision_audit AS audit
+          JOIN order_execution_state AS state
+            ON state.client_order_id = audit.client_order_id
+         WHERE audit.client_order_id = %s
+           AND audit.evidence_digest = %s
+        """,
+        (client_order_id, review_digest),
+    )
+    if not rows:
+        return None
+    raw_evidence = rows[0].get("raw_revision_json")
+    if isinstance(raw_evidence, str):
+        try:
+            raw_evidence = json.loads(raw_evidence)
+        except (TypeError, ValueError):
+            return None
+    if (
+        not isinstance(raw_evidence, Mapping)
+        or raw_evidence.get("source")
+        != VenueRevisionEvidenceSource.OPERATOR_REVIEWED_INTERNAL_PRICE_EDIT.value
+    ):
+        return None
+    return _reviewed_resolution_from_row(
+        rows[0],
+        review_digest=review_digest,
+        changed=False,
+    )
+
+
+def record_reviewed_internal_venue_order_revision(
+    review: ExecutionQuarantineReview,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> ExecutionQuarantineResolution:
+    """Atomically accept one exact operator-reviewed internal price edit.
+
+    This is deliberately not a generic unquarantine operation.  The durable
+    row, managed stealth owner, untouched fill/effect state, and fresh terminal
+    review must all still match before the existing reconciler is requeued.
+    """
+
+    if not isinstance(review, ExecutionQuarantineReview):
+        raise TypeError("review must be an ExecutionQuarantineReview")
+    context = review.context
+    work_item = context.work_item
+    summary = review.summary
+    client_order_id = work_item.client_order_id
+    expected_price = work_item.venue_accepted_price
+    accepted_price = summary.accepted_limit_price
+    for label, digest in (
+        ("review_digest", review.review_digest),
+        ("venue_evidence_digest", review.venue_evidence_digest),
+        ("fill_set_digest", summary.fill_set_digest),
+    ):
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(character not in "0123456789abcdef" for character in digest)
+        ):
+            raise DatabaseTransactionError(
+                f"Reviewed venue revision {label} is invalid",
+                client_order_id=client_order_id,
+            )
+    if expected_price is None or accepted_price is None:
+        raise DatabaseTransactionError(
+            "Reviewed venue revision requires positive limit prices",
+            client_order_id=client_order_id,
+        )
+    if (
+        summary.client_order_id != work_item.client_order_id
+        or summary.root_client_order_id != work_item.root_client_order_id
+        or summary.exchange_order_id != work_item.exchange_order_id
+        or summary.product_id != work_item.product_id
+        or summary.side is not work_item.side
+        or summary.status is not OrderStatus.FILLED
+        or summary.settled is not True
+        or summary.fill_count <= 0
+        or summary.filled_size != summary.intended_size
+        or summary.remaining_size != 0
+        or summary.intended_size != work_item.venue_accepted_size
+        or not summary.intended_size.is_finite()
+        or summary.intended_size <= 0
+        or not expected_price.is_finite()
+        or expected_price <= 0
+        or not accepted_price.is_finite()
+        or accepted_price <= 0
+        or accepted_price == expected_price
+    ):
+        raise DatabaseTransactionError(
+            "Reviewed venue revision is not an exact settled price-only fill",
+            client_order_id=client_order_id,
+        )
+
+    evidence_envelope = {
+        "source": (
+            VenueRevisionEvidenceSource
+            .OPERATOR_REVIEWED_INTERNAL_PRICE_EDIT.value
+        ),
+        "review_digest": review.review_digest,
+        "venue_evidence_digest": review.venue_evidence_digest,
+        "reviewed_at": review.reviewed_at.isoformat(),
+        "coinbase_revision": dict(review.raw_revision),
+        "authoritative_summary": {
+            "status": summary.status.value,
+            "accepted_size": str(summary.intended_size),
+            "accepted_price": str(accepted_price),
+            "filled_size": str(summary.filled_size),
+            "fill_count": summary.fill_count,
+            "weighted_average_price": str(summary.weighted_average_price),
+            "total_commission": str(summary.total_commission),
+            "settled": summary.settled,
+            "fill_set_digest": summary.fill_set_digest,
+        },
+        "local_observation_revision": work_item.observation_revision,
+    }
+
+    client = db_client if db_client is not None else DB_CLIENT
+    with client.get_cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT status, size, price, execution_owner_client_order_id,
+                   externally_created
+              FROM order_parent
+             WHERE client_order_id = %s
+             FOR UPDATE
+            """,
+            (client_order_id,),
+        )
+        parent = cursor.fetchone()
+        if parent is None:
+            raise DatabaseTransactionError(
+                "Reviewed execution recovery has no order_parent row",
+                client_order_id=client_order_id,
+            )
+
+        cursor.execute(
+            f"""
+            SELECT {_EXECUTION_STATE_SELECT}
+              FROM order_execution_state
+             WHERE client_order_id = %s
+             FOR UPDATE
+            """,
+            (client_order_id,),
+        )
+        raw_state = cursor.fetchone()
+        if raw_state is None:
+            raise DatabaseTransactionError(
+                "Reviewed execution recovery state disappeared",
+                client_order_id=client_order_id,
+            )
+        state = _execution_state_row(cursor, raw_state)
+
+        cursor.execute(
+            """
+            SELECT venue_revision, raw_revision_json
+              FROM order_venue_revision_audit
+             WHERE client_order_id = %s
+               AND evidence_digest = %s
+            """,
+            (client_order_id, review.review_digest),
+        )
+        replay = cursor.fetchone()
+        if replay is not None:
+            raw_replay = replay[1]
+            if isinstance(raw_replay, str):
+                try:
+                    raw_replay = json.loads(raw_replay)
+                except (TypeError, ValueError):
+                    raw_replay = None
+            if (
+                isinstance(raw_replay, Mapping)
+                and raw_replay.get("source")
+                == VenueRevisionEvidenceSource
+                .OPERATOR_REVIEWED_INTERNAL_PRICE_EDIT.value
+                and int(state["venue_revision"]) >= int(replay[0])
+                and Decimal(state["venue_accepted_size"])
+                == summary.intended_size
+                and Decimal(state["venue_accepted_price"])
+                == accepted_price
+            ):
+                return _reviewed_resolution_from_row(
+                    state,
+                    review_digest=review.review_digest,
+                    changed=False,
+                )
+            raise DatabaseTransactionError(
+                "Reviewed execution recovery digest conflicts with durable state",
+                client_order_id=client_order_id,
+            )
+
+        parent_status, parent_size, parent_price, owner_id, external = parent
+        if (
+            bool(external)
+            or str(parent_status) != context.parent_status.value
+            or context.parent_status is not OrderStatus.OPEN
+            or Decimal(parent_size) != context.parent_size
+            or Decimal(parent_price) != context.parent_price
+            or (str(owner_id) if owner_id is not None else None)
+            != context.execution_owner_client_order_id
+        ):
+            raise DatabaseTransactionError(
+                "Reviewed execution recovery parent evidence changed",
+                client_order_id=client_order_id,
+            )
+
+        if (
+            str(state.get("exchange_order_id")) != work_item.exchange_order_id
+            or str(state["root_client_order_id"])
+            != work_item.root_client_order_id
+            or str(state["product_id"]) != work_item.product_id
+            or str(state["side"]) != work_item.side.value
+            or Decimal(state["intended_size"]) != work_item.intended_size
+            or Decimal(state["venue_accepted_size"])
+            != work_item.venue_accepted_size
+            or Decimal(state["venue_accepted_price"]) != expected_price
+            or int(state["venue_revision"]) != work_item.venue_revision
+            or str(state["provisional_status"])
+            != OrderStatus.OPEN.value
+            or str(state["sync_status"])
+            != ExecutionSyncStatus.QUARANTINED.value
+            or str(state["effect_status"])
+            != ExecutionEffectStatus.QUARANTINED.value
+            or str(state.get("sync_reason"))
+            != ExecutionReconciliationReason.VENUE_TERMS_REVISION.value
+            or str(state.get("quarantine_reason"))
+            != ExecutionQuarantineReason
+            .INTERNAL_VENUE_TERMS_REVISION.value
+            or state.get("effect_applied_at") is not None
+        ):
+            raise DatabaseTransactionError(
+                "Reviewed execution recovery state changed",
+                client_order_id=client_order_id,
+            )
+
+        cursor.execute(
+            """
+            SELECT status, total_size, revealed_size, remaining_size,
+                   executed_size, limit_price,
+                   anchor_repricing_state_json
+              FROM stealth_orders
+             WHERE stealth_order_id = %s
+             FOR UPDATE
+            """,
+            (context.execution_owner_client_order_id,),
+        )
+        stealth = cursor.fetchone()
+        if stealth is None:
+            raise DatabaseTransactionError(
+                "Reviewed execution recovery lost its stealth owner",
+                client_order_id=client_order_id,
+            )
+        (
+            stealth_status,
+            stealth_total,
+            stealth_revealed,
+            stealth_remaining,
+            stealth_executed,
+            stealth_price,
+            raw_anchor_state,
+        ) = stealth
+        if isinstance(raw_anchor_state, str):
+            try:
+                raw_anchor_state = json.loads(raw_anchor_state)
+            except (TypeError, ValueError):
+                raw_anchor_state = None
+        anchor_state = (
+            raw_anchor_state
+            if isinstance(raw_anchor_state, Mapping)
+            else {}
+        )
+        try:
+            active_exchange_price = Decimal(
+                str(anchor_state.get("active_exchange_price"))
+            )
+        except (InvalidOperation, TypeError, ValueError):
+            active_exchange_price = None
+        if (
+            context.stealth_order_id
+            != context.execution_owner_client_order_id
+            or str(stealth_status) != StealthOrderStatus.REVEALED.value
+            or Decimal(stealth_total) != work_item.venue_accepted_size
+            or Decimal(stealth_revealed) != work_item.venue_accepted_size
+            or Decimal(stealth_remaining) != 0
+            or Decimal(stealth_executed) != 0
+            or Decimal(stealth_price) != expected_price
+            or str(anchor_state.get("active_placement_client_order_id") or "")
+            != client_order_id
+            or str(anchor_state.get("active_exchange_order_id") or "")
+            != work_item.exchange_order_id
+            or active_exchange_price != expected_price
+            or isinstance(anchor_state.get("pending_rearm"), Mapping)
+            or bool(anchor_state.get("operator_cancel_requested_at"))
+        ):
+            raise DatabaseTransactionError(
+                "Reviewed execution recovery stealth evidence changed",
+                client_order_id=client_order_id,
+            )
+
+        cursor.execute(
+            "SELECT COUNT(*) FROM fill_ledger WHERE client_order_id = %s",
+            (client_order_id,),
+        )
+        if int(cursor.fetchone()[0]) != context.local_fill_count or (
+            context.local_fill_count != 0
+        ):
+            raise DatabaseTransactionError(
+                "Reviewed execution recovery fill ledger changed",
+                client_order_id=client_order_id,
+            )
+        cursor.execute(
+            """
+            SELECT COUNT(*)
+              FROM order_venue_revision_audit
+             WHERE client_order_id = %s
+            """,
+            (client_order_id,),
+        )
+        if (
+            int(cursor.fetchone()[0]) != context.venue_revision_audit_count
+            or context.venue_revision_audit_count != work_item.venue_revision
+        ):
+            raise DatabaseTransactionError(
+                "Reviewed execution recovery revision history changed",
+                client_order_id=client_order_id,
+            )
+        cursor.execute(
+            """
+            SELECT decision
+              FROM terminal_follow_up_decisions
+             WHERE source_client_order_id = %s
+               AND follow_up_kind = 'filled'
+            """,
+            (client_order_id,),
+        )
+        if cursor.fetchone() is not None:
+            raise DatabaseTransactionError(
+                "Reviewed execution recovery already has a fill decision",
+                client_order_id=client_order_id,
+            )
+
+        next_revision = work_item.venue_revision + 1
+        _apply_venue_order_revision_with_cursor(
+            cursor,
+            client_order_id=client_order_id,
+            exchange_order_id=work_item.exchange_order_id,
+            next_revision=next_revision,
+            previous_size=work_item.venue_accepted_size,
+            accepted_size=summary.intended_size,
+            previous_price=expected_price,
+            accepted_price=accepted_price,
+            replace_accept_timestamp=review.replace_accept_timestamp,
+            evidence_digest=review.review_digest,
+            raw_revision=evidence_envelope,
+            reset_quarantined_effect=True,
+        )
+        committed = {
+            "client_order_id": client_order_id,
+            "sync_status": ExecutionSyncStatus.PENDING.value,
+            "effect_status": ExecutionEffectStatus.NONE.value,
+            "venue_revision": next_revision,
+        }
+    return _reviewed_resolution_from_row(
+        committed,
+        review_digest=review.review_digest,
+        changed=True,
+    )
 
 
 def request_execution_reconciliation(
@@ -7801,6 +8258,186 @@ def get_execution_work_item(
         (client_order_id,),
     )
     return _execution_work_item(rows[0]) if rows else None
+
+
+_EXECUTION_QUARANTINE_CONTEXT_SELECT = f"""
+    SELECT state.*, parent.externally_created,
+           parent.status AS parent_status,
+           parent.size AS parent_size,
+           parent.price AS parent_price,
+           parent.execution_owner_client_order_id,
+           stealth.stealth_order_id,
+           stealth.status AS stealth_status,
+           stealth.total_size AS stealth_total_size,
+           stealth.revealed_size AS stealth_revealed_size,
+           stealth.remaining_size AS stealth_remaining_size,
+           stealth.executed_size AS stealth_executed_size,
+           stealth.limit_price AS stealth_limit_price,
+           stealth.anchor_repricing_state_json,
+           COALESCE(fills.local_fill_count, 0) AS local_fill_count,
+           COALESCE(revisions.venue_revision_audit_count, 0)
+               AS venue_revision_audit_count,
+           decisions.filled_follow_up_decision
+      FROM order_execution_state AS state
+      JOIN order_parent AS parent
+        ON parent.client_order_id = state.client_order_id
+      LEFT JOIN stealth_orders AS stealth
+        ON stealth.stealth_order_id::text
+         = parent.execution_owner_client_order_id
+      LEFT JOIN LATERAL (
+          SELECT COUNT(*) AS local_fill_count
+            FROM fill_ledger AS fill
+           WHERE fill.client_order_id = state.client_order_id
+      ) AS fills ON TRUE
+      LEFT JOIN LATERAL (
+          SELECT COUNT(*) AS venue_revision_audit_count
+            FROM order_venue_revision_audit AS revision
+           WHERE revision.client_order_id = state.client_order_id
+      ) AS revisions ON TRUE
+      LEFT JOIN LATERAL (
+          SELECT decision AS filled_follow_up_decision
+            FROM terminal_follow_up_decisions AS terminal
+           WHERE terminal.source_client_order_id = state.client_order_id
+             AND terminal.follow_up_kind = 'filled'
+           LIMIT 1
+      ) AS decisions ON TRUE
+"""
+
+
+def _execution_quarantine_context(
+    row: Dict[str, Any],
+) -> ExecutionQuarantineContext:
+    raw_anchor_state = row.get("anchor_repricing_state_json")
+    if isinstance(raw_anchor_state, str):
+        try:
+            raw_anchor_state = json.loads(raw_anchor_state)
+        except (TypeError, ValueError):
+            raw_anchor_state = {}
+    anchor_state = (
+        raw_anchor_state
+        if isinstance(raw_anchor_state, Mapping)
+        else {}
+    )
+    raw_decision = row.get("filled_follow_up_decision")
+    raw_stealth_status = row.get("stealth_status")
+    return ExecutionQuarantineContext(
+        work_item=_execution_work_item(row),
+        parent_status=OrderStatus(str(row["parent_status"])),
+        parent_size=Decimal(row["parent_size"]),
+        parent_price=Decimal(row["parent_price"]),
+        execution_owner_client_order_id=(
+            str(row["execution_owner_client_order_id"])
+            if row.get("execution_owner_client_order_id") is not None
+            else None
+        ),
+        stealth_order_id=(
+            str(row["stealth_order_id"])
+            if row.get("stealth_order_id") is not None
+            else None
+        ),
+        stealth_status=(
+            StealthOrderStatus(str(raw_stealth_status))
+            if raw_stealth_status is not None
+            else None
+        ),
+        stealth_total_size=(
+            Decimal(row["stealth_total_size"])
+            if row.get("stealth_total_size") is not None
+            else None
+        ),
+        stealth_revealed_size=(
+            Decimal(row["stealth_revealed_size"])
+            if row.get("stealth_revealed_size") is not None
+            else None
+        ),
+        stealth_remaining_size=(
+            Decimal(row["stealth_remaining_size"])
+            if row.get("stealth_remaining_size") is not None
+            else None
+        ),
+        stealth_executed_size=(
+            Decimal(row["stealth_executed_size"])
+            if row.get("stealth_executed_size") is not None
+            else None
+        ),
+        stealth_limit_price=(
+            Decimal(row["stealth_limit_price"])
+            if row.get("stealth_limit_price") is not None
+            else None
+        ),
+        active_placement_client_order_id=(
+            str(anchor_state["active_placement_client_order_id"])
+            if anchor_state.get("active_placement_client_order_id")
+            is not None
+            else None
+        ),
+        active_exchange_order_id=(
+            str(anchor_state["active_exchange_order_id"])
+            if anchor_state.get("active_exchange_order_id") is not None
+            else None
+        ),
+        active_exchange_price=(
+            Decimal(str(anchor_state["active_exchange_price"]))
+            if anchor_state.get("active_exchange_price") is not None
+            else None
+        ),
+        pending_rearm=isinstance(anchor_state.get("pending_rearm"), Mapping),
+        operator_cancel_requested=bool(
+            anchor_state.get("operator_cancel_requested_at")
+        ),
+        local_fill_count=int(row.get("local_fill_count") or 0),
+        venue_revision_audit_count=int(
+            row.get("venue_revision_audit_count") or 0
+        ),
+        filled_follow_up_decision=(
+            TerminalFollowUpDecision(str(raw_decision))
+            if raw_decision is not None
+            else None
+        ),
+        updated_at=row["updated_at"],
+    )
+
+
+def get_execution_quarantine_context(
+    client_order_id: str,
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> Optional[ExecutionQuarantineContext]:
+    """Return detached local evidence used to review one exact quarantine."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_query(
+        _EXECUTION_QUARANTINE_CONTEXT_SELECT
+        + " WHERE state.client_order_id = %s",
+        (client_order_id,),
+    )
+    return _execution_quarantine_context(rows[0]) if rows else None
+
+
+def list_execution_recovery_contexts(
+    *,
+    db_client: Optional[PostgresDB] = None,
+) -> List[ExecutionQuarantineContext]:
+    """List quarantined or operator-reviewed execution recovery work."""
+
+    client = db_client if db_client is not None else DB_CLIENT
+    rows = client.execute_query(
+        _EXECUTION_QUARANTINE_CONTEXT_SELECT
+        + """
+         WHERE state.sync_status = 'QUARANTINED'
+            OR state.effect_status = 'QUARANTINED'
+            OR (
+                state.quarantine_reason = %s
+                AND NOT (
+                    state.sync_status = 'CONVERGED'
+                    AND state.effect_status = 'APPLIED'
+                )
+            )
+         ORDER BY state.updated_at, state.client_order_id
+        """,
+        (ExecutionQuarantineReason.INTERNAL_VENUE_TERMS_REVISION.value,),
+    )
+    return [_execution_quarantine_context(row) for row in rows]
 
 
 def list_strict_startup_execution_work(
@@ -8352,10 +8989,18 @@ def mark_execution_effect_applied(
             UPDATE order_execution_state
                SET effect_status = 'APPLIED',
                    effect_applied_at = CURRENT_TIMESTAMP,
+                   quarantine_reason = CASE
+                       WHEN quarantine_reason = %s THEN NULL
+                       ELSE quarantine_reason
+                   END,
                    updated_at = CURRENT_TIMESTAMP
              WHERE client_order_id = %s
             """,
-            (client_order_id,),
+            (
+                ExecutionQuarantineReason
+                .INTERNAL_VENUE_TERMS_REVISION.value,
+                client_order_id,
+            ),
         )
         return True
 

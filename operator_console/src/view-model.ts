@@ -999,6 +999,21 @@ function privateFeedViewModel(state: ConsoleState): FeedHealthViewModel {
       tone: "neutral",
     };
   }
+  const execution =
+    state.runtime?.execution_reconciliation ??
+    state.dashboard?.engine_status.execution_reconciliation;
+  if (execution !== undefined && execution.blocking_count > 0) {
+    const quarantine = execution.quarantines[0];
+    return {
+      label: "Private",
+      status: "Blocked",
+      detail:
+        quarantine === undefined
+          ? `${execution.blocking_count} execution reconciliation quarantine(s) require operator review`
+          : `${quarantine.client_order_id}: ${quarantine.quarantine_reason ?? quarantine.review_blocker ?? "execution reconciliation requires operator review"}`,
+      tone: "critical",
+    };
+  }
   if (health.phase === "live") {
     return {
       label: "Private",

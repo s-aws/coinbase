@@ -40,7 +40,7 @@ from core.enums import (
     ExecutionReconciliationReason,
     ProductType,
 )
-from core.execution_core import ExecutionCore
+from core.execution_core import ExecutionCore, ExecutionRecoveryBinding
 from core.exceptions import CoinbaseAPIError
 from core.order_engine import OrderEngine
 from core.orderbook import OrderBook
@@ -328,11 +328,13 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         wake_signal=stealth_lifecycle_wake_signal,
     )
     controller = get_runtime_controller()
+    execution_recovery = ExecutionRecoveryBinding()
     execution_core = ExecutionCore(
         runtime_controller=controller,
         stealth_commands=stealth_bridge,
         stealth_queries=stealth_bridge,
         stealth_lifecycle_delivery=stealth_lifecycle_delivery,
+        execution_recovery=execution_recovery,
         execution_product_ids=settings.products.product_ids,
     )
     product_document = build_persisted_product_document(
@@ -405,6 +407,7 @@ def build_application_runtime(settings: RuntimeSettings) -> ApplicationRuntime:
         rest_client=rest_client,
         futures_positions_reader=lambda: fetch_futures_positions(rest_client),
     )
+    execution_recovery.bind(engine)
     public_market_data = PublicMarketDataComponent(
         product_ids=subscription.public_product_ids,
         public_channels=subscription.public_channels,

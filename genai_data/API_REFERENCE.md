@@ -343,9 +343,11 @@ The internal-health principal receives only `v1.runtime.status`.
 | `v1.session.bootstrap` | Required initial runtime, products, dashboard state, capabilities, and enriched stealth projection |
 | `v1.runtime.status` | Authoritative lifecycle/admission/in-flight query |
 | `v1.runtime.pause` | Pause or latch startup pause |
-| `v1.runtime.resume` | Resume only when the RuntimeController permits it |
+| `v1.runtime.resume` | Resume only when the RuntimeController permits it and no execution recovery is unresolved |
 | `v1.runtime.shutdown` | Begin drain; success is `accepted_pending` |
 | `v1.audit.stealth_lifecycle.requeue` | Idempotently requeue one exact quarantined lifecycle `event_id` |
+| `v1.audit.execution_quarantine.review` | Fetch fresh, bracketed Coinbase evidence for one supported internal price-edit quarantine |
+| `v1.audit.execution_quarantine.resolve` | Re-fetch the reviewed evidence, require the same digest, and queue exact reconciliation |
 | `v1.stealth.list` | Current enriched stealth-order projection |
 | `v1.stealth.export` | Lossless active-root backup document |
 | `v1.stealth.import` | Creation-only, per-entry import |
@@ -381,6 +383,30 @@ evidence, bounded quarantine details, and last success/error timestamps.
 crosses no trading-admission boundary. It changes only an exact quarantined row
 to `RETRY`, resets that row's attempt budget, and wakes the delivery worker; a
 repeat request returns `changed=false` with the row's current delivery status.
+
+Those projections also include `execution_reconciliation`: durable-storage
+availability, the unresolved blocking count, and at most 50 exact quarantine
+rows with internal `client_order_id`, exchange `order_id`, sync/effect state,
+reason, and review eligibility. Resume fails closed while storage is unreadable
+or the blocking count is nonzero. Execution-quarantine review and resolution
+both require the runtime to be exactly `PAUSED` and use the dedicated
+`execution_recovery` in-flight category, so a concurrent Resume cannot cross
+the review/commit boundary.
+
+The reviewed recovery is deliberately narrow. Review accepts only an
+internally owned, untouched `OPEN`/`REVEALED` placement quarantined for changed
+venue terms, with unchanged product, side, size, owner, exchange identity, and
+zero local fills. Two Get Order reads bracket fully paginated List Fills. The
+current terms must match accepted edit history, differ only by limit price,
+and report the entire order `FILLED` and settled. The result returns the old and
+new prices, exact fill summary, evidence digests, and a frozen `review_digest`.
+Resolve repeats the complete read and rejects drift, then atomically appends
+the venue-revision audit, moves sync/effect state to `PENDING`/`NONE`, and
+requests the existing two-pass reconciler with Hotpoint automation disabled.
+Canonical terminal processing may still create the strategy's configured
+hidden fill follow-up; PAUSED admission prevents exchange placement until an
+explicit later Resume. Resolution itself never resumes the runtime or
+places/cancels an exchange order.
 
 The generic `v1.strategy.update_parent` protocol is removed without an alias.
 Target and replacement-limit updates accept only an original root
@@ -519,6 +545,14 @@ reviewed span. Move-revealed review requires an explicit existing
 `StealthMoveReason` value (`manual_user_move` or `operator_reprice`) and freezes
 that value into the reviewed request. These presentation safeguards do not
 alter the backend method, identifier, admission, or replay contracts above.
+
+The execution-quarantine recovery adds the two audit methods above without a
+generic unquarantine API. The console first performs the read-only server
+review, displays the price revision and terminal fill evidence, and only then
+offers digest-bound confirmation. While any recovery remains unresolved,
+Resume is disabled and Private feed health says `Blocked` with the exact
+`client_order_id` and quarantine reason rather than describing a durable
+reconciliation barrier as a reconnect.
 
 ### Stealth message contract rules
 
@@ -838,6 +872,9 @@ The runtime payload also reports `admission_interlocks`. The nested
 `public_feed` object reports aggregate availability plus bounded replica and
 continuity health. The browser renders Browser, Public, and Private health
 independently and never treats browser connectivity as Coinbase-feed health.
+An unresolved `execution_reconciliation` row takes precedence in the Private
+card and is rendered as a durable operator-review block, regardless of the
+current private-feed phase.
 `threads_active` counts only engine-private connections and workers; it is not
 a process-wide count and does not include `PublicMarketDataComponent` threads.
 `v1.runtime.status` is the live state authority after the engine stop

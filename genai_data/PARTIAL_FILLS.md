@@ -54,6 +54,16 @@ is written once to `order_venue_revision_audit`. An internal-order edit,
 missing/mismatched edit history, or a revision after terminal effects is a
 contradiction and quarantines the placement.
 
+The only internal-edit recovery is an explicit operator-reviewed price-only
+workflow. It does not accept an open edit, size/side/product/identity change,
+pre-existing local fill, operator stop, pending rearm, or previously applied
+effect. While exactly `PAUSED`, review brackets fully paginated fills with Get
+Order, requires accepted edit history and an exact settled full fill, and
+returns a frozen evidence digest. Confirmation repeats that proof and commits
+the audit plus `PENDING`/`NONE` reset atomically. The normal two-stable-pass
+reconciler then imports fills and applies the terminal effect with Hotpoint
+automation disabled; the runtime remains paused throughout.
+
 ## Consumer barrier and recovery
 
 Exact fill rows are committed before accounting consumers run. Lot building,
@@ -78,6 +88,8 @@ owned order, quarantine, unresolved rearm/effect state, or exhausted immediate
 convergence fails closed. A background due-work scan and the periodic drift
 auditor recover later gaps, including local/exchange status contradictions.
 There is no reconciliation-disable environment flag.
+Resume also fails closed while execution-reconciliation storage is unavailable
+or any quarantined/recovering row remains unresolved.
 
 ## Schema cutover
 
@@ -92,7 +104,7 @@ uses:
   original intent, current accepted venue terms, retries, stable-pass evidence,
   quarantine, and effect acknowledgement;
 - `order_venue_revision_audit` for append-only REST-verified external-order
-  revisions; and
+  revisions plus the tagged reviewed internal price-only exception; and
 - `order_observation_audit` for immutable provisional exchange evidence.
 
 ## Future partial-fill strategy

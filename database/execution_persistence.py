@@ -25,6 +25,9 @@ from core.exceptions import DatabaseTransactionError
 from core.models import (
     AuthoritativeExecutionSummary,
     ExecutionObservationCommit,
+    ExecutionQuarantineContext,
+    ExecutionQuarantineResolution,
+    ExecutionQuarantineReview,
     ExecutionWorkItem,
     HotpointAcceptedPlacement,
     HotpointDecayCandidate,
@@ -1110,6 +1113,43 @@ class DatabaseOrderPersistenceAdapter:
     ) -> Optional[ExecutionWorkItem]:
         return order_db.get_execution_work_item(
             client_order_id,
+            db_client=self._db_client,
+        )
+
+    def get_execution_quarantine_context(
+        self,
+        client_order_id: str,
+    ) -> Optional[ExecutionQuarantineContext]:
+        return order_db.get_execution_quarantine_context(
+            client_order_id,
+            db_client=self._db_client,
+        )
+
+    def list_execution_recovery_contexts(
+        self,
+    ) -> Sequence[ExecutionQuarantineContext]:
+        return order_db.list_execution_recovery_contexts(
+            db_client=self._db_client,
+        )
+
+    def get_execution_quarantine_resolution(
+        self,
+        client_order_id: str,
+        *,
+        review_digest: str,
+    ) -> Optional[ExecutionQuarantineResolution]:
+        return order_db.get_execution_quarantine_resolution(
+            client_order_id,
+            review_digest=review_digest,
+            db_client=self._db_client,
+        )
+
+    def record_reviewed_internal_venue_order_revision(
+        self,
+        review: ExecutionQuarantineReview,
+    ) -> ExecutionQuarantineResolution:
+        return order_db.record_reviewed_internal_venue_order_revision(
+            review,
             db_client=self._db_client,
         )
 

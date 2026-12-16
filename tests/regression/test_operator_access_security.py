@@ -70,6 +70,13 @@ def _core() -> Mock:
         inflight={},
         total_inflight=0,
         lifecycle_delivery=_lifecycle_delivery(),
+        execution_reconciliation={
+            "storage_available": True,
+            "blocking_count": 0,
+            "quarantines": [],
+            "last_error": None,
+            "captured_at": "2026-12-01T12:00:00+00:00",
+        },
         captured_at=datetime.now(timezone.utc),
     )
     return core

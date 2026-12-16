@@ -161,6 +161,13 @@ def test_stop_waits_for_active_rpc_response_before_closing_socket() -> None:
                 "last_error": None,
                 "captured_at": "2026-11-29T12:00:00+00:00",
             },
+            "execution_reconciliation": {
+                "storage_available": True,
+                "blocking_count": 0,
+                "quarantines": [],
+                "last_error": None,
+                "captured_at": "2026-11-29T12:00:00+00:00",
+            },
             "timestamp": "2026-11-29T12:00:00+00:00",
         })
 

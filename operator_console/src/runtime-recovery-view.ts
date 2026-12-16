@@ -6,6 +6,7 @@ import type {
 export interface RuntimeRecoveryViewCallbacks {
   readonly onReviewResume: () => void;
   readonly onReviewRequeue: (eventId: string) => void;
+  readonly onReviewExecution: (clientOrderId: string) => void;
   readonly onSubmit: () => void;
   readonly onCancelReview: () => void;
   readonly onDismissOutcome: () => void;
@@ -79,9 +80,12 @@ function outcomeTone(kind: string): string {
 }
 
 function reviewTitle(review: RuntimeRecoveryReview): string {
-  return review.kind === "resume"
-    ? "Open global execution admission"
-    : "Requeue one exact lifecycle event";
+  if (review.kind === "resume") {
+    return "Open global execution admission";
+  }
+  return review.kind === "requeue"
+    ? "Requeue one exact lifecycle event"
+    : "Accept one reviewed price-only venue revision";
 }
 
 export class RuntimeRecoveryView {
@@ -176,6 +180,68 @@ export class RuntimeRecoveryView {
       }
     }
 
+    const executionQuarantines = requiredElement(
+      this.#root,
+      "#recovery-execution-quarantine-list",
+    );
+    executionQuarantines.replaceChildren();
+    const executionProjected =
+      runtime?.execution_reconciliation.quarantines ?? [];
+    if (executionProjected.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "recovery-empty";
+      const title = document.createElement("strong");
+      title.textContent = "No bounded execution quarantines";
+      const detail = document.createElement("p");
+      detail.textContent = state.availability.execution.reason;
+      empty.append(title, detail);
+      executionQuarantines.append(empty);
+    } else {
+      for (const quarantine of executionProjected) {
+        const row = document.createElement("article");
+        row.className = "recovery-quarantine-row";
+        const identity = document.createElement("div");
+        identity.className = "recovery-quarantine-identity";
+        const clientLabel = document.createElement("span");
+        clientLabel.textContent = "Logical client_order_id";
+        const clientId = document.createElement("code");
+        clientId.textContent = quarantine.client_order_id;
+        const productLabel = document.createElement("span");
+        productLabel.textContent = "Venue identity";
+        const product = document.createElement("code");
+        product.textContent = `${quarantine.product_id} · ${quarantine.side}`;
+        identity.append(clientLabel, clientId, productLabel, product);
+
+        const evidence = document.createElement("div");
+        evidence.className = "recovery-quarantine-evidence";
+        const statuses = document.createElement("span");
+        statuses.textContent = `${quarantine.sync_status} · ${quarantine.effect_status}`;
+        const timestamp = document.createElement("span");
+        timestamp.textContent = formatTimestamp(quarantine.updated_at);
+        const reason = document.createElement("p");
+        reason.textContent =
+          quarantine.quarantine_reason ??
+          quarantine.review_blocker ??
+          "No quarantine detail";
+        evidence.append(statuses, timestamp, reason);
+
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "button button-warning";
+        button.dataset.recoveryExecution = quarantine.client_order_id;
+        button.textContent =
+          state.phase === "loading_review" ? "Fetching evidence…" : "Review evidence";
+        button.disabled =
+          locked ||
+          !state.availability.execution.enabled ||
+          !quarantine.reviewable;
+        button.title =
+          quarantine.review_blocker ?? state.availability.execution.reason;
+        row.append(identity, evidence, button);
+        executionQuarantines.append(row);
+      }
+    }
+
     const validation = requiredElement(this.#root, "#recovery-validation");
     validation.hidden = state.validationError === null;
     validation.textContent = state.validationError ?? "";
@@ -218,6 +284,18 @@ export class RuntimeRecoveryView {
               <span class="badge badge-neutral">Exact event_id</span>
             </div>
             <div id="recovery-quarantine-list" class="recovery-quarantine-list"></div>
+          </section>
+
+          <section class="recovery-command recovery-quarantine-command" aria-labelledby="recovery-execution-heading">
+            <div class="recovery-command-heading">
+              <div>
+                <p class="panel-kicker">Exact fill reconciliation</p>
+                <h3 id="recovery-execution-heading">Execution quarantines</h3>
+              </div>
+              <span class="badge badge-warning">PAUSED only</span>
+            </div>
+            <p>Review supports only an internally owned, price-only venue edit that Coinbase reports fully filled and settled.</p>
+            <div id="recovery-execution-quarantine-list" class="recovery-quarantine-list"></div>
           </section>
         </div>
 
@@ -263,6 +341,15 @@ export class RuntimeRecoveryView {
       );
       if (requeue?.dataset.recoveryRequeue !== undefined) {
         this.#callbacks.onReviewRequeue(requeue.dataset.recoveryRequeue);
+        return;
+      }
+      const execution = event.target.closest<HTMLButtonElement>(
+        "[data-recovery-execution]",
+      );
+      if (execution?.dataset.recoveryExecution !== undefined) {
+        this.#callbacks.onReviewExecution(
+          execution.dataset.recoveryExecution,
+        );
         return;
       }
       if (event.target.closest("#recovery-review-submit") !== null) {
@@ -320,7 +407,12 @@ export class RuntimeRecoveryView {
         "Lifecycle boundary",
         `${review.snapshot.lifecycleWorkerRunning ? "worker running" : "worker stopped"} · ${review.snapshot.lifecycleStorageAvailable ? "storage available" : "storage unavailable"}`,
       );
-    } else {
+      appendFact(
+        evidence,
+        "Execution reconciliation",
+        `${review.snapshot.executionBlockingCount} blocking · ${review.snapshot.executionStorageAvailable ? "storage available" : "storage unavailable"}`,
+      );
+    } else if (review.kind === "requeue") {
       appendFact(evidence, "Event ID", review.target.eventId);
       appendFact(
         evidence,
@@ -343,6 +435,47 @@ export class RuntimeRecoveryView {
         review.target.lastError ?? "No last-error detail",
       );
       appendFact(evidence, "Exact request", review.request.event_id);
+    } else {
+      appendFact(
+        evidence,
+        "Logical client_order_id",
+        review.evidence.client_order_id,
+      );
+      appendFact(
+        evidence,
+        "Exchange order_id",
+        review.evidence.exchange_order_id,
+      );
+      appendFact(
+        evidence,
+        "Instrument",
+        `${review.evidence.product_id} · ${review.evidence.side}`,
+      );
+      appendFact(
+        evidence,
+        "Accepted price revision",
+        `${review.evidence.original_limit_price} → ${review.evidence.revised_limit_price}`,
+      );
+      appendFact(
+        evidence,
+        "Terminal execution",
+        `${review.evidence.filled_size}/${review.evidence.size} filled · ${review.evidence.status} · settled`,
+      );
+      appendFact(
+        evidence,
+        "Fill evidence",
+        `${review.evidence.fill_count} fill(s) · average ${review.evidence.weighted_average_price} · commission ${review.evidence.total_commission}`,
+      );
+      appendFact(
+        evidence,
+        "Edit accepted",
+        formatTimestamp(review.evidence.replace_accept_timestamp),
+      );
+      appendFact(
+        evidence,
+        "Review digest",
+        review.evidence.review_digest,
+      );
     }
 
     const gate = state.availability[review.kind];
@@ -356,7 +489,9 @@ export class RuntimeRecoveryView {
           ? "Send exact reviewed command"
           : review.kind === "resume"
             ? "Confirm Resume"
-            : "Confirm exact requeue";
+            : review.kind === "requeue"
+              ? "Confirm exact requeue"
+              : "Confirm reviewed recovery";
     requiredButton(this.#root, "#recovery-review-cancel").disabled =
       state.phase === "submitting";
     setText(

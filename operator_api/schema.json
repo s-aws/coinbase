@@ -31,6 +31,8 @@
         "v1.runtime.resume",
         "v1.runtime.shutdown",
         "v1.audit.stealth_lifecycle.requeue",
+        "v1.audit.execution_quarantine.review",
+        "v1.audit.execution_quarantine.resolve",
         "v1.stealth.list",
         "v1.stealth.export",
         "v1.stealth.import",
@@ -446,6 +448,8 @@
         "v1.runtime.resume",
         "v1.runtime.shutdown",
         "v1.audit.stealth_lifecycle.requeue",
+        "v1.audit.execution_quarantine.review",
+        "v1.audit.execution_quarantine.resolve",
         "v1.stealth.list",
         "v1.stealth.export",
         "v1.stealth.import",
@@ -478,6 +482,26 @@
         "required": ["event_id"],
         "properties": {
           "event_id": {"$ref": "#/$defs/requestId"}
+        },
+        "additionalProperties": false
+      },
+      "v1.audit.execution_quarantine.review": {
+        "type": "object",
+        "required": ["client_order_id"],
+        "properties": {
+          "client_order_id": {"$ref": "#/$defs/clientOrderId"}
+        },
+        "additionalProperties": false
+      },
+      "v1.audit.execution_quarantine.resolve": {
+        "type": "object",
+        "required": ["client_order_id", "review_digest"],
+        "properties": {
+          "client_order_id": {"$ref": "#/$defs/clientOrderId"},
+          "review_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
         },
         "additionalProperties": false
       },
@@ -663,6 +687,68 @@
       },
       "additionalProperties": false
     },
+    "executionReconciliationHealth": {
+      "type": "object",
+      "required": [
+        "storage_available",
+        "blocking_count",
+        "quarantines",
+        "last_error",
+        "captured_at"
+      ],
+      "properties": {
+        "storage_available": {"type": "boolean"},
+        "blocking_count": {"type": "integer", "minimum": 0},
+        "quarantines": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "required": [
+              "client_order_id",
+              "exchange_order_id",
+              "product_id",
+              "side",
+              "parent_status",
+              "stealth_status",
+              "sync_status",
+              "effect_status",
+              "sync_reason",
+              "quarantine_reason",
+              "reviewable",
+              "review_blocker",
+              "updated_at"
+            ],
+            "properties": {
+              "client_order_id": {"$ref": "#/$defs/clientOrderId"},
+              "exchange_order_id": {"type": "string", "minLength": 1},
+              "product_id": {"type": "string", "minLength": 1},
+              "side": {"$ref": "#/$defs/orderSide"},
+              "parent_status": {"type": "string", "minLength": 1},
+              "stealth_status": {"type": ["string", "null"]},
+              "sync_status": {
+                "enum": [
+                  "IDLE", "PENDING", "VERIFYING", "STABILIZING",
+                  "CONVERGED", "RETRY", "QUARANTINED"
+                ]
+              },
+              "effect_status": {
+                "enum": ["NONE", "PENDING", "APPLIED", "QUARANTINED"]
+              },
+              "sync_reason": {"type": ["string", "null"]},
+              "quarantine_reason": {"type": ["string", "null"]},
+              "reviewable": {"type": "boolean"},
+              "review_blocker": {"type": ["string", "null"]},
+              "updated_at": {"$ref": "#/$defs/timestamp"}
+            },
+            "additionalProperties": false
+          }
+        },
+        "last_error": {"type": ["string", "null"]},
+        "captured_at": {"$ref": "#/$defs/timestamp"}
+      },
+      "additionalProperties": false
+    },
     "runtimeStatus": {
       "type": "object",
       "required": [
@@ -674,6 +760,7 @@
         "inflight",
         "total_inflight",
         "lifecycle_delivery",
+        "execution_reconciliation",
         "timestamp"
       ],
       "properties": {
@@ -693,6 +780,9 @@
         "total_inflight": {"type": "integer", "minimum": 0},
         "lifecycle_delivery": {
           "$ref": "#/$defs/stealthLifecycleDeliveryHealth"
+        },
+        "execution_reconciliation": {
+          "$ref": "#/$defs/executionReconciliationHealth"
         },
         "timestamp": {"$ref": "#/$defs/timestamp"}
       },
@@ -1018,6 +1108,7 @@
         "inflight",
         "total_inflight",
         "lifecycle_delivery",
+        "execution_reconciliation",
         "timestamp"
       ],
       "properties": {
@@ -1048,6 +1139,9 @@
         "total_inflight": {"type": "integer", "minimum": 0},
         "lifecycle_delivery": {
           "$ref": "#/$defs/stealthLifecycleDeliveryHealth"
+        },
+        "execution_reconciliation": {
+          "$ref": "#/$defs/executionReconciliationHealth"
         },
         "timestamp": {"$ref": "#/$defs/timestamp"},
         "user_feed": {"$ref": "#/$defs/userFeedHealth"},
@@ -1391,6 +1485,7 @@
         "inflight",
         "total_inflight",
         "lifecycle_delivery",
+        "execution_reconciliation",
         "timestamp"
       ],
       "properties": {
@@ -1411,6 +1506,9 @@
         "total_inflight": {"type": "integer", "minimum": 0},
         "lifecycle_delivery": {
           "$ref": "#/$defs/stealthLifecycleDeliveryHealth"
+        },
+        "execution_reconciliation": {
+          "$ref": "#/$defs/executionReconciliationHealth"
         },
         "timestamp": {"$ref": "#/$defs/timestamp"}
       },
@@ -1699,6 +1797,95 @@
       },
       "additionalProperties": false
     },
+    "executionQuarantineReviewResult": {
+      "type": "object",
+      "required": [
+        "outcome",
+        "client_order_id",
+        "exchange_order_id",
+        "product_id",
+        "side",
+        "size",
+        "original_limit_price",
+        "revised_limit_price",
+        "status",
+        "settled",
+        "filled_size",
+        "weighted_average_price",
+        "total_commission",
+        "fill_count",
+        "replace_accept_timestamp",
+        "venue_evidence_digest",
+        "fill_set_digest",
+        "review_digest",
+        "reviewed_at"
+      ],
+      "properties": {
+        "outcome": {"const": "succeeded"},
+        "client_order_id": {"$ref": "#/$defs/clientOrderId"},
+        "exchange_order_id": {"type": "string", "minLength": 1},
+        "product_id": {"type": "string", "minLength": 1},
+        "side": {"$ref": "#/$defs/orderSide"},
+        "size": {"type": "string", "minLength": 1},
+        "original_limit_price": {"type": "string", "minLength": 1},
+        "revised_limit_price": {"type": "string", "minLength": 1},
+        "status": {"const": "FILLED"},
+        "settled": {"const": true},
+        "filled_size": {"type": "string", "minLength": 1},
+        "weighted_average_price": {"type": "string", "minLength": 1},
+        "total_commission": {"type": "string", "minLength": 1},
+        "fill_count": {"type": "integer", "minimum": 1},
+        "replace_accept_timestamp": {"$ref": "#/$defs/timestamp"},
+        "venue_evidence_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "fill_set_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "review_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "reviewed_at": {"$ref": "#/$defs/timestamp"}
+      },
+      "additionalProperties": false
+    },
+    "executionQuarantineResolveResult": {
+      "type": "object",
+      "required": [
+        "outcome",
+        "client_order_id",
+        "review_digest",
+        "changed",
+        "sync_status",
+        "effect_status",
+        "venue_revision",
+        "reconciliation_queued"
+      ],
+      "properties": {
+        "outcome": {"const": "accepted_pending"},
+        "client_order_id": {"$ref": "#/$defs/clientOrderId"},
+        "review_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "changed": {"type": "boolean"},
+        "sync_status": {
+          "enum": [
+            "IDLE", "PENDING", "VERIFYING", "STABILIZING",
+            "CONVERGED", "RETRY", "QUARANTINED"
+          ]
+        },
+        "effect_status": {
+          "enum": ["NONE", "PENDING", "APPLIED", "QUARANTINED"]
+        },
+        "venue_revision": {"type": "integer", "minimum": 1},
+        "reconciliation_queued": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
     "methodResults": {
       "type": "object",
       "required": [
@@ -1708,6 +1895,8 @@
         "v1.runtime.resume",
         "v1.runtime.shutdown",
         "v1.audit.stealth_lifecycle.requeue",
+        "v1.audit.execution_quarantine.review",
+        "v1.audit.execution_quarantine.resolve",
         "v1.stealth.list",
         "v1.stealth.export",
         "v1.stealth.import",
@@ -1730,6 +1919,8 @@
         "v1.runtime.resume": {"$ref": "#/$defs/runtimeControlResult"},
         "v1.runtime.shutdown": {"$ref": "#/$defs/runtimeShutdownResult"},
         "v1.audit.stealth_lifecycle.requeue": {"$ref": "#/$defs/stealthLifecycleRequeueResult"},
+        "v1.audit.execution_quarantine.review": {"$ref": "#/$defs/executionQuarantineReviewResult"},
+        "v1.audit.execution_quarantine.resolve": {"$ref": "#/$defs/executionQuarantineResolveResult"},
         "v1.stealth.list": {"$ref": "#/$defs/stealthListResult"},
         "v1.stealth.export": {"$ref": "#/$defs/stealthExportResult"},
         "v1.stealth.import": {"$ref": "#/$defs/stealthImportResult"},

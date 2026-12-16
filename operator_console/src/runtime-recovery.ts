@@ -1,4 +1,7 @@
 import type {
+  ExecutionQuarantineResolveResult,
+  ExecutionQuarantineReviewResult,
+  ExecutionReconciliationHealth,
   RuntimeControlResult,
   RuntimeStatus,
   StealthLifecycleDeliveryHealth,
@@ -11,16 +14,24 @@ import {
   OperatorRpcError,
 } from "./protocol/session";
 
-export type RuntimeRecoveryKind = "resume" | "requeue";
+export type RuntimeRecoveryKind = "resume" | "requeue" | "execution";
 
 type LifecycleQuarantine =
   StealthLifecycleDeliveryHealth["quarantines"][number];
+type ExecutionQuarantine =
+  ExecutionReconciliationHealth["quarantines"][number];
 
 export interface RuntimeRecoveryGateway {
   resumeRuntime(): Promise<RuntimeControlResult>;
   requeueStealthLifecycleEvent(
     params: ParamsFor<"v1.audit.stealth_lifecycle.requeue">,
   ): Promise<StealthLifecycleRequeueResult>;
+  reviewExecutionQuarantine(
+    params: ParamsFor<"v1.audit.execution_quarantine.review">,
+  ): Promise<ExecutionQuarantineReviewResult>;
+  resolveExecutionQuarantine(
+    params: ParamsFor<"v1.audit.execution_quarantine.resolve">,
+  ): Promise<ExecutionQuarantineResolveResult>;
 }
 
 export interface RuntimeRecoveryContext {
@@ -36,6 +47,7 @@ export interface RuntimeRecoveryAvailability {
 export interface RuntimeRecoveryAvailabilityMap {
   readonly resume: RuntimeRecoveryAvailability;
   readonly requeue: RuntimeRecoveryAvailability;
+  readonly execution: RuntimeRecoveryAvailability;
 }
 
 export interface RuntimeResumeSnapshot {
@@ -48,6 +60,8 @@ export interface RuntimeResumeSnapshot {
   readonly lifecycleStorageAvailable: boolean;
   readonly lifecycleUndelivered: number;
   readonly lifecycleQuarantines: number;
+  readonly executionStorageAvailable: boolean;
+  readonly executionBlockingCount: number;
 }
 
 export interface LifecycleQuarantineSnapshot {
@@ -56,6 +70,21 @@ export interface LifecycleQuarantineSnapshot {
   readonly attemptCount: number;
   readonly lastError: string | null;
   readonly quarantinedAt: string | null;
+}
+
+export interface ExecutionQuarantineSnapshot {
+  readonly clientOrderId: string;
+  readonly exchangeOrderId: string;
+  readonly productId: string;
+  readonly side: string;
+  readonly parentStatus: string;
+  readonly stealthStatus: string | null;
+  readonly syncStatus: string;
+  readonly effectStatus: string;
+  readonly quarantineReason: string | null;
+  readonly reviewable: boolean;
+  readonly reviewBlocker: string | null;
+  readonly updatedAt: string;
 }
 
 export type RuntimeRecoveryReview =
@@ -70,6 +99,14 @@ export type RuntimeRecoveryReview =
       readonly fingerprint: string;
       readonly target: LifecycleQuarantineSnapshot;
       readonly request: ParamsFor<"v1.audit.stealth_lifecycle.requeue">;
+      readonly warning: string;
+    }
+  | {
+      readonly kind: "execution";
+      readonly fingerprint: string;
+      readonly target: ExecutionQuarantineSnapshot;
+      readonly evidence: ExecutionQuarantineReviewResult;
+      readonly request: ParamsFor<"v1.audit.execution_quarantine.resolve">;
       readonly warning: string;
     };
 
@@ -92,6 +129,7 @@ export interface RuntimeRecoveryOutcome {
 
 export type RuntimeRecoveryPhase =
   | "idle"
+  | "loading_review"
   | "reviewing"
   | "submitting"
   | "outcome";
@@ -125,14 +163,22 @@ export function buildRuntimeRecoveryAvailability(
 ): RuntimeRecoveryAvailabilityMap {
   if (!context.connectionReady) {
     const unavailable = disabled("The operator session is not live.");
-    return { resume: unavailable, requeue: unavailable };
+    return {
+      resume: unavailable,
+      requeue: unavailable,
+      execution: unavailable,
+    };
   }
   const runtime = context.runtime;
   if (runtime === null) {
     const unavailable = disabled(
       "An authoritative runtime projection is required.",
     );
-    return { resume: unavailable, requeue: unavailable };
+    return {
+      resume: unavailable,
+      requeue: unavailable,
+      execution: unavailable,
+    };
   }
 
   let resume: RuntimeRecoveryAvailability;
@@ -143,6 +189,14 @@ export function buildRuntimeRecoveryAvailability(
   } else if (runtime.is_admitting) {
     resume = disabled(
       "The PAUSED projection is inconsistent because admission is open.",
+    );
+  } else if (!runtime.execution_reconciliation.storage_available) {
+    resume = disabled(
+      "Execution-reconciliation storage is unavailable; resume fails closed.",
+    );
+  } else if (runtime.execution_reconciliation.blocking_count > 0) {
+    resume = disabled(
+      "Resolve all execution quarantines before opening admission.",
     );
   } else {
     resume = enabled("Review opening global execution admission.");
@@ -165,7 +219,31 @@ export function buildRuntimeRecoveryAvailability(
       "Review one exact quarantined event without opening trading admission.",
     );
   }
-  return { resume, requeue };
+
+  const executionHealth = runtime.execution_reconciliation;
+  let execution: RuntimeRecoveryAvailability;
+  if (runtime.is_stopping || runtime.engine_state === "STOPPED") {
+    execution = disabled(
+      "Execution recovery is unavailable while the runtime is stopping.",
+    );
+  } else if (runtime.engine_state !== "PAUSED" || runtime.is_admitting) {
+    execution = disabled(
+      "Execution recovery requires the runtime to remain exactly PAUSED.",
+    );
+  } else if (!executionHealth.storage_available) {
+    execution = disabled("Execution-reconciliation storage is unavailable.");
+  } else if (executionHealth.quarantines.length === 0) {
+    execution = disabled("No bounded execution quarantines are present.");
+  } else if (!executionHealth.quarantines.some((row) => row.reviewable)) {
+    execution = disabled(
+      "The projected execution quarantines are not eligible for reviewed recovery.",
+    );
+  } else {
+    execution = enabled(
+      "Fetch fresh Coinbase order and fill evidence for one exact quarantine.",
+    );
+  }
+  return { resume, requeue, execution };
 }
 
 function resumeFingerprint(runtime: RuntimeStatus): string {
@@ -188,6 +266,16 @@ function resumeFingerprint(runtime: RuntimeStatus): string {
         .map((row) => quarantineSnapshot(row))
         .sort((left, right) => left.eventId.localeCompare(right.eventId)),
     },
+    execution_reconciliation: {
+      storage_available:
+        runtime.execution_reconciliation.storage_available,
+      blocking_count: runtime.execution_reconciliation.blocking_count,
+      quarantines: [...runtime.execution_reconciliation.quarantines]
+        .map((row) => executionQuarantineSnapshot(row))
+        .sort((left, right) =>
+          left.clientOrderId.localeCompare(right.clientOrderId),
+        ),
+    },
   });
 }
 
@@ -202,6 +290,10 @@ function resumeSnapshot(runtime: RuntimeStatus): RuntimeResumeSnapshot {
     lifecycleStorageAvailable: runtime.lifecycle_delivery.storage_available,
     lifecycleUndelivered: runtime.lifecycle_delivery.total_undelivered,
     lifecycleQuarantines: runtime.lifecycle_delivery.quarantines.length,
+    executionStorageAvailable:
+      runtime.execution_reconciliation.storage_available,
+    executionBlockingCount:
+      runtime.execution_reconciliation.blocking_count,
   };
 }
 
@@ -221,6 +313,44 @@ function quarantineFingerprint(quarantine: LifecycleQuarantine): string {
   return JSON.stringify(quarantineSnapshot(quarantine));
 }
 
+function executionQuarantineSnapshot(
+  quarantine: ExecutionQuarantine,
+): ExecutionQuarantineSnapshot {
+  return {
+    clientOrderId: quarantine.client_order_id,
+    exchangeOrderId: quarantine.exchange_order_id,
+    productId: quarantine.product_id,
+    side: quarantine.side,
+    parentStatus: quarantine.parent_status,
+    stealthStatus: quarantine.stealth_status,
+    syncStatus: quarantine.sync_status,
+    effectStatus: quarantine.effect_status,
+    quarantineReason: quarantine.quarantine_reason,
+    reviewable: quarantine.reviewable,
+    reviewBlocker: quarantine.review_blocker,
+    updatedAt: quarantine.updated_at,
+  };
+}
+
+function executionQuarantineFingerprint(
+  quarantine: ExecutionQuarantine,
+): string {
+  const snapshot = executionQuarantineSnapshot(quarantine);
+  return JSON.stringify({
+    clientOrderId: snapshot.clientOrderId,
+    exchangeOrderId: snapshot.exchangeOrderId,
+    productId: snapshot.productId,
+    side: snapshot.side,
+    parentStatus: snapshot.parentStatus,
+    stealthStatus: snapshot.stealthStatus,
+    syncStatus: snapshot.syncStatus,
+    effectStatus: snapshot.effectStatus,
+    quarantineReason: snapshot.quarantineReason,
+    reviewable: snapshot.reviewable,
+    reviewBlocker: snapshot.reviewBlocker,
+  });
+}
+
 function findQuarantine(
   runtime: RuntimeStatus | null,
   eventId: string,
@@ -229,6 +359,44 @@ function findQuarantine(
     runtime?.lifecycle_delivery.quarantines.find(
       (quarantine) => quarantine.event_id === eventId,
     ) ?? null
+  );
+}
+
+function findExecutionQuarantine(
+  runtime: RuntimeStatus | null,
+  clientOrderId: string,
+): ExecutionQuarantine | null {
+  return (
+    runtime?.execution_reconciliation.quarantines.find(
+      (quarantine) => quarantine.client_order_id === clientOrderId,
+    ) ?? null
+  );
+}
+
+function reviewMatchesContext(
+  review: RuntimeRecoveryReview,
+  context: RuntimeRecoveryContext,
+): boolean {
+  if (review.kind === "resume") {
+    return (
+      context.runtime !== null &&
+      resumeFingerprint(context.runtime) === review.fingerprint
+    );
+  }
+  if (review.kind === "requeue") {
+    const target = findQuarantine(context.runtime, review.target.eventId);
+    return (
+      target !== null &&
+      quarantineFingerprint(target) === review.fingerprint
+    );
+  }
+  const target = findExecutionQuarantine(
+    context.runtime,
+    review.target.clientOrderId,
+  );
+  return (
+    target !== null &&
+    executionQuarantineFingerprint(target) === review.fingerprint
   );
 }
 
@@ -297,20 +465,7 @@ export class RuntimeRecoveryController {
     let outcome = this.#state.outcome;
     let validationError = this.#state.validationError;
     if (review !== null && phase === "reviewing") {
-      const stillMatches =
-        review.kind === "resume"
-          ? context.runtime !== null &&
-            resumeFingerprint(context.runtime) === review.fingerprint
-          : (() => {
-              const target = findQuarantine(
-                context.runtime,
-                review.target.eventId,
-              );
-              return (
-                target !== null &&
-                quarantineFingerprint(target) === review.fingerprint
-              );
-            })();
+      const stillMatches = reviewMatchesContext(review, context);
       if (!stillMatches) {
         phase = "idle";
         review = null;
@@ -386,6 +541,102 @@ export class RuntimeRecoveryController {
       outcome: null,
       validationError: null,
     };
+    this.#emit();
+  }
+
+  public async reviewExecutionQuarantine(
+    clientOrderId: string,
+  ): Promise<void> {
+    if (
+      this.#state.phase === "submitting" ||
+      this.#state.phase === "loading_review"
+    ) {
+      return;
+    }
+    const gate = this.#state.availability.execution;
+    const target = findExecutionQuarantine(
+      this.#state.context.runtime,
+      clientOrderId,
+    );
+    if (!gate.enabled || !target?.reviewable) {
+      this.#setValidationError(
+        target === null
+          ? "The selected execution quarantine is no longer projected."
+          : target.review_blocker ?? gate.reason,
+      );
+      return;
+    }
+    const fingerprint = executionQuarantineFingerprint(target);
+    this.#state = {
+      ...this.#state,
+      phase: "loading_review",
+      review: null,
+      outcome: null,
+      validationError: null,
+    };
+    this.#emit();
+
+    try {
+      const evidence = await this.#gateway.reviewExecutionQuarantine({
+        client_order_id: target.client_order_id,
+      });
+      const current = findExecutionQuarantine(
+        this.#state.context.runtime,
+        target.client_order_id,
+      );
+      if (
+        current === null ||
+        executionQuarantineFingerprint(current) !== fingerprint
+      ) {
+        this.#state = {
+          ...this.#state,
+          phase: "idle",
+          validationError:
+            "Local execution evidence changed during Coinbase review. Review the action again.",
+        };
+      } else {
+        this.#state = {
+          ...this.#state,
+          phase: "reviewing",
+          review: deepFreeze({
+            kind: "execution",
+            fingerprint,
+            target: executionQuarantineSnapshot(current),
+            evidence,
+            request: {
+              client_order_id: evidence.client_order_id,
+              review_digest: evidence.review_digest,
+            },
+            warning:
+              "Confirming accepts only this price-only venue revision and queues the existing exact fill reconciler with Hotpoint automation disabled. Canonical terminal processing may still create the strategy's configured hidden follow-up; PAUSED admission prevents exchange placement until Resume. Evidence is fetched again and must match this digest.",
+          }),
+          outcome: null,
+          validationError: null,
+        };
+      }
+    } catch (error) {
+      const detail =
+        error instanceof Error ? error.message : String(error);
+      this.#state = {
+        ...this.#state,
+        phase: "outcome",
+        review: null,
+        outcome: {
+          kind: error instanceof OperatorRpcError ? "rejected" : "not_sent",
+          title:
+            error instanceof OperatorRpcError
+              ? "Server rejected the evidence review"
+              : "Evidence review did not complete",
+          detail:
+            error instanceof OperatorRpcError
+              ? rpcErrorDetail(error)
+              : detail,
+          evidence: emptyEvidence(),
+          retryExactReview: false,
+        },
+        validationError: null,
+      };
+    }
     this.#emit();
   }
 
@@ -475,15 +726,7 @@ export class RuntimeRecoveryController {
   }
 
   #reviewStillMatches(review: RuntimeRecoveryReview): boolean {
-    if (review.kind === "resume") {
-      const runtime = this.#state.context.runtime;
-      return runtime !== null && resumeFingerprint(runtime) === review.fingerprint;
-    }
-    const target = findQuarantine(
-      this.#state.context.runtime,
-      review.target.eventId,
-    );
-    return target !== null && quarantineFingerprint(target) === review.fingerprint;
+    return reviewMatchesContext(review, this.#state.context);
   }
 
   async #submit(
@@ -503,6 +746,42 @@ export class RuntimeRecoveryController {
           {
             label: "Startup pause pending",
             value: result.startup_pause_pending ? "Yes" : "No",
+          },
+        ],
+        retryExactReview: false,
+      };
+    }
+
+    if (review.kind === "execution") {
+      const result = await this.#gateway.resolveExecutionQuarantine(
+        review.request,
+      );
+      if (
+        result.client_order_id !== review.target.clientOrderId ||
+        result.review_digest !== review.evidence.review_digest
+      ) {
+        throw new OperatorOutcomeUnknownError(
+          "v1.audit.execution_quarantine.resolve",
+          "the correlated response did not preserve the reviewed client identity and evidence digest",
+        );
+      }
+      return {
+        kind: "succeeded",
+        title: result.changed
+          ? "Execution recovery accepted"
+          : "Execution recovery was already accepted",
+        detail: result.changed
+          ? "The reviewed venue revision committed and exact reconciliation was requested. The runtime remains PAUSED while fills and terminal effects converge; any configured hidden follow-up cannot place until Resume."
+          : "No durable row changed. Inspect the execution projection for convergence before resuming.",
+        evidence: [
+          { label: "Logical client ID", value: result.client_order_id },
+          { label: "Review digest", value: result.review_digest },
+          { label: "Sync status", value: result.sync_status },
+          { label: "Effect status", value: result.effect_status },
+          { label: "Venue revision", value: String(result.venue_revision) },
+          {
+            label: "Reconciliation queued",
+            value: result.reconciliation_queued ? "Yes" : "No",
           },
         ],
         retryExactReview: false,

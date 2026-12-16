@@ -154,6 +154,28 @@ class ExecutionReconciliationReason(str, Enum):
     VENUE_TERMS_REVISION = "VENUE_TERMS_REVISION"
 
 
+class ExecutionQuarantineReason(str, Enum):
+    """Operator-recoverable exact-execution contradiction classes.
+
+    Most reconciliation quarantine text remains diagnostic and deliberately
+    has no automated recovery path.  This enum names only contradictions with
+    a reviewed, typed recovery contract.
+    """
+
+    INTERNAL_VENUE_TERMS_REVISION = (
+        "Coinbase terms changed for an internally owned order"
+    )
+
+
+class VenueRevisionEvidenceSource(str, Enum):
+    """Authority that allowed one accepted venue-term revision to advance."""
+
+    EXTERNAL_ORDER = "EXTERNAL_ORDER"
+    OPERATOR_REVIEWED_INTERNAL_PRICE_EDIT = (
+        "OPERATOR_REVIEWED_INTERNAL_PRICE_EDIT"
+    )
+
+
 class ManualMoveCommitOutcome(str, Enum):
     """Durable persistence outcome for one manual cancelled-parent move."""
 
@@ -823,6 +845,8 @@ class OperatorRpcMethod(str, Enum):
     RUNTIME_RESUME = "v1.runtime.resume"
     RUNTIME_SHUTDOWN = "v1.runtime.shutdown"
     STEALTH_LIFECYCLE_REQUEUE = "v1.audit.stealth_lifecycle.requeue"
+    EXECUTION_QUARANTINE_REVIEW = "v1.audit.execution_quarantine.review"
+    EXECUTION_QUARANTINE_RESOLVE = "v1.audit.execution_quarantine.resolve"
     STEALTH_LIST = "v1.stealth.list"
     STEALTH_EXPORT = "v1.stealth.export"
     STEALTH_IMPORT = "v1.stealth.import"

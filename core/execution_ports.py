@@ -24,6 +24,9 @@ from core.enums import (
 from core.models import (
     AuthoritativeExecutionSummary,
     ExecutionObservationCommit,
+    ExecutionQuarantineContext,
+    ExecutionQuarantineResolution,
+    ExecutionQuarantineReview,
     ExecutionWorkItem,
     HotpointAcceptedPlacement,
     HotpointDecayCandidate,
@@ -666,6 +669,27 @@ class ExecutionReconciliationPersistence(Protocol):
         self,
         client_order_id: str,
     ) -> Optional[ExecutionWorkItem]: ...
+
+    def get_execution_quarantine_context(
+        self,
+        client_order_id: str,
+    ) -> Optional[ExecutionQuarantineContext]: ...
+
+    def list_execution_recovery_contexts(
+        self,
+    ) -> Sequence[ExecutionQuarantineContext]: ...
+
+    def get_execution_quarantine_resolution(
+        self,
+        client_order_id: str,
+        *,
+        review_digest: str,
+    ) -> Optional[ExecutionQuarantineResolution]: ...
+
+    def record_reviewed_internal_venue_order_revision(
+        self,
+        review: ExecutionQuarantineReview,
+    ) -> ExecutionQuarantineResolution: ...
 
     def list_strict_startup_execution_work(
         self,

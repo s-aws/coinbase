@@ -227,6 +227,9 @@ const recoveryView = new RuntimeRecoveryView(recoveryRoot, {
   onReviewRequeue: (eventId) => {
     recovery.reviewRequeue(eventId);
   },
+  onReviewExecution: (clientOrderId) => {
+    void recovery.reviewExecutionQuarantine(clientOrderId);
+  },
   onSubmit: () => {
     void recovery.submitReviewed();
   },

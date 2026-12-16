@@ -16,7 +16,7 @@ from business.stealth_order_span import (
     StealthSpanValidationError,
     plan_stealth_order_span,
 )
-from core.execution_core import ExecutionCore
+from core.execution_core import ExecutionCore, ExecutionRecoveryBinding
 from core.enums import OperatorRpcMethod
 from core.runtime_controller import RuntimeController
 from tests.regression.operator_rpc_test_support import (
@@ -400,6 +400,7 @@ def test_dashboard_span_message_returns_one_aggregate_result():
         stealth_lifecycle_delivery=Mock(
             snapshot_health=Mock(return_value={})
         ),
+        execution_recovery=ExecutionRecoveryBinding(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
     transport = operator_transport(execution_core)
@@ -441,6 +442,7 @@ def test_dashboard_span_preview_is_read_only_without_runtime_admission() -> None
         stealth_commands=bridge,
         stealth_queries=bridge,
         stealth_lifecycle_delivery=Mock(snapshot_health=Mock(return_value={})),
+        execution_recovery=ExecutionRecoveryBinding(),
         execution_product_ids=("BTC-USDC",),
     )
     transport = operator_transport(execution_core)

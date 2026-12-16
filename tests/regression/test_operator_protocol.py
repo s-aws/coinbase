@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
@@ -16,6 +18,8 @@ from jsonschema import Draft202012Validator, FormatChecker
 import dashboard_server
 from core.enums import (
     EngineState,
+    ExecutionEffectStatus,
+    ExecutionSyncStatus,
     FollowUpRevealDirection,
     OperatorErrorReason,
     OperatorNotificationMethod,
@@ -38,6 +42,7 @@ from core.enums import (
 from core.execution_core import (
     ImportStealthOrdersResult,
     ImportedStealthOrderResult,
+    ManagedCommandResult,
     OriginatingCommandResult,
     RuntimeStatusSnapshot,
 )
@@ -91,6 +96,16 @@ def _lifecycle_delivery():
     }
 
 
+def _execution_reconciliation():
+    return {
+        "storage_available": True,
+        "blocking_count": 0,
+        "quarantines": [],
+        "last_error": None,
+        "captured_at": TIMESTAMP,
+    }
+
+
 def _runtime_status():
     return {
         "engine_state": EngineState.PAUSED.value,
@@ -101,6 +116,7 @@ def _runtime_status():
         "inflight": {},
         "total_inflight": 0,
         "lifecycle_delivery": _lifecycle_delivery(),
+        "execution_reconciliation": _execution_reconciliation(),
         "timestamp": TIMESTAMP,
     }
 
@@ -308,6 +324,37 @@ def _result_fixtures():
             "client_order_id": "logical-order",
             "delivery_status": "RETRY",
             "changed": True,
+        },
+        OperatorRpcMethod.EXECUTION_QUARANTINE_REVIEW: {
+            "outcome": "succeeded",
+            "client_order_id": "logical-order",
+            "exchange_order_id": "exchange-order",
+            "product_id": "BTC-USD",
+            "side": "BUY",
+            "size": "1",
+            "original_limit_price": "100",
+            "revised_limit_price": "99",
+            "status": "FILLED",
+            "settled": True,
+            "filled_size": "1",
+            "weighted_average_price": "99",
+            "total_commission": "0.1",
+            "fill_count": 1,
+            "replace_accept_timestamp": TIMESTAMP,
+            "venue_evidence_digest": "b" * 64,
+            "fill_set_digest": "c" * 64,
+            "review_digest": "a" * 64,
+            "reviewed_at": TIMESTAMP,
+        },
+        OperatorRpcMethod.EXECUTION_QUARANTINE_RESOLVE: {
+            "outcome": "accepted_pending",
+            "client_order_id": "logical-order",
+            "review_digest": "a" * 64,
+            "changed": True,
+            "sync_status": "PENDING",
+            "effect_status": "NONE",
+            "venue_revision": 1,
+            "reconciliation_queued": True,
         },
         OperatorRpcMethod.STEALTH_LIST: {
             "outcome": "succeeded",
@@ -605,6 +652,9 @@ def test_schema_enum_and_explicit_dispatch_have_the_same_method_inventory():
     assert set(schema_defs["methodResults"]["required"]) == expected
     assert {method.value for method in dashboard_server._RPC_HANDLERS} == expected
     assert "lifecycle_delivery" in set(
+        schema_defs["runtimeStatusResult"]["required"]
+    )
+    assert "execution_reconciliation" in set(
         schema_defs["runtimeStatusResult"]["required"]
     )
 
@@ -909,6 +959,7 @@ def test_runtime_status_returns_one_correlated_terminal_response():
         inflight={},
         total_inflight=0,
         lifecycle_delivery=_lifecycle_delivery(),
+        execution_reconciliation=_execution_reconciliation(),
         captured_at=datetime.fromisoformat(TIMESTAMP),
     )
     request_id = str(uuid4())
@@ -965,6 +1016,100 @@ def test_lifecycle_requeue_is_an_exact_non_trading_operator_command():
         "changed": True,
     }
     core.requeue_stealth_lifecycle_event.assert_called_once_with(event_id)
+
+
+def test_execution_quarantine_review_returns_frozen_exchange_evidence():
+    websocket = Mock(send=AsyncMock())
+    core = Mock(name="execution_core")
+    client_order_id = "logical-order"
+    review_digest = "a" * 64
+    core.review_execution_quarantine.return_value = ManagedCommandResult(
+        value=SimpleNamespace(
+            context=SimpleNamespace(
+                work_item=SimpleNamespace(
+                    client_order_id=client_order_id,
+                    exchange_order_id="exchange-order",
+                    product_id="BTC-USD",
+                    side=OrderSide.BUY,
+                    venue_accepted_price=Decimal("100"),
+                )
+            ),
+            summary=SimpleNamespace(
+                intended_size=Decimal("1"),
+                accepted_limit_price=Decimal("99"),
+                status=SimpleNamespace(value="FILLED"),
+                settled=True,
+                filled_size=Decimal("1"),
+                weighted_average_price=Decimal("99"),
+                total_commission=Decimal("0.1"),
+                fill_count=1,
+                fill_set_digest="c" * 64,
+            ),
+            replace_accept_timestamp=datetime.fromisoformat(TIMESTAMP),
+            venue_evidence_digest="b" * 64,
+            review_digest=review_digest,
+            reviewed_at=datetime.fromisoformat(TIMESTAMP),
+        )
+    )
+    transport = operator_transport(core)
+    transport.connected_clients.add(websocket)
+
+    asyncio.run(transport.handle_client_message(
+        websocket,
+        rpc_request(
+            OperatorRpcMethod.EXECUTION_QUARANTINE_REVIEW,
+            {"client_order_id": client_order_id},
+        ),
+    ))
+
+    result = rpc_result(json.loads(websocket.send.await_args.args[0]))
+    assert result["review_digest"] == review_digest
+    assert result["original_limit_price"] == "100"
+    assert result["revised_limit_price"] == "99"
+    assert result["status"] == "FILLED"
+
+
+def test_execution_quarantine_resolution_is_accepted_pending():
+    websocket = Mock(send=AsyncMock())
+    core = Mock(name="execution_core")
+    client_order_id = "logical-order"
+    review_digest = "a" * 64
+    core.resolve_execution_quarantine.return_value = ManagedCommandResult(
+        value=SimpleNamespace(
+            client_order_id=client_order_id,
+            review_digest=review_digest,
+            changed=True,
+            sync_status=ExecutionSyncStatus.PENDING,
+            effect_status=ExecutionEffectStatus.NONE,
+            venue_revision=1,
+            reconciliation_queued=True,
+        )
+    )
+    transport = operator_transport(core)
+    transport.connected_clients.add(websocket)
+
+    asyncio.run(transport.handle_client_message(
+        websocket,
+        rpc_request(
+            OperatorRpcMethod.EXECUTION_QUARANTINE_RESOLVE,
+            {
+                "client_order_id": client_order_id,
+                "review_digest": review_digest,
+            },
+        ),
+    ))
+
+    result = rpc_result(json.loads(websocket.send.await_args.args[0]))
+    assert result == {
+        "outcome": "accepted_pending",
+        "client_order_id": client_order_id,
+        "review_digest": review_digest,
+        "changed": True,
+        "sync_status": "PENDING",
+        "effect_status": "NONE",
+        "venue_revision": 1,
+        "reconciliation_queued": True,
+    }
 
 
 def test_bootstrap_response_precedes_activation_and_catch_up_notifications():

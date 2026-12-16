@@ -19,16 +19,21 @@ from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Sequence
 
 from core.enums import (
     ExecutionEffectStatus,
+    ExecutionQuarantineReason,
     ExecutionReconciliationReason,
     ExecutionSyncStatus,
     OrderSide,
     OrderStatus,
     OrderType,
+    StealthOrderStatus,
 )
 from core.execution_ports import ExecutionReconciliationPersistence
 from core.models import (
     AuthoritativeExecutionSummary,
     AuthoritativeFill,
+    ExecutionQuarantineContext,
+    ExecutionQuarantineResolution,
+    ExecutionQuarantineReview,
     ExecutionWorkItem,
     ReconciliationPassCommit,
 )
@@ -74,6 +79,17 @@ class _VenueOrderTerms:
     order_type: OrderType
     accepted_base_size: Decimal
     accepted_limit_price: Optional[Decimal]
+
+
+@dataclass(frozen=True, slots=True)
+class _CompleteExecutionEvidence:
+    """One stable bracketed Get Order plus complete paginated fill set."""
+
+    before_order: Mapping[str, Any]
+    after_order: Mapping[str, Any]
+    fills: tuple[AuthoritativeFill, ...]
+    venue_terms: _VenueOrderTerms
+    order_signature: Mapping[str, Any]
 
 
 def _mapping(value: Any, *, label: str) -> Dict[str, Any]:
@@ -257,6 +273,304 @@ class ExecutionReconciler:
     def running(self) -> bool:
         with self._work_lock:
             return self._executor is not None and not self._shutdown.is_set()
+
+    @staticmethod
+    def _review_candidate_error(
+        context: ExecutionQuarantineContext,
+    ) -> Optional[str]:
+        work_item = context.work_item
+        expected_reason = (
+            ExecutionQuarantineReason.INTERNAL_VENUE_TERMS_REVISION.value
+        )
+        if work_item.externally_created:
+            return "The order is not internally owned"
+        if (
+            work_item.sync_status is not ExecutionSyncStatus.QUARANTINED
+            or work_item.effect_status
+            is not ExecutionEffectStatus.QUARANTINED
+        ):
+            if work_item.quarantine_reason == expected_reason:
+                return "Reviewed recovery is already reconciling"
+            return "Execution is not in the supported untouched quarantine"
+        if (
+            work_item.sync_reason
+            is not ExecutionReconciliationReason.VENUE_TERMS_REVISION
+            or work_item.quarantine_reason != expected_reason
+        ):
+            return "Execution quarantine is not an internal venue-term revision"
+        if work_item.effect_applied_at is not None:
+            return "Execution effects were already applied"
+        if (
+            work_item.provisional_status is not OrderStatus.OPEN
+            or context.parent_status is not OrderStatus.OPEN
+        ):
+            return "Local placement is not the untouched OPEN projection"
+        if (
+            work_item.venue_accepted_size is None
+            or work_item.venue_accepted_price is None
+            or work_item.venue_revision
+            != context.venue_revision_audit_count
+        ):
+            return "Local accepted venue terms are incomplete"
+        if (
+            context.parent_size != work_item.intended_size
+            or context.parent_price != work_item.venue_accepted_price
+        ):
+            return "Parent intent no longer matches accepted placement terms"
+        if (
+            context.execution_owner_client_order_id is None
+            or context.stealth_order_id
+            != context.execution_owner_client_order_id
+            or context.stealth_status is not StealthOrderStatus.REVEALED
+        ):
+            return "The managed REVEALED stealth owner is unavailable"
+        if (
+            context.stealth_total_size != work_item.venue_accepted_size
+            or context.stealth_revealed_size
+            != work_item.venue_accepted_size
+            or context.stealth_remaining_size != 0
+            or context.stealth_executed_size != 0
+            or context.stealth_limit_price
+            != work_item.venue_accepted_price
+        ):
+            return "Stealth execution quantities or price have changed"
+        if (
+            context.active_placement_client_order_id
+            != work_item.client_order_id
+            or context.active_exchange_order_id
+            != work_item.exchange_order_id
+            or context.active_exchange_price
+            != work_item.venue_accepted_price
+        ):
+            return "Active placement identity no longer matches the quarantine"
+        if context.pending_rearm:
+            return "A cancellation or rearm intent is already pending"
+        if context.operator_cancel_requested:
+            return "The strategy has a durable operator stop marker"
+        if context.local_fill_count != 0:
+            return "Local authoritative fills already exist"
+        if context.filled_follow_up_decision is not None:
+            return "A terminal fill decision already exists"
+        return None
+
+    def snapshot_recovery_health(self) -> Mapping[str, Any]:
+        """Publish bounded operator evidence without calling Coinbase."""
+
+        captured_at = datetime.now(timezone.utc)
+        try:
+            contexts = tuple(
+                self._persistence.list_execution_recovery_contexts()
+            )
+        except Exception as exc:
+            return {
+                "storage_available": False,
+                "blocking_count": 0,
+                "quarantines": [],
+                "last_error": f"{type(exc).__name__}: {exc}"[:512],
+                "captured_at": captured_at.isoformat(),
+            }
+
+        quarantines = []
+        for context in contexts[:50]:
+            work_item = context.work_item
+            candidate_error = self._review_candidate_error(context)
+            quarantines.append(
+                {
+                    "client_order_id": work_item.client_order_id,
+                    "exchange_order_id": work_item.exchange_order_id,
+                    "product_id": work_item.product_id,
+                    "side": work_item.side.value,
+                    "parent_status": context.parent_status.value,
+                    "stealth_status": (
+                        context.stealth_status.value
+                        if context.stealth_status is not None
+                        else None
+                    ),
+                    "sync_status": work_item.sync_status.value,
+                    "effect_status": work_item.effect_status.value,
+                    "sync_reason": (
+                        work_item.sync_reason.value
+                        if work_item.sync_reason is not None
+                        else None
+                    ),
+                    "quarantine_reason": work_item.quarantine_reason,
+                    "reviewable": candidate_error is None,
+                    "review_blocker": candidate_error,
+                    "updated_at": context.updated_at.isoformat(),
+                }
+            )
+        return {
+            "storage_available": True,
+            "blocking_count": len(contexts),
+            "quarantines": quarantines,
+            "last_error": None,
+            "captured_at": captured_at.isoformat(),
+        }
+
+    def review_internal_price_revision(
+        self,
+        client_order_id: str,
+    ) -> ExecutionQuarantineReview:
+        """Freeze fresh proof for one supported internal price-edit recovery."""
+
+        if self._rest_client is None:
+            raise RuntimeError("exact reconciliation REST client is unavailable")
+        context = self._persistence.get_execution_quarantine_context(
+            client_order_id
+        )
+        if context is None:
+            raise ValueError("Execution quarantine was not found")
+        candidate_error = self._review_candidate_error(context)
+        if candidate_error is not None:
+            raise ExecutionEvidenceConflict(candidate_error)
+
+        work_item = context.work_item
+        evidence = self._fetch_complete_evidence(work_item)
+        venue_terms = evidence.venue_terms
+        accepted_size = venue_terms.accepted_base_size
+        accepted_price = venue_terms.accepted_limit_price
+        stored_size = work_item.venue_accepted_size
+        stored_price = work_item.venue_accepted_price
+        if venue_terms.order_type is not OrderType.LIMIT:
+            raise ExecutionEvidenceConflict(
+                "Reviewed recovery supports only limit orders"
+            )
+        if (
+            stored_size is None
+            or stored_price is None
+            or accepted_price is None
+            or accepted_size != stored_size
+            or accepted_price == stored_price
+        ):
+            raise ExecutionEvidenceConflict(
+                "Reviewed recovery requires one price-only venue revision"
+            )
+
+        before_revision = self._accepted_revision_evidence(
+            work_item,
+            evidence.before_order,
+            accepted_size=accepted_size,
+            accepted_price=accepted_price,
+        )
+        after_revision = self._accepted_revision_evidence(
+            work_item,
+            evidence.after_order,
+            accepted_size=accepted_size,
+            accepted_price=accepted_price,
+        )
+        if (
+            before_revision[0] != after_revision[0]
+            or before_revision[1] != after_revision[1]
+            or dict(before_revision[2]) != dict(after_revision[2])
+        ):
+            raise IncompleteExecutionEvidence(
+                "Accepted edit history changed while List Fills was paged"
+            )
+
+        effective_work_item = replace(
+            work_item,
+            venue_accepted_size=accepted_size,
+            venue_accepted_price=accepted_price,
+            venue_revision=work_item.venue_revision + 1,
+        )
+        summary = self._build_summary(
+            effective_work_item,
+            evidence.after_order,
+            evidence.fills,
+            venue_terms=venue_terms,
+        )
+        if (
+            summary.status is not OrderStatus.FILLED
+            or summary.settled is not True
+            or summary.fill_count <= 0
+            or summary.filled_size != accepted_size
+            or summary.remaining_size != 0
+        ):
+            raise ExecutionEvidenceConflict(
+                "Reviewed recovery requires an exact settled FILLED order"
+            )
+
+        accepted_at, venue_digest, raw_revision = after_revision
+        digest_payload = {
+            "local": {
+                "client_order_id": work_item.client_order_id,
+                "root_client_order_id": work_item.root_client_order_id,
+                "exchange_order_id": work_item.exchange_order_id,
+                "product_id": work_item.product_id,
+                "side": work_item.side.value,
+                "intended_size": str(work_item.intended_size),
+                "venue_accepted_size": str(stored_size),
+                "venue_accepted_price": str(stored_price),
+                "venue_revision": work_item.venue_revision,
+                "parent_status": context.parent_status.value,
+                "stealth_order_id": context.stealth_order_id,
+                "stealth_status": context.stealth_status.value,
+                "active_placement_client_order_id": (
+                    context.active_placement_client_order_id
+                ),
+                "active_exchange_order_id": context.active_exchange_order_id,
+                "local_fill_count": context.local_fill_count,
+            },
+            "coinbase": {
+                "order": dict(evidence.order_signature),
+                "venue_evidence_digest": venue_digest,
+                "fill_set_digest": summary.fill_set_digest,
+            },
+        }
+        review_digest = hashlib.sha256(
+            json.dumps(
+                digest_payload,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        return ExecutionQuarantineReview(
+            context=context,
+            summary=summary,
+            replace_accept_timestamp=accepted_at,
+            venue_evidence_digest=venue_digest,
+            raw_revision=raw_revision,
+            review_digest=review_digest,
+            reviewed_at=datetime.now(timezone.utc),
+        )
+
+    def resolve_internal_price_revision(
+        self,
+        client_order_id: str,
+        *,
+        expected_review_digest: str,
+    ) -> ExecutionQuarantineResolution:
+        """Re-prove and durably queue one reviewed recovery."""
+
+        if (
+            len(expected_review_digest) != 64
+            or any(
+                character not in "0123456789abcdef"
+                for character in expected_review_digest
+            )
+        ):
+            raise ValueError("review_digest must be a lowercase SHA-256 digest")
+        replay = self._persistence.get_execution_quarantine_resolution(
+            client_order_id,
+            review_digest=expected_review_digest,
+        )
+        if replay is not None:
+            return replay
+
+        review = self.review_internal_price_revision(client_order_id)
+        if review.review_digest != expected_review_digest:
+            raise ExecutionEvidenceConflict(
+                "Authoritative recovery evidence changed after review"
+            )
+        committed = (
+            self._persistence.record_reviewed_internal_venue_order_revision(
+                review
+            )
+        )
+        queued = False
+        if committed.changed:
+            queued = self.request(client_order_id, allow_automation=False)
+        return replace(committed, reconciliation_queued=queued)
 
     def start(self) -> None:
         with self._work_lock:
@@ -605,16 +919,11 @@ class ExecutionReconciler:
         self,
         work_item: ExecutionWorkItem,
     ) -> tuple[AuthoritativeExecutionSummary, str, ExecutionWorkItem]:
-        before = self._fetch_order(work_item)
-        fills = self._fetch_order_fills(work_item)
-        after = self._fetch_order(work_item)
-        before_signature = self._order_aggregate_signature(before)
-        after_signature = self._order_aggregate_signature(after)
-        if before_signature != after_signature:
-            raise IncompleteExecutionEvidence(
-                "Get Order aggregate changed while List Fills was paged"
-            )
-        venue_terms = _venue_order_terms(after)
+        evidence = self._fetch_complete_evidence(work_item)
+        after = evidence.after_order
+        fills = evidence.fills
+        venue_terms = evidence.venue_terms
+        after_signature = evidence.order_signature
         accepted_size = venue_terms.accepted_base_size
         accepted_price = venue_terms.accepted_limit_price
         stored_size = (
@@ -660,7 +969,8 @@ class ExecutionReconciler:
         ):
             if not work_item.externally_created:
                 raise ExecutionEvidenceConflict(
-                    "Coinbase terms changed for an internally owned order"
+                    ExecutionQuarantineReason
+                    .INTERNAL_VENUE_TERMS_REVISION.value
                 )
             if work_item.effect_status in {
                 ExecutionEffectStatus.APPLIED,
@@ -668,6 +978,10 @@ class ExecutionReconciler:
             }:
                 raise ExecutionEvidenceConflict(
                     "Coinbase terms changed after execution effects were finalized"
+                )
+            if accepted_price is None:
+                raise IncompleteExecutionEvidence(
+                    "changed limit order has no accepted price"
                 )
             revision_evidence = self._accepted_revision_evidence(
                 work_item,
@@ -718,6 +1032,30 @@ class ExecutionReconciler:
                     "local venue terms changed while revision evidence was committed"
                 )
         return summary, signature, effective_work_item
+
+    def _fetch_complete_evidence(
+        self,
+        work_item: ExecutionWorkItem,
+    ) -> _CompleteExecutionEvidence:
+        """Read one stable order aggregate around a complete fill page set."""
+
+        before = self._fetch_order(work_item)
+        fills = self._fetch_order_fills(work_item)
+        after = self._fetch_order(work_item)
+        before_signature = self._order_aggregate_signature(before)
+        after_signature = self._order_aggregate_signature(after)
+        if before_signature != after_signature:
+            raise IncompleteExecutionEvidence(
+                "Get Order aggregate changed while List Fills was paged"
+            )
+        venue_terms = _venue_order_terms(after)
+        return _CompleteExecutionEvidence(
+            before_order=before,
+            after_order=after,
+            fills=fills,
+            venue_terms=venue_terms,
+            order_signature=after_signature,
+        )
 
     @staticmethod
     def _accepted_revision_evidence(

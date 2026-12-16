@@ -17,7 +17,7 @@ from core.enums import (
     OperatorRpcMethod,
     StealthOrderStatus,
 )
-from core.execution_core import ExecutionCore
+from core.execution_core import ExecutionCore, ExecutionRecoveryBinding
 from core.runtime_controller import RuntimeController
 from core.stealth_order_manager import StealthOrderManager
 from tests.regression.operator_rpc_test_support import (
@@ -83,6 +83,7 @@ def command_case(monkeypatch):
         stealth_lifecycle_delivery=Mock(
             snapshot_health=Mock(return_value={})
         ),
+        execution_recovery=ExecutionRecoveryBinding(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
     websocket = Mock(send=AsyncMock())

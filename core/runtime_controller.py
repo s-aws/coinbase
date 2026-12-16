@@ -63,6 +63,7 @@ INFLIGHT_STOP_HOOK = "stop_hook"
 INFLIGHT_APPLICATION_COMMAND = "application_command"
 INFLIGHT_APPLICATION_MAINTENANCE = "application_maintenance"
 INFLIGHT_APPLICATION_WIND_DOWN = "application_wind_down"
+INFLIGHT_EXECUTION_RECOVERY = "execution_recovery"
 
 
 def validate_drain_timeout_seconds(value: object) -> float:
@@ -458,6 +459,24 @@ class RuntimeController:
         finally:
             self._release_inflight(category)
 
+    @contextmanager
+    def track_paused_maintenance_inflight(
+        self,
+        category: str,
+    ) -> Iterator[None]:
+        """Admit one operation only while the runtime is exactly PAUSED."""
+
+        with self._state_lock:
+            state = self.state
+            if state is not EngineState.PAUSED:
+                raise EngineNotAdmittingError(state, category)
+            self._register_inflight_with_state_lock(category)
+
+        try:
+            yield
+        finally:
+            self._release_inflight(category)
+
     def inflight_snapshot(self) -> Dict[str, int]:
         """Return a copy of current in-flight counters (for status / drain logs)."""
         with self._inflight_lock:
@@ -637,6 +656,12 @@ class RuntimeController:
             if self._state is not EngineState.PAUSED:
                 logger.info(f"resume ignored: state is {self._state.value}")
                 return False
+            with self._inflight_lock:
+                if self._inflight.get(INFLIGHT_EXECUTION_RECOVERY, 0) > 0:
+                    logger.info(
+                        "resume ignored: execution recovery is in flight"
+                    )
+                    return False
             self._state = EngineState.RUNNING
             admission_open_hooks = (
                 tuple(self._admission_open_hooks.items())

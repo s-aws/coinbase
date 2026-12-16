@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type {
+  ExecutionQuarantineResolveResult,
+  ExecutionQuarantineReviewResult,
   RuntimeControlResult,
   RuntimeStatus,
   StealthLifecycleRequeueResult,
@@ -27,6 +29,8 @@ class Gateway implements RuntimeRecoveryGateway {
   public resumeErrors: Error[] = [];
   public requeueError: Error | null = null;
   public requeueClientOrderId = CLIENT_ORDER_ID;
+  public readonly executionReviewCalls: ParamsFor<"v1.audit.execution_quarantine.review">[] = [];
+  public readonly executionResolveCalls: ParamsFor<"v1.audit.execution_quarantine.resolve">[] = [];
 
   public resumeRuntime(): Promise<RuntimeControlResult> {
     this.resumeCalls += 1;
@@ -55,6 +59,49 @@ class Gateway implements RuntimeRecoveryGateway {
       client_order_id: this.requeueClientOrderId,
       delivery_status: "RETRY",
       changed: true,
+    });
+  }
+
+  public reviewExecutionQuarantine(
+    params: ParamsFor<"v1.audit.execution_quarantine.review">,
+  ): Promise<ExecutionQuarantineReviewResult> {
+    this.executionReviewCalls.push(params);
+    return Promise.resolve({
+      outcome: "succeeded",
+      client_order_id: params.client_order_id,
+      exchange_order_id: "exchange-order",
+      product_id: "BTC-USD",
+      side: "BUY",
+      size: "1",
+      original_limit_price: "100",
+      revised_limit_price: "99",
+      status: "FILLED",
+      settled: true,
+      filled_size: "1",
+      weighted_average_price: "99",
+      total_commission: "0.1",
+      fill_count: 1,
+      replace_accept_timestamp: "2026-12-01T10:04:00Z",
+      venue_evidence_digest: "b".repeat(64),
+      fill_set_digest: "c".repeat(64),
+      review_digest: "a".repeat(64),
+      reviewed_at: "2026-12-01T10:05:00Z",
+    });
+  }
+
+  public resolveExecutionQuarantine(
+    params: ParamsFor<"v1.audit.execution_quarantine.resolve">,
+  ): Promise<ExecutionQuarantineResolveResult> {
+    this.executionResolveCalls.push(params);
+    return Promise.resolve({
+      outcome: "accepted_pending",
+      client_order_id: params.client_order_id,
+      review_digest: params.review_digest,
+      changed: true,
+      sync_status: "PENDING",
+      effect_status: "NONE",
+      venue_revision: 1,
+      reconciliation_queued: true,
     });
   }
 }
@@ -119,9 +166,98 @@ describe("runtime recovery eligibility", () => {
     expect(running.resume).toMatchObject({ enabled: false });
     expect(running.requeue.enabled).toBe(true);
   });
+
+  it("blocks Resume while exact execution recovery remains unresolved", () => {
+    const context = readyContext();
+    const runtime = requireRuntime(context);
+    const availability = buildRuntimeRecoveryAvailability({
+      ...context,
+      runtime: {
+        ...runtime,
+        execution_reconciliation: {
+          ...runtime.execution_reconciliation,
+          blocking_count: 1,
+          quarantines: [executionQuarantine()],
+        },
+      },
+    });
+
+    expect(availability.resume).toMatchObject({ enabled: false });
+    expect(availability.execution).toMatchObject({ enabled: true });
+  });
 });
 
+function executionQuarantine() {
+  return {
+    client_order_id: CLIENT_ORDER_ID,
+    exchange_order_id: "exchange-order",
+    product_id: "BTC-USD",
+    side: "BUY" as const,
+    parent_status: "OPEN",
+    stealth_status: "REVEALED",
+    sync_status: "QUARANTINED" as const,
+    effect_status: "QUARANTINED" as const,
+    sync_reason: "VENUE_TERMS_REVISION",
+    quarantine_reason:
+      "Coinbase terms changed for an internally owned order",
+    reviewable: true,
+    review_blocker: null,
+    updated_at: "2026-12-01T10:05:00Z",
+  };
+}
+
 describe("runtime recovery controller", () => {
+  it("reviews fresh terminal evidence before resolving one execution quarantine", async () => {
+    const gateway = new Gateway();
+    const controller = new RuntimeRecoveryController(gateway);
+    const context = readyContext();
+    const runtime = requireRuntime(context);
+    controller.updateContext({
+      ...context,
+      runtime: {
+        ...runtime,
+        execution_reconciliation: {
+          ...runtime.execution_reconciliation,
+          blocking_count: 1,
+          quarantines: [executionQuarantine()],
+        },
+      },
+    });
+
+    await controller.reviewExecutionQuarantine(CLIENT_ORDER_ID);
+
+    expect(gateway.executionReviewCalls).toEqual([
+      { client_order_id: CLIENT_ORDER_ID },
+    ]);
+    expect(controller.getState()).toMatchObject({
+      phase: "reviewing",
+      review: {
+        kind: "execution",
+        target: { clientOrderId: CLIENT_ORDER_ID },
+        evidence: {
+          original_limit_price: "100",
+          revised_limit_price: "99",
+          status: "FILLED",
+        },
+        request: {
+          client_order_id: CLIENT_ORDER_ID,
+          review_digest: "a".repeat(64),
+        },
+      },
+    });
+
+    await controller.submitReviewed();
+
+    expect(gateway.executionResolveCalls).toEqual([{
+      client_order_id: CLIENT_ORDER_ID,
+      review_digest: "a".repeat(64),
+    }]);
+    expect(controller.getState()).toMatchObject({
+      phase: "outcome",
+      outcome: { kind: "succeeded", title: "Execution recovery accepted" },
+    });
+  });
+
   it("freezes and submits the exact reviewed Resume boundary", async () => {
     const gateway = new Gateway();
     const controller = new RuntimeRecoveryController(gateway);

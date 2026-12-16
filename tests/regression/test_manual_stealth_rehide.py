@@ -11,7 +11,11 @@ import pytest
 from bridges.stealth_order_bridge import StealthOrderBridge
 from business.stealth_condition_evaluator import TimeDelayEvaluator
 from core.enums import EngineState, RevealConditionType, StealthMutationKind, StealthOrderStatus
-from core.execution_core import ExecutionCore, RehideStealthOrderRequest
+from core.execution_core import (
+    ExecutionCore,
+    ExecutionRecoveryBinding,
+    RehideStealthOrderRequest,
+)
 from core.runtime_controller import RuntimeController
 from core.stealth_order_manager import resolve_stealth_chain_root
 from tests.regression.test_anchor_reprice_phantom_parent import _manager_for, _revealed_order
@@ -360,6 +364,7 @@ def test_execution_core_registers_rehide_once_outside_sid_lock(rehide_bridge):
         stealth_lifecycle_delivery=MagicMock(
             snapshot_health=MagicMock(return_value={})
         ),
+        execution_recovery=ExecutionRecoveryBinding(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
     lock_held = False
@@ -406,6 +411,7 @@ def test_admitted_rehide_rechecks_readiness_but_may_finish_after_pause(
         stealth_lifecycle_delivery=MagicMock(
             snapshot_health=MagicMock(return_value={})
         ),
+        execution_recovery=ExecutionRecoveryBinding(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 

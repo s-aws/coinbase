@@ -35,6 +35,10 @@ from calculation.formatter import safe_bid_ask_spread
 from business.stealth_creation_policy import (
     StealthCreationPolicyValidationError,
 )
+from business.execution_reconciliation import (
+    ExecutionEvidenceConflict,
+    IncompleteExecutionEvidence,
+)
 from business.stealth_order_span import StealthSpanValidationError
 from logging_service import get_logger
 from core.enums import (
@@ -64,6 +68,8 @@ from core.execution_core import (
     PlanStealthOrderSpanRequest,
     RehideStealthOrderRequest,
     RepriceStealthOrderRequest,
+    ResolveExecutionQuarantineRequest,
+    ReviewExecutionQuarantineRequest,
     ShutdownRuntimeRequest,
     UpdatePriceConditionRequest,
     UpdateRootReplacementLimitRequest,
@@ -485,6 +491,9 @@ def _runtime_status_payload(
         "inflight": dict(status.inflight),
         "total_inflight": status.total_inflight,
         "lifecycle_delivery": dict(status.lifecycle_delivery),
+        "execution_reconciliation": dict(
+            status.execution_reconciliation
+        ),
         "timestamp": status.captured_at.isoformat(),
     }
 
@@ -1018,7 +1027,14 @@ async def _rpc_runtime_resume(
     params: Dict[str, Any],
 ) -> _RpcDispatchResult:
     del params
-    transition = transport.execution_core.resume_runtime()
+    try:
+        transition = transport.execution_core.resume_runtime()
+    except ValueError as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.PRECONDITION_FAILED,
+            data={"retryable": True},
+        ) from exc
     changed = transition.accepted
     if changed:
         transport.publish_log_entry("INFO", "Engine resumed via operator RPC")
@@ -1030,6 +1046,164 @@ async def _rpc_runtime_resume(
                 transition.runtime.startup_pause_pending
             ),
         },
+        broadcast_runtime=True,
+    )
+
+
+def _paused_recovery_value(outcome: Any) -> Any:
+    """Require the exact PAUSED-only execution-recovery boundary."""
+
+    if outcome.rejection is None:
+        return outcome.value
+    raise _rpc_application_error(
+        "Execution recovery is available only while the runtime is PAUSED",
+        reason=OperatorErrorReason.PRECONDITION_FAILED,
+        data={
+            "engine_state": outcome.rejection.state.value,
+            "category": outcome.rejection.category,
+            "retryable": outcome.rejection.state is EngineState.RUNNING,
+        },
+    )
+
+
+async def _rpc_execution_quarantine_review(
+    transport: OperatorWebSocketTransport,
+    params: Dict[str, Any],
+) -> _RpcDispatchResult:
+    """Return digest-bound evidence without changing local state."""
+
+    client_order_id = params["client_order_id"]
+    try:
+        review = _paused_recovery_value(
+            transport.execution_core.review_execution_quarantine(
+                ReviewExecutionQuarantineRequest(
+                    client_order_id=client_order_id
+                )
+            )
+        )
+    except OperatorRpcError:
+        raise
+    except (ExecutionEvidenceConflict, IncompleteExecutionEvidence) as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.PRECONDITION_FAILED,
+            data={
+                "client_order_id": client_order_id,
+                "retryable": isinstance(exc, IncompleteExecutionEvidence),
+            },
+        ) from exc
+    except (KeyError, ValueError) as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.PRECONDITION_FAILED,
+            data={
+                "client_order_id": client_order_id,
+                "retryable": False,
+            },
+        ) from exc
+    except Exception as exc:
+        raise _rpc_application_error(
+            f"Failed to review execution quarantine: {exc}",
+            reason=OperatorErrorReason.OPERATION_FAILED,
+            code=OperatorRpcErrorCode.APPLICATION_FAILED,
+            data={
+                "client_order_id": client_order_id,
+                "retryable": False,
+            },
+        ) from exc
+
+    work_item = review.context.work_item
+    summary = review.summary
+    return _rpc_result({
+        "client_order_id": work_item.client_order_id,
+        "exchange_order_id": work_item.exchange_order_id,
+        "product_id": work_item.product_id,
+        "side": work_item.side.value,
+        "size": str(summary.intended_size),
+        "original_limit_price": str(work_item.venue_accepted_price),
+        "revised_limit_price": str(summary.accepted_limit_price),
+        "status": summary.status.value,
+        "settled": summary.settled,
+        "filled_size": str(summary.filled_size),
+        "weighted_average_price": str(summary.weighted_average_price),
+        "total_commission": str(summary.total_commission),
+        "fill_count": summary.fill_count,
+        "replace_accept_timestamp": (
+            review.replace_accept_timestamp.isoformat()
+        ),
+        "venue_evidence_digest": review.venue_evidence_digest,
+        "fill_set_digest": summary.fill_set_digest,
+        "review_digest": review.review_digest,
+        "reviewed_at": review.reviewed_at.isoformat(),
+    })
+
+
+async def _rpc_execution_quarantine_resolve(
+    transport: OperatorWebSocketTransport,
+    params: Dict[str, Any],
+) -> _RpcDispatchResult:
+    """Confirm one unchanged reviewed recovery and queue reconciliation."""
+
+    client_order_id = params["client_order_id"]
+    try:
+        resolution = _paused_recovery_value(
+            transport.execution_core.resolve_execution_quarantine(
+                ResolveExecutionQuarantineRequest(
+                    client_order_id=client_order_id,
+                    review_digest=params["review_digest"],
+                )
+            )
+        )
+    except OperatorRpcError:
+        raise
+    except (ExecutionEvidenceConflict, IncompleteExecutionEvidence) as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.PRECONDITION_FAILED,
+            data={
+                "client_order_id": client_order_id,
+                "retryable": isinstance(exc, IncompleteExecutionEvidence),
+            },
+        ) from exc
+    except (KeyError, ValueError) as exc:
+        raise _rpc_application_error(
+            str(exc),
+            reason=OperatorErrorReason.PRECONDITION_FAILED,
+            data={
+                "client_order_id": client_order_id,
+                "retryable": False,
+            },
+        ) from exc
+    except Exception as exc:
+        raise _rpc_application_error(
+            f"Failed to resolve execution quarantine: {exc}",
+            reason=OperatorErrorReason.OPERATION_FAILED,
+            code=OperatorRpcErrorCode.APPLICATION_FAILED,
+            data={
+                "client_order_id": client_order_id,
+                "retryable": False,
+            },
+        ) from exc
+
+    transport.publish_log_entry(
+        "WARNING",
+        "Reviewed execution recovery accepted "
+        f"client_order_id={resolution.client_order_id} "
+        f"revision={resolution.venue_revision}",
+    )
+    return _rpc_result(
+        {
+            "client_order_id": resolution.client_order_id,
+            "review_digest": resolution.review_digest,
+            "changed": resolution.changed,
+            "sync_status": resolution.sync_status.value,
+            "effect_status": resolution.effect_status.value,
+            "venue_revision": resolution.venue_revision,
+            "reconciliation_queued": (
+                resolution.reconciliation_queued
+            ),
+        },
+        outcome=OperatorOutcome.ACCEPTED_PENDING,
         broadcast_runtime=True,
     )
 
@@ -1975,6 +2149,12 @@ _RPC_HANDLERS: Mapping[OperatorRpcMethod, _RpcHandler] = MappingProxyType({
     OperatorRpcMethod.RUNTIME_PAUSE: _rpc_runtime_pause,
     OperatorRpcMethod.RUNTIME_RESUME: _rpc_runtime_resume,
     OperatorRpcMethod.RUNTIME_SHUTDOWN: _rpc_runtime_shutdown,
+    OperatorRpcMethod.EXECUTION_QUARANTINE_REVIEW: (
+        _rpc_execution_quarantine_review
+    ),
+    OperatorRpcMethod.EXECUTION_QUARANTINE_RESOLVE: (
+        _rpc_execution_quarantine_resolve
+    ),
     OperatorRpcMethod.STEALTH_LIFECYCLE_REQUEUE: (
         _rpc_stealth_lifecycle_requeue
     ),

@@ -5,24 +5,32 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
 
-from business.execution_reconciliation import ExecutionReconciler
+from business.execution_reconciliation import (
+    ExecutionEvidenceConflict,
+    ExecutionReconciler,
+)
 from core.enums import (
     ExecutionEffectStatus,
     ExecutionObservationSource,
+    ExecutionQuarantineReason,
     ExecutionReconciliationReason,
     ExecutionSyncStatus,
     OrderSide,
     OrderStatus,
+    StealthOrderStatus,
 )
 from core.models import (
     AuthoritativeExecutionSummary,
     AuthoritativeFill,
+    ExecutionQuarantineContext,
+    ExecutionQuarantineResolution,
     ExecutionWorkItem,
     HotpointAcceptedPlacement,
     OrderExecutionObservation,
@@ -30,6 +38,7 @@ from core.models import (
     ReconciliationPassCommit,
 )
 from core.periodic_reconciler import PeriodicReconciler
+from database import order as order_db
 from database.database import PostgresDB
 from database.execution_persistence import DatabaseOrderPersistenceAdapter
 from core.exceptions import DatabaseTransactionError
@@ -133,6 +142,44 @@ def _work_item(client_order_id: str) -> ExecutionWorkItem:
     )
 
 
+def _execution_quarantine_context(
+    client_order_id: str,
+) -> ExecutionQuarantineContext:
+    work_item = replace(
+        _work_item(client_order_id),
+        provisional_status=OrderStatus.OPEN,
+        sync_status=ExecutionSyncStatus.QUARANTINED,
+        effect_status=ExecutionEffectStatus.QUARANTINED,
+        sync_reason=ExecutionReconciliationReason.VENUE_TERMS_REVISION,
+        quarantine_reason=(
+            ExecutionQuarantineReason.INTERNAL_VENUE_TERMS_REVISION.value
+        ),
+    )
+    return ExecutionQuarantineContext(
+        work_item=work_item,
+        parent_status=OrderStatus.OPEN,
+        parent_size=Decimal("1"),
+        parent_price=Decimal("100"),
+        execution_owner_client_order_id=client_order_id,
+        stealth_order_id=client_order_id,
+        stealth_status=StealthOrderStatus.REVEALED,
+        stealth_total_size=Decimal("1"),
+        stealth_revealed_size=Decimal("1"),
+        stealth_remaining_size=Decimal("0"),
+        stealth_executed_size=Decimal("0"),
+        stealth_limit_price=Decimal("100"),
+        active_placement_client_order_id=client_order_id,
+        active_exchange_order_id=f"exchange-{client_order_id}",
+        active_exchange_price=Decimal("100"),
+        pending_rearm=False,
+        operator_cancel_requested=False,
+        local_fill_count=0,
+        venue_revision_audit_count=0,
+        filled_follow_up_decision=None,
+        updated_at=datetime(2026, 12, 1, 10, tzinfo=timezone.utc),
+    )
+
+
 class _ServicePersistence:
     def __init__(self, work_item: ExecutionWorkItem) -> None:
         self.work_item = work_item
@@ -142,6 +189,9 @@ class _ServicePersistence:
         self.revision_calls: list[dict] = []
         self.quarantine_reasons: list[str] = []
         self.pass_work_item: ExecutionWorkItem | None = None
+        self.quarantine_context: ExecutionQuarantineContext | None = None
+        self.reviewed_revisions = []
+        self.quarantine_resolution: ExecutionQuarantineResolution | None = None
 
     def get_execution_work_item(self, _client_order_id: str):
         return self.work_item
@@ -179,6 +229,40 @@ class _ServicePersistence:
     def mark_execution_quarantined(self, *_args, **kwargs):
         self.quarantine_reasons.append(kwargs["reason"])
         return True
+
+    def get_execution_quarantine_context(self, _client_order_id):
+        return self.quarantine_context
+
+    def list_execution_recovery_contexts(self):
+        return (
+            ()
+            if self.quarantine_context is None
+            else (self.quarantine_context,)
+        )
+
+    def get_execution_quarantine_resolution(
+        self,
+        _client_order_id,
+        *,
+        review_digest,
+    ):
+        resolution = self.quarantine_resolution
+        if resolution is None or resolution.review_digest != review_digest:
+            return None
+        return resolution
+
+    def record_reviewed_internal_venue_order_revision(self, review):
+        self.reviewed_revisions.append(review)
+        resolution = ExecutionQuarantineResolution(
+            client_order_id=review.context.work_item.client_order_id,
+            review_digest=review.review_digest,
+            changed=True,
+            sync_status=ExecutionSyncStatus.PENDING,
+            effect_status=ExecutionEffectStatus.NONE,
+            venue_revision=(review.context.work_item.venue_revision + 1),
+        )
+        self.quarantine_resolution = resolution
+        return resolution
 
 
 class _PagedRest:
@@ -693,6 +777,152 @@ def test_internal_order_term_change_is_quarantined_without_revision() -> None:
     pause.assert_called_once_with()
 
 
+def _review_reconciler(
+    persistence: _ServicePersistence,
+    rest: _PagedRest,
+) -> ExecutionReconciler:
+    return ExecutionReconciler(
+        persistence=persistence,
+        rest_client=rest,
+        on_fill_committed=Mock(),
+        on_execution_converged=Mock(return_value=True),
+        product_metadata_reader=lambda _product_id: {},
+        request_pause=Mock(),
+        log_callback=Mock(),
+    )
+
+
+def test_reviewed_internal_price_edit_freezes_terminal_fill_evidence() -> None:
+    client_order_id = "reviewed-internal-price-edit"
+    persistence = _ServicePersistence(_work_item(client_order_id))
+    persistence.quarantine_context = _execution_quarantine_context(
+        client_order_id
+    )
+    rest = _PagedRest(
+        client_order_id,
+        accepted_price="99",
+        edit_history=[{
+            "price": "99",
+            "size": "1",
+            "replace_accept_timestamp": "2026-12-01T10:10:22Z",
+        }],
+    )
+    reconciler = _review_reconciler(persistence, rest)
+
+    review = reconciler.review_internal_price_revision(client_order_id)
+
+    assert review.context is persistence.quarantine_context
+    assert review.summary.status is OrderStatus.FILLED
+    assert review.summary.settled is True
+    assert review.summary.filled_size == Decimal("1.0")
+    assert review.summary.accepted_limit_price == Decimal("99")
+    assert len(review.review_digest) == 64
+    assert persistence.reviewed_revisions == []
+    assert persistence.revision_calls == []
+
+
+def test_reviewed_internal_price_edit_rejects_size_change() -> None:
+    client_order_id = "reviewed-size-change"
+    persistence = _ServicePersistence(_work_item(client_order_id))
+    persistence.quarantine_context = _execution_quarantine_context(
+        client_order_id
+    )
+    rest = _PagedRest(
+        client_order_id,
+        accepted_size="2",
+        accepted_price="99",
+        edit_history=[{
+            "price": "99",
+            "size": "2",
+            "replace_accept_timestamp": "2026-12-01T10:10:22Z",
+        }],
+    )
+    reconciler = _review_reconciler(persistence, rest)
+
+    with pytest.raises(
+        ExecutionEvidenceConflict,
+        match="price-only venue revision",
+    ):
+        reconciler.review_internal_price_revision(client_order_id)
+
+    assert persistence.reviewed_revisions == []
+
+
+def test_execution_quarantine_resolution_rejects_changed_review_digest() -> None:
+    client_order_id = "review-digest-changed"
+    persistence = _ServicePersistence(_work_item(client_order_id))
+    persistence.quarantine_context = _execution_quarantine_context(
+        client_order_id
+    )
+    rest = _PagedRest(
+        client_order_id,
+        accepted_price="99",
+        edit_history=[{
+            "price": "99",
+            "size": "1",
+            "replace_accept_timestamp": "2026-12-01T10:10:22Z",
+        }],
+    )
+    reconciler = _review_reconciler(persistence, rest)
+    review = reconciler.review_internal_price_revision(client_order_id)
+    rest.accepted_price = "98"
+    rest.edit_history = [{
+        "price": "98",
+        "size": "1",
+        "replace_accept_timestamp": "2026-12-01T10:11:22Z",
+    }]
+
+    with pytest.raises(
+        ExecutionEvidenceConflict,
+        match="evidence changed after review",
+    ):
+        reconciler.resolve_internal_price_revision(
+            client_order_id,
+            expected_review_digest=review.review_digest,
+        )
+
+    assert persistence.reviewed_revisions == []
+
+
+def test_execution_quarantine_resolution_queues_existing_reconciler_safely() -> None:
+    client_order_id = "resolved-internal-price-edit"
+    persistence = _ServicePersistence(_work_item(client_order_id))
+    persistence.quarantine_context = _execution_quarantine_context(
+        client_order_id
+    )
+    rest = _PagedRest(
+        client_order_id,
+        accepted_price="99",
+        edit_history=[{
+            "price": "99",
+            "size": "1",
+            "replace_accept_timestamp": "2026-12-01T10:10:22Z",
+        }],
+    )
+    reconciler = _review_reconciler(persistence, rest)
+    review = reconciler.review_internal_price_revision(client_order_id)
+    reconciler.request = Mock(return_value=True)
+
+    resolution = reconciler.resolve_internal_price_revision(
+        client_order_id,
+        expected_review_digest=review.review_digest,
+    )
+
+    assert resolution.changed is True
+    assert resolution.sync_status is ExecutionSyncStatus.PENDING
+    assert resolution.effect_status is ExecutionEffectStatus.NONE
+    assert resolution.reconciliation_queued is True
+    assert len(persistence.reviewed_revisions) == 1
+    assert (
+        persistence.reviewed_revisions[0].review_digest
+        == review.review_digest
+    )
+    reconciler.request.assert_called_once_with(
+        client_order_id,
+        allow_automation=False,
+    )
+
+
 def test_external_unverified_term_change_is_quarantined() -> None:
     client_order_id = "unverified-external-edit"
     work_item = replace(
@@ -1030,6 +1260,246 @@ def persisted_execution():
         database.execute_update(
             "DELETE FROM order_parent WHERE client_order_id = %s",
             (client_order_id,),
+        )
+        database.disconnect()
+
+
+def _insert_persisted_execution_quarantine(
+    database: PostgresDB,
+    persistence: DatabaseOrderPersistenceAdapter,
+    client_order_id: str,
+) -> None:
+    exchange_order_id = f"exchange-{client_order_id}"
+    persistence.insert_order_parent(
+        client_order_id=client_order_id,
+        product_id="BTC-USDC",
+        side="BUY",
+        size=1.0,
+        price=100.0,
+        target_movement=0.01,
+        status=OrderStatus.OPEN.value,
+        execution_owner_client_order_id=client_order_id,
+        reject_existing=True,
+    )
+    assert order_db.insert_stealth_order(
+        stealth_order_id=client_order_id,
+        product_id="BTC-USDC",
+        side="BUY",
+        total_size=1.0,
+        remaining_size=0.0,
+        limit_price=100.0,
+        status=StealthOrderStatus.REVEALED.value,
+        reveal_condition_type="time_delay",
+        reveal_condition_json=json.dumps(
+            {"type": "time_delay", "delay_seconds": 0}
+        ),
+        reveal_pricing_policy="configured_limit",
+        follow_up_reveal_direction="opposite",
+        sizing_strategy_json=json.dumps({"strategy": "single"}),
+        reason="execution_quarantine_regression",
+        notes="execution quarantine regression",
+        parent_order_id=None,
+        anchor_repricing_policy_json="{}",
+        anchor_repricing_state_json=json.dumps({
+            "active_placement_client_order_id": client_order_id,
+            "active_exchange_order_id": exchange_order_id,
+            "active_exchange_price": 100,
+        }),
+        failure_reason=None,
+        db_client=database,
+    )
+    database.execute_update(
+        """
+        UPDATE stealth_orders
+           SET revealed_size = 1, executed_size = 0
+         WHERE stealth_order_id = %s
+        """,
+        (client_order_id,),
+    )
+    persistence.record_accepted_execution(
+        client_order_id=client_order_id,
+        root_client_order_id=client_order_id,
+        exchange_order_id=exchange_order_id,
+        product_id="BTC-USDC",
+        side="BUY",
+        intended_size=Decimal("1"),
+        accepted_price=Decimal("100"),
+    )
+    database.execute_update(
+        """
+        UPDATE order_execution_state
+           SET provisional_status = 'OPEN',
+               sync_status = 'QUARANTINED',
+               effect_status = 'QUARANTINED',
+               sync_reason = %s,
+               quarantine_reason = %s
+         WHERE client_order_id = %s
+        """,
+        (
+            ExecutionReconciliationReason.VENUE_TERMS_REVISION.value,
+            ExecutionQuarantineReason
+            .INTERNAL_VENUE_TERMS_REVISION.value,
+            client_order_id,
+        ),
+    )
+
+
+def _delete_persisted_execution_quarantine(
+    database: PostgresDB,
+    client_order_id: str,
+) -> None:
+    database.execute_update(
+        "DELETE FROM stealth_orders WHERE stealth_order_id = %s",
+        (client_order_id,),
+    )
+    database.execute_update(
+        "DELETE FROM order_parent WHERE client_order_id = %s",
+        (client_order_id,),
+    )
+
+
+def _persisted_quarantine_review(
+    persistence: DatabaseOrderPersistenceAdapter,
+    client_order_id: str,
+):
+    rest = _PagedRest(
+        client_order_id,
+        accepted_price="99",
+        edit_history=[{
+            "price": "99",
+            "size": "1",
+            "replace_accept_timestamp": "2026-12-01T10:10:22Z",
+        }],
+    )
+    return _review_reconciler(
+        persistence,
+        rest,
+    ).review_internal_price_revision(client_order_id)
+
+
+def test_reviewed_execution_revision_commits_audit_and_state_atomically() -> None:
+    client_order_id = str(uuid4())
+    database = PostgresDB()
+    persistence = DatabaseOrderPersistenceAdapter(database)
+    try:
+        _insert_persisted_execution_quarantine(
+            database,
+            persistence,
+            client_order_id,
+        )
+        context = persistence.get_execution_quarantine_context(
+            client_order_id
+        )
+        assert context is not None
+        assert context.work_item.sync_status is ExecutionSyncStatus.QUARANTINED
+        review = _persisted_quarantine_review(
+            persistence,
+            client_order_id,
+        )
+
+        resolution = (
+            persistence.record_reviewed_internal_venue_order_revision(review)
+        )
+        rows = database.execute_query(
+            """
+            SELECT state.sync_status, state.effect_status,
+                   state.venue_accepted_size, state.venue_accepted_price,
+                   state.venue_revision, state.quarantine_reason,
+                   audit.evidence_digest, audit.raw_revision_json
+              FROM order_execution_state AS state
+              JOIN order_venue_revision_audit AS audit
+                ON audit.client_order_id = state.client_order_id
+               AND audit.venue_revision = state.venue_revision
+             WHERE state.client_order_id = %s
+            """,
+            (client_order_id,),
+        )
+
+        assert resolution.changed is True
+        assert resolution.venue_revision == 1
+        assert rows[0]["sync_status"] == ExecutionSyncStatus.PENDING.value
+        assert rows[0]["effect_status"] == ExecutionEffectStatus.NONE.value
+        assert rows[0]["venue_accepted_size"] == Decimal("1")
+        assert rows[0]["venue_accepted_price"] == Decimal("99")
+        assert rows[0]["quarantine_reason"] == (
+            ExecutionQuarantineReason
+            .INTERNAL_VENUE_TERMS_REVISION.value
+        )
+        assert rows[0]["evidence_digest"] == review.review_digest
+        assert rows[0]["raw_revision_json"]["source"] == (
+            "OPERATOR_REVIEWED_INTERNAL_PRICE_EDIT"
+        )
+
+        replay = persistence.record_reviewed_internal_venue_order_revision(
+            review
+        )
+        assert replay.changed is False
+        assert replay.venue_revision == 1
+    finally:
+        _delete_persisted_execution_quarantine(
+            database,
+            client_order_id,
+        )
+        database.disconnect()
+
+
+def test_reviewed_execution_revision_rolls_back_on_local_drift() -> None:
+    client_order_id = str(uuid4())
+    database = PostgresDB()
+    persistence = DatabaseOrderPersistenceAdapter(database)
+    try:
+        _insert_persisted_execution_quarantine(
+            database,
+            persistence,
+            client_order_id,
+        )
+        review = _persisted_quarantine_review(
+            persistence,
+            client_order_id,
+        )
+        database.execute_update(
+            """
+            UPDATE stealth_orders
+               SET limit_price = 101
+             WHERE stealth_order_id = %s
+            """,
+            (client_order_id,),
+        )
+
+        with pytest.raises(
+            DatabaseTransactionError,
+            match="stealth evidence changed",
+        ):
+            persistence.record_reviewed_internal_venue_order_revision(review)
+
+        state = database.execute_query(
+            """
+            SELECT sync_status, effect_status, venue_revision,
+                   venue_accepted_price
+              FROM order_execution_state
+             WHERE client_order_id = %s
+            """,
+            (client_order_id,),
+        )[0]
+        audits = database.execute_query(
+            """
+            SELECT venue_revision
+              FROM order_venue_revision_audit
+             WHERE client_order_id = %s
+            """,
+            (client_order_id,),
+        )
+        assert state == {
+            "sync_status": ExecutionSyncStatus.QUARANTINED.value,
+            "effect_status": ExecutionEffectStatus.QUARANTINED.value,
+            "venue_revision": 0,
+            "venue_accepted_price": Decimal("100"),
+        }
+        assert audits == []
+    finally:
+        _delete_persisted_execution_quarantine(
+            database,
+            client_order_id,
         )
         database.disconnect()
 

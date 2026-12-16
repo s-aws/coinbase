@@ -2,6 +2,63 @@
 
 ## Status
 
+- Workflow stage: `COMPLETE` for the approved operator-reviewed execution-
+  quarantine recovery workflow.
+- Completed objective: distinguish durable execution quarantine from transient
+  private-feed reconnects and provide one narrow, replay-safe operator workflow
+  for a price-only Coinbase edit that leaves an internally owned limit order
+  terminally `FILLED` and settled.
+- Implementation approval: on 2026-12-16 the operator explicitly approved the
+  revised recovery implementation after fresh Coinbase evidence proved that
+  `client_order_id` `7068f1e8-f010-5350-9b80-75e903aea6e0` had filled after its
+  accidental external price edit, invalidating the previously approved cancel
+  action. Approval includes source, tests, living documentation, repository-
+  graph reconciliation, and one task-specific commit.
+- Approved behavior boundary: the console will surface the exact blocking
+  execution quarantine; a read-only review will freeze fresh bracketed Get
+  Order, accepted edit-history, complete fill, local-state, and consequence
+  evidence; confirmation will re-read and require the same digest before one
+  atomic audited venue-revision transition queues the existing exact two-pass
+  reconciler with originating automation disabled. Existing canonical fill,
+  logical execution, and durable terminal-follow-up semantics remain the only
+  effect path, and the runtime must remain non-admitting and paused.
+- Existing-data and safety boundary: only an internally owned, managed,
+  price-only revision with unchanged identity/product/side/size, matching
+  accepted edit history, exact terminal `FILLED`/settled evidence, and the
+  expected untouched quarantine may advance. Evidence drift, open/unsettled
+  orders, size or identity changes, prior effects, missing ownership, or any
+  conflict remains quarantined. Internal identity remains `client_order_id`;
+  Coinbase `order_id` remains exchange-facing evidence only.
+- Explicit non-goals: no generic unquarantine/reset, raw database repair,
+  customer/tenant framework, open-order adoption, size/side/product/identity
+  revision, automatic resume, production database mutation, live recovery
+  execution, Coinbase mutation, deployment/restart, Git push, or unrelated
+  cancellation/clear-all change.
+- Operational boundary: implementation approval does not authorize applying
+  recovery to the live row. Deployment and the exact live resolution require
+  separately reviewed operator authority after the implementation passes all
+  gates.
+- Implemented result: runtime/bootstrap projections expose bounded durable
+  execution-recovery health; the console labels the condition `Private ·
+  Blocked`, displays the exact `client_order_id` and reason, and disables
+  Resume. PAUSED-only review and digest-bound confirmation re-prove complete
+  Coinbase order/edit/fill evidence, atomically append a tagged venue-revision
+  audit, and queue the existing exact reconciler with automation disabled.
+  Canonical fill convergence and terminal effects remain the only completion
+  path.
+- Validation evidence: the complete non-external Python gate passes 2,276
+  tests with 11 external tests deselected. Deterministic protocol checking,
+  lint, strict TypeScript checking, all 126 operator-console tests, production
+  build, and two-asset verification pass with manifest
+  `c6818ed2f92e23bf2663c09605898a6f259d2a8e2f47692b14a34a29247df521`.
+  `git diff --check` passes. Repository-graph rebuild and check pass with 447
+  files, 12,966 symbols, 1,808 indexed tests, 224 semantic records, and zero
+  parse, fatal, history-snapshot, or mismatch findings.
+- Operational result: no production database content, Coinbase API/order,
+  trading admission, running process, deployment, restart, or Git push was
+  changed. The named live quarantine remains untouched and still requires a
+  separately approved deployment and operator-reviewed resolution.
+
 - Workflow stage: `COMPLETE` for the approved Clear All stale-cancellation
   settlement correction.
 - Completed objective: reviewed Clear All can delete terminal stealth rows

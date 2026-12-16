@@ -27,7 +27,10 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 import dashboard_server  # noqa: E402
 from core.enums import OrderStatus  # noqa: E402
-from core.execution_core import ExecutionCore  # noqa: E402
+from core.execution_core import (  # noqa: E402
+    ExecutionCore,
+    ExecutionRecoveryBinding,
+)
 from core.runtime_controller import RuntimeController  # noqa: E402
 from operator_api.access import browser_test_policy  # noqa: E402
 from operator_projection import (  # noqa: E402
@@ -103,6 +106,7 @@ def _fresh_operator_transport(
         stealth_commands=unused_stealth_port,
         stealth_queries=unused_stealth_port,
         stealth_lifecycle_delivery=_HealthyLifecycleDelivery(),
+        execution_recovery=ExecutionRecoveryBinding(),
         execution_product_ids=(),
     )
     return dashboard_server.OperatorWebSocketTransport(

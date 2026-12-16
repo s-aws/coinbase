@@ -65,7 +65,17 @@ from time import monotonic, sleep
 from queue import Queue, Empty
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+    Tuple,
+)
 from weakref import WeakValueDictionary
 
 from calculation.order_movement import (
@@ -136,6 +146,8 @@ from core.execution_ports import (
 from core.models import (
     AuthoritativeExecutionSummary,
     AuthoritativeFill,
+    ExecutionQuarantineResolution,
+    ExecutionQuarantineReview,
     OrderExecutionObservation,
     OrderObservationMetadata,
     TerminalFollowUpCommitResult,
@@ -972,6 +984,33 @@ class OrderEngine:
             allow_automation=allow_automation,
         )
         return True
+
+    def snapshot_execution_recovery_health(self) -> Mapping[str, Any]:
+        """Return bounded durable execution-quarantine health."""
+
+        return self.execution_reconciler.snapshot_recovery_health()
+
+    def review_execution_quarantine(
+        self,
+        client_order_id: str,
+    ) -> ExecutionQuarantineReview:
+        """Fetch and freeze exact evidence for one supported recovery."""
+
+        return self.execution_reconciler.review_internal_price_revision(
+            client_order_id
+        )
+
+    def resolve_execution_quarantine(
+        self,
+        client_order_id: str,
+        review_digest: str,
+    ) -> ExecutionQuarantineResolution:
+        """Confirm one reviewed recovery without enabling automation."""
+
+        return self.execution_reconciler.resolve_internal_price_revision(
+            client_order_id,
+            expected_review_digest=review_digest,
+        )
 
     def _authoritative_order_payload(
         self,

@@ -77,6 +77,58 @@ describe("operator console view model", () => {
     });
   });
 
+  it("names an execution quarantine instead of calling it reconnecting", () => {
+    const bootstrap = makeBootstrap();
+    bootstrap.dashboard_state.engine_status.user_feed = {
+      generation: 5,
+      phase: "desynchronized",
+      bootstrap_orders: 0,
+      generation_inflight: 0,
+      desynchronization_count: 1,
+      last_desynchronization: { reason: "snapshot_reconciliation_failed" },
+      queue_depth: 0,
+      dispatcher_pending: 0,
+      dispatcher_queues: 0,
+      dispatcher_active_keys: 0,
+    };
+    bootstrap.runtime.execution_reconciliation = {
+      storage_available: true,
+      blocking_count: 1,
+      quarantines: [{
+        client_order_id: "review-client-order",
+        exchange_order_id: "exchange-order",
+        product_id: "BTC-USD",
+        side: "BUY",
+        parent_status: "OPEN",
+        stealth_status: "REVEALED",
+        sync_status: "QUARANTINED",
+        effect_status: "QUARANTINED",
+        sync_reason: "VENUE_TERMS_REVISION",
+        quarantine_reason:
+          "Coinbase terms changed for an internally owned order",
+        reviewable: true,
+        review_blocker: null,
+        updated_at: "2026-12-01T10:05:00Z",
+      }],
+      last_error: null,
+      captured_at: "2026-12-01T10:05:00Z",
+    };
+    const state = reduceConsoleState(createInitialConsoleState(), {
+      type: "bootstrap",
+      result: bootstrap,
+    });
+
+    const model = buildOperatorConsoleViewModel(state);
+
+    expect(model.privateFeed).toEqual({
+      label: "Private",
+      status: "Blocked",
+      detail:
+        "review-client-order: Coinbase terms changed for an internally owned order",
+      tone: "critical",
+    });
+  });
+
   it("keeps a terminal root as the container for its active family", () => {
     const orders = [
       makeRootOrder({ status: "EXECUTED" }),

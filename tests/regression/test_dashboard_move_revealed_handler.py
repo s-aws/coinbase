@@ -27,7 +27,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from core.enums import OperatorRpcErrorCode, OperatorRpcMethod
-from core.execution_core import ExecutionCore
+from core.execution_core import ExecutionCore, ExecutionRecoveryBinding
 from core.runtime_controller import RuntimeController
 from tests.regression.operator_rpc_test_support import (
     operator_transport,
@@ -65,6 +65,7 @@ def _execution_core(controller: RuntimeController, bridge) -> ExecutionCore:
         stealth_lifecycle_delivery=MagicMock(
             snapshot_health=MagicMock(return_value={})
         ),
+        execution_recovery=ExecutionRecoveryBinding(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 

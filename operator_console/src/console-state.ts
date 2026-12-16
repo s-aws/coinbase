@@ -160,6 +160,7 @@ function runtimeFromResult(result: RuntimeStatusResult): RuntimeStatus {
     inflight: result.inflight,
     total_inflight: result.total_inflight,
     lifecycle_delivery: result.lifecycle_delivery,
+    execution_reconciliation: result.execution_reconciliation,
     timestamp: result.timestamp,
   };
 }

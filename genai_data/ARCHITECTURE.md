@@ -889,6 +889,18 @@ Authoritative execution reconciliation:
   terms. Only an externally created order with matching accepted Coinbase edit
   history may advance the current terms, and every advance is append-only
   audited; internal or unverifiable edits quarantine and pause.
+- One operator-reviewed exception exists for an internally owned price-only
+  edit that Coinbase now reports completely `FILLED` and settled. Review
+  reuses the same bracketed Get Order/List Fills path, requires unchanged
+  client/exchange/product/side/size and untouched managed local ownership, and
+  freezes a digest over local identity, accepted edit history, stable order
+  aggregate, and exact fill set. Confirmation repeats the read and requires
+  the same digest before one transaction appends the revision audit and resets
+  only that quarantine to `PENDING`/`NONE`.
+- Reviewed recovery queues the existing reconciler with automation disabled.
+  Exact fills and terminal strategy effects still use the canonical paths; a
+  hidden follow-up may be committed, but the runtime remains `PAUSED`, so no
+  Coinbase placement is admitted until a later explicit Resume.
 - Insert exact fills, including signed commission, by unique `entry_id` and
   advance execution state in one transaction. Consumers receive only committed
   rows.
@@ -1029,7 +1041,9 @@ narrow publication wrapper that does not expose transport commands or lifecycle.
 includes a read-only canonical span-plan query and covers bootstrap, runtime
 control, single/span creation, managed cancel/Rehide/move/reprice,
 import/export, price/target/replacement-limit updates, active-order reads, and
-guarded cleanup. Caller UUIDs correlate exactly one
+guarded cleanup. It also exposes narrow execution-quarantine review and
+digest-bound resolution methods; there is no generic unquarantine command.
+Caller UUIDs correlate exactly one
 terminal response; they do not provide generic idempotent replay. The adapter
 passes the originating method to `operator_api.protocol` so only a
 method-schema-valid handler result can be emitted as success. Notification
@@ -1052,10 +1066,19 @@ available through `DRAINING`. The retired generic
 `v1.strategy.update_parent` method has no alias; the supported replacement
 surface is the narrow `v1.strategy.update_replacement_limit` method.
 
+Execution-quarantine review and resolution use a separate
+`execution_recovery` guard that requires exactly `PAUSED`. Runtime status
+publishes durable recovery health, and Resume fails closed while that storage
+is unavailable, any recovery row remains unresolved, or a recovery operation
+is in flight. A late-bound `ExecutionRecoveryBinding` resolves the composition
+cycle between `ExecutionCore`/transport construction and the canonical
+`OrderEngine` owner without creating a second implementation.
+
 The unified TypeScript/Vite console is the sole mutation-capable browser client.
 Hotpoint replication is an off-by-default per-strategy field; there is no
 independent global kill switch or manager UI. The console provides
 runtime/admission and lifecycle-delivery health,
+execution-reconciliation blockers and reviewed price-edit recovery,
 bounded market/log/in-flight state, active/all flat strategy families,
 conservative unresolved-exchange-exposure classification, condition/sizing/
 anchor/status monitoring, repricing and fee-regime telemetry, correlated

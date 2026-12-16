@@ -146,6 +146,19 @@ Check:
 - duplicate `exchange_entry_id` rows with changed immutable evidence
 - `order_execution_state.last_error`, `quarantine_reason`, stable-pass count,
   next attempt, and effect status
+- the runtime `execution_reconciliation` projection for the exact internal
+  `client_order_id`, review eligibility, and blocker; a durable blocker is not
+  a private-WebSocket reconnect problem
+
+For the supported internally owned price-edit case, keep the runtime paused and
+use the console's Execution quarantines review. Verify that the review shows
+unchanged size/product/side/identities, a changed accepted limit price, accepted
+edit timestamp, complete fill count/size, `FILLED`, and settled. Confirmation
+is safe only when the second fetch produces the same `review_digest`. If review
+reports a blocker or digest drift, do not alter SQL or force-unquarantine the
+row; inspect the named local or Coinbase evidence instead. Successful
+confirmation remains pending until the exact reconciler reaches
+`CONVERGED`/`APPLIED`; Resume stays blocked before then.
 
 ### Symptom: pause/drain still admits new work
 Check:

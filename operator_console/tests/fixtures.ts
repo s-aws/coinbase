@@ -1,6 +1,7 @@
 import type {
   DashboardLogEntry,
   DashboardState,
+  ExecutionReconciliationHealth,
   OperatorStealthOrder,
   RuntimeStatus,
   SessionBootstrapResult,
@@ -31,6 +32,16 @@ export function makeLifecycleHealth(): StealthLifecycleDeliveryHealth {
   };
 }
 
+export function makeExecutionReconciliationHealth(): ExecutionReconciliationHealth {
+  return {
+    storage_available: true,
+    blocking_count: 0,
+    quarantines: [],
+    last_error: null,
+    captured_at: "2026-12-01T10:00:00Z",
+  };
+}
+
 export function makeRuntime(): RuntimeStatus {
   return {
     engine_state: "RUNNING",
@@ -41,6 +52,7 @@ export function makeRuntime(): RuntimeStatus {
     inflight: { placements: 1 },
     total_inflight: 1,
     lifecycle_delivery: makeLifecycleHealth(),
+    execution_reconciliation: makeExecutionReconciliationHealth(),
     timestamp: "2026-12-01T10:00:00Z",
   };
 }
@@ -142,6 +154,7 @@ export function makeDashboard(
       inflight: runtime.inflight,
       total_inflight: runtime.total_inflight,
       lifecycle_delivery: runtime.lifecycle_delivery,
+      execution_reconciliation: runtime.execution_reconciliation,
       timestamp: runtime.timestamp,
     },
     logs: [],

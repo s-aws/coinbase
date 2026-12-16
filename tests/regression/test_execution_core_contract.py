@@ -26,11 +26,14 @@ from core.execution_core import (
     CreateStealthOrderRequest,
     CreateStealthOrderSpanRequest,
     ExecutionCore,
+    ExecutionRecoveryBinding,
     ImportStealthOrdersRequest,
     MoveRevealedStealthOrderRequest,
     PlanStealthOrderSpanRequest,
     RehideStealthOrderRequest,
     RepriceStealthOrderRequest,
+    ResolveExecutionQuarantineRequest,
+    ReviewExecutionQuarantineRequest,
     UpdatePriceConditionRequest,
     UpdateRootReplacementLimitRequest,
     UpdateRootTargetRequest,
@@ -45,6 +48,7 @@ from core.runtime_controller import (
     INFLIGHT_APPLICATION_COMMAND,
     INFLIGHT_APPLICATION_MAINTENANCE,
     INFLIGHT_APPLICATION_WIND_DOWN,
+    INFLIGHT_EXECUTION_RECOVERY,
     RuntimeController,
 )
 from core.stealth_order_manager import StealthOrderManager
@@ -114,6 +118,14 @@ class _RuntimeLifecycleStub:
         yield
 
     @contextmanager
+    def track_paused_maintenance_inflight(self, _category: str):
+        if self.state is not EngineState.PAUSED:
+            from core.runtime_controller import EngineNotAdmittingError
+
+            raise EngineNotAdmittingError(self.state, _category)
+        yield
+
+    @contextmanager
     def track_inflight(self, _category: str):
         if self.state is EngineState.STOPPED:
             from core.runtime_controller import EngineNotAdmittingError
@@ -128,6 +140,27 @@ class _LifecycleDeliveryStub:
 
     def requeue_quarantined(self, event_id):
         return Mock(event_id=event_id)
+
+
+class _ExecutionRecoveryStub:
+    def snapshot_execution_recovery_health(self):
+        return {
+            "storage_available": True,
+            "blocking_count": 0,
+            "quarantines": [],
+            "last_error": None,
+            "captured_at": "2026-12-01T10:00:00+00:00",
+        }
+
+    def review_execution_quarantine(self, _client_order_id):
+        raise AssertionError("unexpected execution quarantine review")
+
+    def resolve_execution_quarantine(
+        self,
+        _client_order_id,
+        _review_digest,
+    ):
+        raise AssertionError("unexpected execution quarantine resolution")
 
 
 def test_order_engine_parent_persistence_surface_is_explicit_and_flat() -> None:
@@ -195,6 +228,7 @@ def test_runtime_admin_commands_return_immutable_typed_results() -> None:
         stealth_commands=_bridge_for(_manager_with_nested_orders()),
         stealth_queries=_bridge_for(_manager_with_nested_orders()),
         stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
+        execution_recovery=_ExecutionRecoveryStub(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
@@ -209,6 +243,7 @@ def test_runtime_admin_commands_return_immutable_typed_results() -> None:
     assert initial.startup_pause_pending is False
     assert dict(initial.inflight) == {}
     assert initial.total_inflight == 0
+    assert initial.execution_reconciliation["blocking_count"] == 0
     assert initial.captured_at.tzinfo is not None
     assert paused.accepted is True
     assert paused.runtime.state is EngineState.PAUSED
@@ -229,6 +264,7 @@ def test_stealth_query_is_enum_filtered_and_deeply_detached() -> None:
         stealth_commands=_bridge_for(manager),
         stealth_queries=_bridge_for(manager),
         stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
+        execution_recovery=_ExecutionRecoveryStub(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
@@ -292,6 +328,7 @@ def test_operator_projection_routes_through_execution_core_and_is_detached() -> 
         stealth_commands=bridge,
         stealth_queries=bridge,
         stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
+        execution_recovery=_ExecutionRecoveryStub(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
@@ -663,13 +700,20 @@ def test_main_composes_one_execution_core_from_existing_owners(
         market_data_persistence,
     )
     fetch_futures_positions.assert_called_once_with(rest_client)
-    execution_core_factory.assert_called_once_with(
-        runtime_controller=controller,
-        stealth_commands=bridge,
-        stealth_queries=bridge,
-        stealth_lifecycle_delivery=lifecycle_delivery,
-        execution_product_ids=(),
+    execution_core_factory.assert_called_once()
+    execution_core_arguments = dict(
+        execution_core_factory.call_args.kwargs
     )
+    execution_recovery = execution_core_arguments.pop("execution_recovery")
+    assert execution_core_arguments == {
+        "runtime_controller": controller,
+        "stealth_commands": bridge,
+        "stealth_queries": bridge,
+        "stealth_lifecycle_delivery": lifecycle_delivery,
+        "execution_product_ids": (),
+    }
+    assert isinstance(execution_recovery, ExecutionRecoveryBinding)
+    assert execution_recovery._bound() is engine
     lifecycle_delivery_factory.assert_called_once_with(
         persistence=execution_persistence,
         wake_signal=lifecycle_wake_signal,
@@ -952,8 +996,113 @@ def _running_execution_core(
         stealth_commands=commands,
         stealth_queries=Mock(name="stealth_queries"),
         stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
+        execution_recovery=_ExecutionRecoveryStub(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
+
+
+def test_execution_recovery_is_paused_only_and_tracked() -> None:
+    commands = _command_port()
+    controller = RuntimeController()
+    assert controller.complete_startup() is True
+    recovery = Mock(name="execution_recovery")
+    recovery.snapshot_execution_recovery_health.return_value = {
+        "storage_available": True,
+        "blocking_count": 1,
+        "quarantines": [],
+        "last_error": None,
+        "captured_at": "2026-12-01T10:00:00+00:00",
+    }
+    review_value = object()
+    resolution_value = object()
+
+    def review(_client_order_id):
+        assert controller.state is EngineState.PAUSED
+        assert controller.inflight_snapshot() == {
+            INFLIGHT_EXECUTION_RECOVERY: 1
+        }
+        return review_value
+
+    def resolve(_client_order_id, _review_digest):
+        assert controller.state is EngineState.PAUSED
+        assert controller.inflight_snapshot() == {
+            INFLIGHT_EXECUTION_RECOVERY: 1
+        }
+        return resolution_value
+
+    recovery.review_execution_quarantine.side_effect = review
+    recovery.resolve_execution_quarantine.side_effect = resolve
+    execution_core = ExecutionCore(
+        runtime_controller=controller,
+        stealth_commands=commands,
+        stealth_queries=Mock(name="stealth_queries"),
+        stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
+        execution_recovery=recovery,
+        execution_product_ids=("BTC-USDC",),
+    )
+
+    rejected = execution_core.review_execution_quarantine(
+        ReviewExecutionQuarantineRequest(
+            client_order_id=ROOT_CLIENT_ORDER_ID
+        )
+    )
+    assert rejected.admitted is False
+    recovery.review_execution_quarantine.assert_not_called()
+
+    assert controller.request_pause() is True
+    reviewed = execution_core.review_execution_quarantine(
+        ReviewExecutionQuarantineRequest(
+            client_order_id=ROOT_CLIENT_ORDER_ID
+        )
+    )
+    resolved = execution_core.resolve_execution_quarantine(
+        ResolveExecutionQuarantineRequest(
+            client_order_id=ROOT_CLIENT_ORDER_ID,
+            review_digest="a" * 64,
+        )
+    )
+
+    assert reviewed.value is review_value
+    assert resolved.value is resolution_value
+    assert controller.total_inflight() == 0
+
+
+def test_runtime_resume_fails_closed_for_execution_recovery() -> None:
+    commands = _command_port()
+    controller = RuntimeController()
+    assert controller.complete_startup() is True
+    assert controller.request_pause() is True
+    recovery = Mock(name="execution_recovery")
+    recovery.snapshot_execution_recovery_health.return_value = {
+        "storage_available": True,
+        "blocking_count": 1,
+        "quarantines": [],
+        "last_error": None,
+        "captured_at": "2026-12-01T10:00:00+00:00",
+    }
+    execution_core = ExecutionCore(
+        runtime_controller=controller,
+        stealth_commands=commands,
+        stealth_queries=Mock(name="stealth_queries"),
+        stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
+        execution_recovery=recovery,
+        execution_product_ids=("BTC-USDC",),
+    )
+
+    with pytest.raises(ValueError, match="recovery is unresolved"):
+        execution_core.resume_runtime()
+
+    assert controller.state is EngineState.PAUSED
+
+    with controller.track_paused_maintenance_inflight(
+        INFLIGHT_EXECUTION_RECOVERY
+    ):
+        recovery.snapshot_execution_recovery_health.return_value = {
+            **recovery.snapshot_execution_recovery_health.return_value,
+            "blocking_count": 0,
+        }
+        assert execution_core.resume_runtime().accepted is False
+        assert controller.state is EngineState.PAUSED
 
 
 def test_originating_order_rejects_public_source_alias() -> None:
@@ -965,6 +1114,7 @@ def test_originating_order_rejects_public_source_alias() -> None:
         stealth_commands=commands,
         stealth_queries=Mock(name="stealth_queries"),
         stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
+        execution_recovery=_ExecutionRecoveryStub(),
         execution_product_ids=("BTC-USDC",),
     )
     request = CreateStealthOrderRequest(
@@ -995,6 +1145,7 @@ def test_span_planning_is_read_only_and_available_while_stopped() -> None:
         stealth_commands=commands,
         stealth_queries=queries,
         stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
+        execution_recovery=_ExecutionRecoveryStub(),
         execution_product_ids=("BTC-USD",),
     )
     request_span = {
@@ -1203,6 +1354,7 @@ def test_strategy_maintenance_rejects_startup_and_shutdown_states(
         stealth_commands=commands,
         stealth_queries=Mock(name="stealth_queries"),
         stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
+        execution_recovery=_ExecutionRecoveryStub(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 
@@ -1241,6 +1393,7 @@ def test_wind_down_cancel_rejects_after_stopped() -> None:
         stealth_commands=commands,
         stealth_queries=Mock(name="stealth_queries"),
         stealth_lifecycle_delivery=_LifecycleDeliveryStub(),
+        execution_recovery=_ExecutionRecoveryStub(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 

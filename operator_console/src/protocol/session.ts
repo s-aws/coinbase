@@ -2,6 +2,8 @@ import type {
   CreateOrderParams,
   CreateSpanParams,
   EngineState,
+  ExecutionQuarantineResolveResult,
+  ExecutionQuarantineReviewResult,
   RuntimeNotificationParams,
   RuntimeControlResult,
   RuntimeStatusResult,
@@ -37,6 +39,8 @@ export const OPERATOR_METHODS = {
   runtimeStatus: "v1.runtime.status",
   resumeRuntime: "v1.runtime.resume",
   requeueStealthLifecycle: "v1.audit.stealth_lifecycle.requeue",
+  reviewExecutionQuarantine: "v1.audit.execution_quarantine.review",
+  resolveExecutionQuarantine: "v1.audit.execution_quarantine.resolve",
   clearStealthOrders: "v1.stealth.clear_all",
   createStealthOrder: "v1.stealth.create",
   planStealthSpan: "v1.stealth.plan_span",
@@ -223,6 +227,7 @@ function isRuntimeStatusResult(value: unknown): value is RuntimeStatusResult {
     typeof value.is_stopping === "boolean" &&
     typeof value.total_inflight === "number" &&
     isRecord(value.lifecycle_delivery) &&
+    isRecord(value.execution_reconciliation) &&
     typeof value.timestamp === "string"
   );
 }
@@ -556,6 +561,55 @@ function isStealthLifecycleRequeueResult(
   return !value.changed || value.delivery_status === "RETRY";
 }
 
+function isSha256(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
+function isExecutionQuarantineReviewResult(
+  value: unknown,
+): value is ExecutionQuarantineReviewResult {
+  return (
+    isRecord(value) &&
+    value.outcome === "succeeded" &&
+    typeof value.client_order_id === "string" &&
+    typeof value.exchange_order_id === "string" &&
+    typeof value.product_id === "string" &&
+    (value.side === "BUY" || value.side === "SELL") &&
+    typeof value.size === "string" &&
+    typeof value.original_limit_price === "string" &&
+    typeof value.revised_limit_price === "string" &&
+    value.status === "FILLED" &&
+    value.settled === true &&
+    typeof value.filled_size === "string" &&
+    typeof value.weighted_average_price === "string" &&
+    typeof value.total_commission === "string" &&
+    isNonNegativeInteger(value.fill_count) &&
+    value.fill_count > 0 &&
+    typeof value.replace_accept_timestamp === "string" &&
+    isSha256(value.venue_evidence_digest) &&
+    isSha256(value.fill_set_digest) &&
+    isSha256(value.review_digest) &&
+    typeof value.reviewed_at === "string"
+  );
+}
+
+function isExecutionQuarantineResolveResult(
+  value: unknown,
+): value is ExecutionQuarantineResolveResult {
+  return (
+    isRecord(value) &&
+    value.outcome === "accepted_pending" &&
+    typeof value.client_order_id === "string" &&
+    isSha256(value.review_digest) &&
+    typeof value.changed === "boolean" &&
+    typeof value.sync_status === "string" &&
+    typeof value.effect_status === "string" &&
+    isNonNegativeInteger(value.venue_revision) &&
+    value.venue_revision > 0 &&
+    typeof value.reconciliation_queued === "boolean"
+  );
+}
+
 function isStealthClearAllResult(
   value: unknown,
 ): value is StealthClearAllResult {
@@ -584,6 +638,7 @@ function isMutationMethod(method: OperatorMethod): boolean {
   return (
     method === OPERATOR_METHODS.resumeRuntime ||
     method === OPERATOR_METHODS.requeueStealthLifecycle ||
+    method === OPERATOR_METHODS.resolveExecutionQuarantine ||
     method === OPERATOR_METHODS.clearStealthOrders ||
     method === OPERATOR_METHODS.createStealthOrder ||
     method === OPERATOR_METHODS.createStealthSpan ||
@@ -998,6 +1053,45 @@ export class OperatorSession {
       throw this.#unknownMutationResult(
         OPERATOR_METHODS.requeueStealthLifecycle,
         "Lifecycle requeue response violated its protocol contract",
+      );
+    }
+    return result;
+  }
+
+  public async reviewExecutionQuarantine(
+    params: ParamsFor<"v1.audit.execution_quarantine.review">,
+  ): Promise<ExecutionQuarantineReviewResult> {
+    const result = await this.#request(
+      OPERATOR_METHODS.reviewExecutionQuarantine,
+      params,
+    );
+    if (
+      !isExecutionQuarantineReviewResult(result) ||
+      result.client_order_id !== params.client_order_id
+    ) {
+      const issue =
+        "Execution quarantine review response violated its protocol contract";
+      this.#protocolIssue(issue);
+      throw new Error(issue);
+    }
+    return result;
+  }
+
+  public async resolveExecutionQuarantine(
+    params: ParamsFor<"v1.audit.execution_quarantine.resolve">,
+  ): Promise<ExecutionQuarantineResolveResult> {
+    const result = await this.#request(
+      OPERATOR_METHODS.resolveExecutionQuarantine,
+      params,
+    );
+    if (
+      !isExecutionQuarantineResolveResult(result) ||
+      result.client_order_id !== params.client_order_id ||
+      result.review_digest !== params.review_digest
+    ) {
+      throw this.#unknownMutationResult(
+        OPERATOR_METHODS.resolveExecutionQuarantine,
+        "Execution quarantine resolution response violated its protocol contract",
       );
     }
     return result;

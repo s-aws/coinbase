@@ -19,6 +19,7 @@ from core.enums import (
 from core.execution_core import (
     AdmissionRejection,
     ExecutionCore,
+    ExecutionRecoveryBinding,
     OriginatingCommandResult,
 )
 import core.runtime_controller as runtime_controller_module
@@ -83,6 +84,7 @@ def _application_core(controller: RuntimeController) -> ExecutionCore:
                 "captured_at": "2026-11-30T12:00:00+00:00",
             })
         ),
+        execution_recovery=ExecutionRecoveryBinding(),
         execution_product_ids=("BTC-USDC", "BTC-USD"),
     )
 

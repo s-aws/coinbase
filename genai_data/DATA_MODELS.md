@@ -519,6 +519,14 @@ scheduling, stable-pass evidence, quarantine reason, converged fill-set digest,
 and terminal-effect acknowledgement. `ExecutionSyncStatus` and
 `ExecutionEffectStatus` define the closed state vocabularies.
 
+`ExecutionQuarantineContext` is a detached review snapshot joining that row to
+the original parent intent, managed stealth owner and active placement,
+authoritative local fill count, revision-audit count, and any filled terminal
+decision. `ExecutionQuarantineReview` adds a fresh terminal Coinbase summary,
+accepted edit evidence, and a SHA-256 review digest.
+`ExecutionQuarantineResolution` is the idempotent transition result. These are
+typed application/persistence contracts, not new tables.
+
 `venue_accepted_price` is nullable. The first authenticated observation of an
 externally created order initializes it only from the observation's actual
 optional limit-price field, never from a parent average-price projection or an
@@ -534,11 +542,15 @@ the only identifier eligible for decay cancellation at Coinbase.
 
 ### `order_venue_revision_audit`
 
-Append-only evidence for accepted Coinbase revisions of externally created
-orders. Each `(client_order_id, venue_revision)` records prior/current size and
-price, exchange `order_id`, Coinbase `replace_accept_timestamp`, an idempotent
-evidence digest, and the matching raw edit-history object. It never replaces
-original strategy intent.
+Append-only evidence for accepted Coinbase venue revisions. The ordinary path
+permits only externally created orders. The narrow operator-reviewed internal
+price-edit recovery also writes here after fresh digest-bound terminal proof;
+its `raw_revision_json` is an evidence envelope tagged
+`OPERATOR_REVIEWED_INTERNAL_PRICE_EDIT`, containing the review/venue/fill
+digests, accepted edit object, review time, and authoritative terminal summary.
+Each `(client_order_id, venue_revision)` records prior/current size and price,
+exchange `order_id`, Coinbase `replace_accept_timestamp`, and an idempotent
+evidence digest. It never replaces original strategy intent.
 
 ### `order_observation_audit`
 

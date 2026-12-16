@@ -11,6 +11,7 @@ from contextlib import AbstractContextManager
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import threading
 from types import MappingProxyType
 import uuid
 from typing import (
@@ -38,6 +39,8 @@ from core.enums import (
 )
 from core.execution_ports import StealthLifecycleDeliveryControl
 from core.models import (
+    ExecutionQuarantineResolution,
+    ExecutionQuarantineReview,
     StealthLifecycleRequeueResult,
     StealthMovePlan,
     StealthMoveResult,
@@ -46,6 +49,7 @@ from core.runtime_controller import (
     INFLIGHT_APPLICATION_COMMAND,
     INFLIGHT_APPLICATION_MAINTENANCE,
     INFLIGHT_APPLICATION_WIND_DOWN,
+    INFLIGHT_EXECUTION_RECOVERY,
     EngineNotAdmittingError,
     validate_drain_timeout_seconds,
 )
@@ -106,6 +110,13 @@ class RuntimeLifecyclePort(Protocol):
         """Atomically admit one RUNNING-or-PAUSED strategy mutation."""
         ...
 
+    def track_paused_maintenance_inflight(
+        self,
+        category: str,
+    ) -> AbstractContextManager[None]:
+        """Atomically require PAUSED and register one recovery operation."""
+        ...
+
     def track_inflight(
         self,
         category: str,
@@ -161,6 +172,7 @@ class StealthOrderCommandPort(Protocol):
     ) -> str:
         """Create one managed logical order."""
         ...
+
 
     def create_stealth_order_span(
         self,
@@ -232,6 +244,75 @@ class StealthOrderCommandPort(Protocol):
         ...
 
 
+class ExecutionQuarantineRecoveryControl(Protocol):
+    """Exact reviewed recovery capability owned by the order engine."""
+
+    def snapshot_execution_recovery_health(self) -> Mapping[str, Any]: ...
+
+    def review_execution_quarantine(
+        self,
+        client_order_id: str,
+    ) -> ExecutionQuarantineReview: ...
+
+    def resolve_execution_quarantine(
+        self,
+        client_order_id: str,
+        review_digest: str,
+    ) -> ExecutionQuarantineResolution: ...
+
+
+class ExecutionRecoveryBinding:
+    """Bind the cyclic order-engine recovery capability exactly once."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._control: Optional[ExecutionQuarantineRecoveryControl] = None
+
+    def bind(self, control: ExecutionQuarantineRecoveryControl) -> None:
+        if control is None:
+            raise ValueError("execution recovery control is required")
+        with self._lock:
+            if self._control is not None:
+                raise RuntimeError("execution recovery control is already bound")
+            self._control = control
+
+    def _bound(self) -> ExecutionQuarantineRecoveryControl:
+        with self._lock:
+            control = self._control
+        if control is None:
+            raise RuntimeError("execution recovery control is not bound")
+        return control
+
+    def snapshot_execution_recovery_health(self) -> Mapping[str, Any]:
+        with self._lock:
+            control = self._control
+        if control is None:
+            return {
+                "storage_available": False,
+                "blocking_count": 0,
+                "quarantines": [],
+                "last_error": "execution recovery control is not bound",
+                "captured_at": datetime.now(timezone.utc).isoformat(),
+            }
+        return control.snapshot_execution_recovery_health()
+
+    def review_execution_quarantine(
+        self,
+        client_order_id: str,
+    ) -> ExecutionQuarantineReview:
+        return self._bound().review_execution_quarantine(client_order_id)
+
+    def resolve_execution_quarantine(
+        self,
+        client_order_id: str,
+        review_digest: str,
+    ) -> ExecutionQuarantineResolution:
+        return self._bound().resolve_execution_quarantine(
+            client_order_id,
+            review_digest,
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class RuntimeStatusSnapshot:
     """Immutable view of the runtime lifecycle boundary."""
@@ -243,6 +324,7 @@ class RuntimeStatusSnapshot:
     inflight: Mapping[str, int]
     total_inflight: int
     lifecycle_delivery: Mapping[str, Any]
+    execution_reconciliation: Mapping[str, Any]
     captured_at: datetime
     admission_interlocks: tuple[AdmissionInterlockReason, ...] = ()
 
@@ -269,6 +351,21 @@ class RuntimeShutdownResult:
     accepted: bool
     timeout_seconds: float
     state_before: EngineState
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewExecutionQuarantineRequest:
+    """One exact quarantined execution selected for evidence review."""
+
+    client_order_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResolveExecutionQuarantineRequest:
+    """Frozen review identity selected for guarded resolution."""
+
+    client_order_id: str
+    review_digest: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -505,13 +602,33 @@ class ExecutionCore:
         stealth_commands: StealthOrderCommandPort,
         stealth_queries: StealthOrderQueryPort,
         stealth_lifecycle_delivery: StealthLifecycleDeliveryControl,
+        execution_recovery: ExecutionQuarantineRecoveryControl,
         execution_product_ids: Collection[str],
     ) -> None:
         self._runtime_controller = runtime_controller
         self._stealth_commands = stealth_commands
         self._stealth_queries = stealth_queries
         self._stealth_lifecycle_delivery = stealth_lifecycle_delivery
+        self._execution_recovery = execution_recovery
         self._execution_product_ids = frozenset(execution_product_ids)
+
+    def _snapshot_execution_recovery_health(self) -> Mapping[str, Any]:
+        """Return detached health and fail closed on owner failure."""
+
+        try:
+            health = dict(
+                self._execution_recovery
+                .snapshot_execution_recovery_health()
+            )
+        except Exception as exc:
+            health = {
+                "storage_available": False,
+                "blocking_count": 0,
+                "quarantines": [],
+                "last_error": f"{type(exc).__name__}: {exc}"[:512],
+                "captured_at": datetime.now(timezone.utc).isoformat(),
+            }
+        return MappingProxyType(deepcopy(health))
 
     def _require_execution_product_id(self, product_id: Any) -> str:
         """Reject public source aliases and unconfigured execution products."""
@@ -542,6 +659,9 @@ class ExecutionCore:
             total_inflight=sum(inflight.values()),
             lifecycle_delivery=MappingProxyType(
                 dict(self._stealth_lifecycle_delivery.snapshot_health())
+            ),
+            execution_reconciliation=(
+                self._snapshot_execution_recovery_health()
             ),
             captured_at=datetime.now(timezone.utc),
             admission_interlocks=(
@@ -574,6 +694,21 @@ class ExecutionCore:
 
     def resume_runtime(self) -> RuntimeTransitionResult:
         """Request admission to reopen without originating trading work."""
+
+        state, _is_admitting, _is_stopping = (
+            self._runtime_controller.lifecycle_snapshot()
+        )
+        if state is EngineState.PAUSED:
+            recovery = self._snapshot_execution_recovery_health()
+            if not recovery.get("storage_available"):
+                raise ValueError(
+                    "Execution recovery state is unavailable; runtime "
+                    "remains paused"
+                )
+            if int(recovery.get("blocking_count") or 0) > 0:
+                raise ValueError(
+                    "Execution recovery is unresolved; runtime remains paused"
+                )
 
         accepted = self._runtime_controller.resume()
         return RuntimeTransitionResult(
@@ -679,6 +814,18 @@ class ExecutionCore:
             guard=self._runtime_controller.track_maintenance_inflight,
         )
 
+    def _run_paused_recovery(
+        self,
+        operation: Callable[[], T],
+    ) -> ManagedCommandResult[T]:
+        return self._run_managed(
+            operation,
+            category=INFLIGHT_EXECUTION_RECOVERY,
+            guard=(
+                self._runtime_controller.track_paused_maintenance_inflight
+            ),
+        )
+
     def _run_wind_down(
         self,
         operation: Callable[[], T],
@@ -687,6 +834,31 @@ class ExecutionCore:
             operation,
             category=INFLIGHT_APPLICATION_WIND_DOWN,
             guard=self._runtime_controller.track_inflight,
+        )
+
+    def review_execution_quarantine(
+        self,
+        request: ReviewExecutionQuarantineRequest,
+    ) -> ManagedCommandResult[ExecutionQuarantineReview]:
+        """Review exact Coinbase evidence while admission remains closed."""
+
+        return self._run_paused_recovery(
+            lambda: self._execution_recovery.review_execution_quarantine(
+                request.client_order_id
+            )
+        )
+
+    def resolve_execution_quarantine(
+        self,
+        request: ResolveExecutionQuarantineRequest,
+    ) -> ManagedCommandResult[ExecutionQuarantineResolution]:
+        """Commit one digest-bound recovery while admission remains closed."""
+
+        return self._run_paused_recovery(
+            lambda: self._execution_recovery.resolve_execution_quarantine(
+                request.client_order_id,
+                request.review_digest,
+            )
         )
 
     def _create_stealth_order(
