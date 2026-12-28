@@ -2,6 +2,8 @@
   "spot": [
     "BTC-USDC",
     "BTC-USD",
+    "DIA-USDC",
+    "DIA-USD",
     "DNT-USDC",
     "DNT-USD"
   ],
@@ -32,7 +34,7 @@
       "contract_size": null,
       "expiry": null
     },
-    "BIT-24DEC26-CDE": {
+    "BIT-29JAN27-CDE": {
       "type": "FUTURE",
       "base_currency": null,
       "quote_currency": null,
@@ -41,7 +43,7 @@
       "price_increment": "5",
       "base_min_size": "1",
       "quote_min_size": "0",
-      "display_name": "BTC 24-Dec",
+      "display_name": "BTC 29-Jan 27",
       "status": "",
       "mid_price": null,
       "trading_disabled": false,
@@ -138,6 +140,38 @@
       "base_min_size": "0.00000001",
       "quote_min_size": "1",
       "display_name": "BTC-USD",
+      "status": "online",
+      "mid_price": null,
+      "trading_disabled": false,
+      "contract_size": null,
+      "expiry": null
+    },
+    "DNT-USDC": {
+      "type": "SPOT",
+      "base_currency": null,
+      "quote_currency": null,
+      "base_increment": "0.1",
+      "quote_increment": "0.000001",
+      "price_increment": "0.000001",
+      "base_min_size": "0.1",
+      "quote_min_size": "1",
+      "display_name": "DNT-USDC",
+      "status": "online",
+      "mid_price": null,
+      "trading_disabled": false,
+      "contract_size": null,
+      "expiry": null
+    },
+    "DNT-USD": {
+      "type": "SPOT",
+      "base_currency": null,
+      "quote_currency": null,
+      "base_increment": "0.1",
+      "quote_increment": "0.000001",
+      "price_increment": "0.000001",
+      "base_min_size": "0.1",
+      "quote_min_size": "1",
+      "display_name": "DNT-USD",
       "status": "online",
       "mid_price": null,
       "trading_disabled": false,
