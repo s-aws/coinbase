@@ -1,11 +1,13 @@
 {
   "spot": [
     "BTC-USDC",
-    "BTC-USD"
+    "BTC-USD",
+    "DNT-USDC",
+    "DNT-USD"
   ],
   "derivatives": [
     "BIP-20DEC30-CDE",
-    "BIT-24DEC26-CDE",
+    "BIT-29JAN27-CDE",
     "ETP-20DEC30-CDE",
     "GOL-27JAN27-CDE",
     "NER-20DEC30-CDE",
