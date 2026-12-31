@@ -146,6 +146,38 @@
       "contract_size": null,
       "expiry": null
     },
+    "DIA-USDC": {
+      "type": "SPOT",
+      "base_currency": null,
+      "quote_currency": null,
+      "base_increment": "0.01",
+      "quote_increment": "0.00001",
+      "price_increment": "0.00001",
+      "base_min_size": "0.01",
+      "quote_min_size": "1",
+      "display_name": "DIA-USDC",
+      "status": "online",
+      "mid_price": null,
+      "trading_disabled": false,
+      "contract_size": null,
+      "expiry": null
+    },
+    "DIA-USD": {
+      "type": "SPOT",
+      "base_currency": null,
+      "quote_currency": null,
+      "base_increment": "0.01",
+      "quote_increment": "0.00001",
+      "price_increment": "0.00001",
+      "base_min_size": "0.01",
+      "quote_min_size": "1",
+      "display_name": "DIA-USD",
+      "status": "online",
+      "mid_price": null,
+      "trading_disabled": false,
+      "contract_size": null,
+      "expiry": null
+    },
     "DNT-USDC": {
       "type": "SPOT",
       "base_currency": null,
